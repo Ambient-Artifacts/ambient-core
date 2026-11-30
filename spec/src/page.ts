@@ -214,3 +214,71 @@ export function firstHeading(body: string): string | null {
   const m = /^# (.+)$/m.exec(body);
   return m ? (m[1] ?? "").trim() : null;
 }
+
+/** A title typed by a person or an agent: one line, at most 60 characters (NoteFrontmatter), null when empty. */
+export function cleanTitle(s: string): string | null {
+  const t = s.split(/\r?\n/).join(" ").trim();
+  return t ? Array.from(t).slice(0, 60).join("") : null;
+}
+
+/** A note's text as it's edited: the body without its `# Title` line (the title has its own field). */
+export function noteTextForEditing(text: string): string {
+  const lines = parsePage(text).body.split("\n");
+  while (lines.length && !lines[0]!.trim()) lines.shift();
+  if (lines[0]?.startsWith("# ")) {
+    lines.shift();
+    while (lines.length && !lines[0]!.trim()) lines.shift();
+  }
+  return lines.join("\n").trimEnd();
+}
+
+const clipLine = (s: string, n: number) => Array.from(s.replace(/\n/g, " ").trim()).slice(0, n).join("");
+
+function firstParagraph(text: string): string {
+  const lines = text.split("\n");
+  const first = lines[0];
+  if (first === undefined || first.startsWith("#") || first.startsWith("- ")) return "";
+  const para: string[] = [];
+  for (const l of lines) {
+    if (!l.trim()) break;
+    para.push(l);
+  }
+  return para.join(" ").trim();
+}
+
+/**
+ * A note corrected by hand: a new title and, when `body` is given, new text (as
+ * noteTextForEditing gave it, changed). Sets `title` and the `# ` heading; the summary follows the
+ * first paragraph (or the title) when it only repeated it before; marks `title_by_hand` and, for
+ * new text, `edited_by_hand`. Null when the title is empty or the page isn't a note. The note
+ * keeps its path. Only those front-matter lines change: the rest stays as the app wrote it.
+ * Twin of BrainCore's `editedNote` (Filing.swift).
+ */
+export function editNote(text: string, title: string, body?: string): string | null {
+  const clean = cleanTitle(title);
+  if (!clean) return null;
+  const m = FRONTMATTER.exec(text);
+  if (!m) return null;
+  const fm = parsePage(text).frontmatter;
+  if (fm.type !== "note") return null;
+  const oldTitle = typeof fm.title === "string" ? fm.title : undefined;
+  const oldSummary = typeof fm.summary === "string" ? fm.summary : undefined;
+  const oldText = noteTextForEditing(text);
+  const newText = body === undefined ? oldText : body.trimEnd();
+  const set: [string, string][] = [
+    ["title", JSON.stringify(clean)],
+    ["title_by_hand", "true"],
+  ];
+  if (newText !== oldText) set.push(["edited_by_hand", "true"]);
+  if (oldSummary !== undefined) {
+    if (oldSummary === oldTitle) set.push(["summary", JSON.stringify(clipLine(clean, 200))]);
+    else if (oldSummary === clipLine(firstParagraph(oldText), 200) && firstParagraph(newText)) set.push(["summary", JSON.stringify(clipLine(firstParagraph(newText), 200))]);
+  }
+  const lines = (m[1] ?? "").split(/\r?\n/);
+  for (const [key, value] of set) {
+    const i = lines.findIndex((l) => l.startsWith(`${key}:`));
+    if (i >= 0) lines[i] = `${key}: ${value}`;
+    else lines.push(`${key}: ${value}`);
+  }
+  return `---\n${lines.join("\n")}\n---\n# ${clean}\n${newText ? `\n${newText}\n` : ""}`;
+}

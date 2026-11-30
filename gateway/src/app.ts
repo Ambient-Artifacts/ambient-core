@@ -229,6 +229,7 @@ export function createApp(deps: AppDeps) {
     savePersonal: async (uid, path, content) => {
       await personal.serverWrite(uid, [{ path, content }]);
     },
+    personalPage: (uid, path) => personal.readPage(uid, path),
     team: (team, uid) => (team.serverUrl ? teams.reader(team, uid) : undefined),
     logWork: (uid, spec) => sessions.writeNote(uid, spec),
     userName,
