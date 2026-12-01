@@ -249,8 +249,8 @@ function firstParagraph(text: string): string {
 /**
  * A note corrected by hand: a new title and, when `body` is given, new text (as
  * noteTextForEditing gave it, changed). Sets `title` and the `# ` heading; the summary follows the
- * first paragraph (or the title) when it only repeated it before; marks `title_by_hand` and, for
- * new text, `edited_by_hand`. Null when the title is empty or the page isn't a note. The note
+ * first paragraph (or the title) when it only repeated it before; marks `title_by_hand` when the
+ * title changed and `edited_by_hand` when the text did. Null when the title is empty or the page isn't a note. The note
  * keeps its path. Only those front-matter lines change: the rest stays as the app wrote it.
  * Twin of BrainCore's `editedNote` (Filing.swift).
  */
@@ -265,10 +265,8 @@ export function editNote(text: string, title: string, body?: string): string | n
   const oldSummary = typeof fm.summary === "string" ? fm.summary : undefined;
   const oldText = noteTextForEditing(text);
   const newText = body === undefined ? oldText : body.trimEnd();
-  const set: [string, string][] = [
-    ["title", JSON.stringify(clean)],
-    ["title_by_hand", "true"],
-  ];
+  const set: [string, string][] = [["title", JSON.stringify(clean)]];
+  if (clean !== oldTitle) set.push(["title_by_hand", "true"]);
   if (newText !== oldText) set.push(["edited_by_hand", "true"]);
   if (oldSummary !== undefined) {
     if (oldSummary === oldTitle) set.push(["summary", JSON.stringify(clipLine(clean, 200))]);
