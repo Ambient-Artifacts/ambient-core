@@ -75,6 +75,7 @@ describe("tools", () => {
       "create_team",
       "delete_automation",
       "delete_routine",
+      "edit_note",
       "fetch",
       "forget_my_voice",
       "get_entity",
@@ -124,7 +125,7 @@ describe("tools", () => {
       "write_amb_file",
       "write_bot_file",
     ]);
-    const writers = ["ambient_settings", "answer_decision", "bot_learning", "bot_thread", "bot_wake_ups", "change_preferences", "change_team_settings", "command_status", "connect_computer", "connect_github", "connect_microsoft", "connect_slack", "create_automation", "create_bot_from_template", "create_routine", "create_team", "delete_automation", "delete_routine", "forget_my_voice", "github_app_for_bot", "grant_mcp_connection", "join_team", "log_work", "mcp_connections", "message_bot", "propose_bot_change", "remove_computer", "run_automation", "run_on_computer", "run_routine", "save_note", "set_aside_decision", "set_computer_access", "set_computer_model", "set_routine_secret", "set_session_rules", "sign_in_chatgpt", "slack_for_bot", "team_people", "update_automation", "update_profile", "update_routine", "use_claude_account", "use_openai_account", "use_team_computer", "watch_github", "who_can_ask_bot", "write_amb_file", "write_bot_file"];
+    const writers = ["ambient_settings", "answer_decision", "bot_learning", "bot_thread", "bot_wake_ups", "change_preferences", "change_team_settings", "command_status", "connect_computer", "connect_github", "connect_microsoft", "connect_slack", "create_automation", "create_bot_from_template", "create_routine", "create_team", "delete_automation", "delete_routine", "edit_note", "forget_my_voice", "github_app_for_bot", "grant_mcp_connection", "join_team", "log_work", "mcp_connections", "message_bot", "propose_bot_change", "remove_computer", "run_automation", "run_on_computer", "run_routine", "save_note", "set_aside_decision", "set_computer_access", "set_computer_model", "set_routine_secret", "set_session_rules", "sign_in_chatgpt", "slack_for_bot", "team_people", "update_automation", "update_profile", "update_routine", "use_claude_account", "use_openai_account", "use_team_computer", "watch_github", "who_can_ask_bot", "write_amb_file", "write_bot_file"];
     for (const t of tools) expect(t.annotations?.readOnlyHint, t.name).toBe(!writers.includes(t.name));
     await client.close();
   });
@@ -287,6 +288,43 @@ describe("private projects and sharing a personal note later", () => {
     expect(text(await client.callTool({ name: "share_with_team", arguments: { id: "personal:people/anna-mueller", team: "acme", project: "none" } }))).toContain("Only notes can be shared");
     expect(text(await client.callTool({ name: "share_with_team", arguments: { id: "team:acme:people/anna-mueller", team: "acme", project: "none" } }))).toContain("Only notes from the personal wiki");
     await client.close();
+  });
+
+  it("edits a personal note on request: its title and its text, the rest as the phone wrote it", async () => {
+    const client = await mcpClient(`${s.origin}/mcp`, await claude());
+    const current = await client.callTool({ name: "edit_note", arguments: { id: NOTE } });
+    expect(current.isError).toBeFalsy();
+    const before = text(current).split("\n\n").slice(1).join("\n\n");
+    expect(before).not.toMatch(/^# /);
+
+    const renamed = await client.callTool({ name: "edit_note", arguments: { id: NOTE, title: "Pricing call with Anna" } });
+    expect(text(renamed)).toBe('Edited "Preisgespräch mit Anna": renamed it to "Pricing call with Anna". It reaches the user\'s devices with their next sync; the transcript stays as it was.');
+    const page = (await client.callTool({ name: "fetch", arguments: { id: NOTE } })).structuredContent as { text: string; metadata: { frontmatter: Record<string, unknown> } };
+    expect(page.metadata.frontmatter).toMatchObject({ title: "Pricing call with Anna", title_by_hand: true, type: "note" });
+    expect(page.metadata.frontmatter.edited_by_hand).toBeUndefined();
+
+    const added = `${before}\n- Added by hand: the annual price holds until December.`;
+    await client.callTool({ name: "edit_note", arguments: { id: NOTE, text: added } });
+    const after = (await client.callTool({ name: "fetch", arguments: { id: NOTE } })).structuredContent as { text: string; metadata: { frontmatter: Record<string, unknown> } };
+    expect(after.text).toContain("Added by hand: the annual price holds until December.");
+    expect(after.metadata.frontmatter).toMatchObject({ title: "Pricing call with Anna", edited_by_hand: true });
+
+    // Back as it was, for the tests after this one.
+    await client.callTool({ name: "edit_note", arguments: { id: NOTE, title: "Preisgespräch mit Anna", text: before } });
+    expect(text(await client.callTool({ name: "edit_note", arguments: { id: NOTE } }))).toContain(before);
+    await client.close();
+  });
+
+  it("edits only personal notes, and only with a connection that may write", async () => {
+    const client = await mcpClient(`${s.origin}/mcp`, await claude());
+    expect(text(await client.callTool({ name: "edit_note", arguments: { id: "personal:people/anna-mueller", title: "X" } }))).toContain("Only notes can be edited");
+    expect(text(await client.callTool({ name: "edit_note", arguments: { id: "team:acme:people/anna-mueller", title: "X" } }))).toContain("Only notes in the personal wiki");
+    expect(text(await client.callTool({ name: "edit_note", arguments: { id: NOTE, title: "  " } }))).toContain("can't be empty");
+    await client.close();
+    const reading = String((await s.pats.create({ uid: lenaUid, scopes: ["personal:read"], resource: { kind: "personal" }, label: "Reader" })).token);
+    const readOnly = await mcpClient(`${s.origin}/mcp`, reading);
+    expect(text(await readOnly.callTool({ name: "edit_note", arguments: { id: NOTE, title: "X" } }))).toContain("can't change notes");
+    await readOnly.close();
   });
 
   it("isn't offered where nothing personal can be read or nothing can go to a team", async () => {
