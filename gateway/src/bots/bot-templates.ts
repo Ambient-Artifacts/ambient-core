@@ -436,6 +436,8 @@ export async function createFromTemplate(
       bot,
     },
     o.source,
+    // One an AI app made waits for its owner to turn it on (approvalNeeded).
+    { ai: !o.enabled },
   );
   const f = await d.routines.folderOf(actor, routine.id, true);
   for (const s of built.skills) await d.folder.write(f.owner, f.routineId, `skills/${s.path}`, s.content, o.by, `from the ${t.name} template`);

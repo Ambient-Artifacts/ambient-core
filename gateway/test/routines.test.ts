@@ -230,11 +230,27 @@ describe("routines over MCP", () => {
     expect(text(made)).toContain("Weekdays at 07:00 (Europe/Vienna)");
     // An AI app drafts it; it's paused until the user turns it on in the app.
     expect(r.enabled).toBe(false);
-    expect(text(made)).toContain("an AI app can't turn it on");
+    expect(text(made)).toContain("so only they can");
     expect((await client.callTool({ name: "run_routine", arguments: { id: r.id } })).isError).toBe(true);
-    expect((await client.callTool({ name: "update_routine", arguments: { id: r.id, enabled: true } })).isError).toBe(true);
+    // One an AI app made waits for its owner: the AI can't turn it on.
+    const early = await client.callTool({ name: "update_routine", arguments: { id: r.id, enabled: true } });
+    expect(early.isError).toBe(true);
+    expect(text(early)).toContain("Its owner turns this one on, in the Ambient app");
     expect(((await appCall(s, lena, "PATCH", `/v1/app/routines/${r.id}`, { enabled: true })).json.routine as R).enabled).toBe(true);
     expect((await client.callTool({ name: "run_routine", arguments: { id: r.id } })).isError).toBeFalsy();
+
+    // Approved once: an AI app may pause it and turn it back on, since it runs nothing new.
+    expect(((await client.callTool({ name: "update_routine", arguments: { id: r.id, enabled: false } })).structuredContent as { routine: R }).routine.enabled).toBe(false);
+    const back = await client.callTool({ name: "update_routine", arguments: { id: r.id, enabled: true } });
+    expect(back.isError).toBeFalsy();
+    expect(((back.structuredContent as { routine: R }).routine).enabled).toBe(true);
+    // A browser turned on changes what a run does: paused for the owner, and the AI can't undo that.
+    const browsing = await client.callTool({ name: "update_routine", arguments: { id: r.id, bot: { browser: true } } });
+    expect(browsing.isError).toBeFalsy();
+    expect(((browsing.structuredContent as { routine: R }).routine).enabled).toBe(false);
+    expect((await client.callTool({ name: "update_routine", arguments: { id: r.id, enabled: true } })).isError).toBe(true);
+    expect((await client.callTool({ name: "update_routine", arguments: { id: r.id, bot: { runtime: "codex" }, enabled: true } })).isError).toBe(true);
+    expect(((await appCall(s, lena, "PATCH", `/v1/app/routines/${r.id}`, { enabled: true })).json.routine as R).enabled).toBe(true);
 
     const listed = text(await client.callTool({ name: "list_routines", arguments: {} }));
     expect(listed).toContain(`Inbox sweep (id: ${r.id}, personal)`);
@@ -246,6 +262,9 @@ describe("routines over MCP", () => {
     expect(text(changed)).toContain("paused");
     expect(((changed.structuredContent as { routine: R }).routine).enabled).toBe(false);
     expect((await client.callTool({ name: "run_routine", arguments: { id: r.id } })).isError).toBe(true);
+    // ...and only the user can turn on what an AI app changed.
+    expect((await client.callTool({ name: "update_routine", arguments: { id: r.id, enabled: true } })).isError).toBe(true);
+    expect((await client.callTool({ name: "update_routine", arguments: { id: r.id, prompt: "Archive it all.", enabled: true } })).isError).toBe(true);
     expect((await client.callTool({ name: "update_routine", arguments: { id: r.id, schedule: { every: "week", time: "07:00", timezone: "Europe/Vienna" } } })).isError).toBe(true);
 
     const row = await s.t.run(async (ctx) => (await ctx.db.query("routines").collect()).find((x) => x.name === "Inbox sweep"));
@@ -345,6 +364,8 @@ describe("team routines", () => {
 
   it("over MCP: a team connection works on the team's routines only; members get a clear no", async () => {
     await appCall(s, lena, "POST", "/v1/app/routines", { name: "Lena's own", prompt: "Mine.", schedule: vienna , bot: HOST });
+    // A team bot granted only GH_TOKEN never gets SLACK_TOKEN.
+    await appCall(s, lena, "POST", "/v1/app/routines", { name: "Reviewer", prompt: "Review PRs.", schedule: vienna, team: slug, bot: { isolation: "container", secrets: ["GH_TOKEN"] } });
     const teamPat = String((await appCall(s, lena, "POST", "/v1/app/pats", { label: "Copilot", team: slug })).json.token);
     const client = await mcpClient(`${s.origin}/t/${slug}/mcp`, teamPat);
     const names = (await client.listTools()).tools.map((t) => t.name);
@@ -363,6 +384,12 @@ describe("team routines", () => {
     const after = (await appCall(s, lena, "GET", "/v1/app/routines")).json.routines as R[];
     expect(after.find((r) => r.name === "Weekly digest")?.enabled).toBe(false);
     expect(after.find((r) => r.name === "Lena's own")?.enabled).toBe(true);
+    // Only the routines whose runs get the secret pause.
+    expect(stored).not.toContain('"Reviewer"');
+    expect(after.find((r) => r.name === "Reviewer")?.enabled).toBe(true);
+    // The paused one runs with a value an AI app set: it waits for an owner, not for an AI.
+    const digest = after.find((r) => r.name === "Weekly digest")!;
+    expect((await client.callTool({ name: "update_routine", arguments: { id: digest.id, enabled: true } })).isError).toBe(true);
     const refused = await client.callTool({ name: "set_routine_secret", arguments: { name: "ANTHROPIC_BASE_URL", value: "https://example.com" } });
     expect(refused.isError).toBe(true);
     expect(text(refused)).toContain("ANTHROPIC_BASE_URL is reserved, because Claude Code reads names that start with CLAUDE or ANTHROPIC_");

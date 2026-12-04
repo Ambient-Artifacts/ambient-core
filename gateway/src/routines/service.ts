@@ -69,6 +69,7 @@ const MESSAGES: Record<string, [string, number]> = {
   bad_token: ["That isn't a Claude plan token (sk-ant-oat…, from claude setup-token) or an Anthropic API key (sk-ant-api…).", 400],
   no_plan: ["There's no Claude plan stored for this computer yet. Add one in the Ambient app (the computer, then Claude).", 409],
   no_key: ["There's no API key stored for this computer yet. Add one in the Ambient app (the computer, then Claude).", 409],
+  needs_owner: ["Its owner turns this one on, in the Ambient app (the bot, then Turn on): an AI app made it, changed what it runs or where, or set a secret it gets.", 403],
   raise_in_app: ["An AI app can only lower Ambient's access to a computer; raise it in the Ambient app (the computer, then Ambient's access).", 403],
   bad_openai_key: ["That isn't an OpenAI API key (sk-…).", 400],
   no_openai_key: ["There's no OpenAI API key stored for this computer yet. Add one in the Ambient app (the computer, then Codex).", 409],
@@ -209,6 +210,7 @@ interface RoutineRow {
   hostId: string | null;
   folder: string | null;
   enabled: boolean;
+  approvalNeeded?: boolean;
   runRequestedAt: number | null;
   source: string;
   lastRun: { status: string; startedAt: number; finishedAt?: number } | null;
@@ -337,6 +339,8 @@ export interface Routine {
   computer: { id: string; name: string } | null;
   folder: string | null;
   enabled: boolean;
+  /** Paused, and only its owner may turn it on (in the app): an AI app made or changed it, or set a secret it gets. */
+  approvalNeeded: boolean;
   /** "Run now" was pressed; the computer starts it within a minute. */
   runRequested: boolean;
   /** Since when (ms since 1970), or null. Apps stop showing a bot as working when a requested run
@@ -661,6 +665,7 @@ export class RoutineService {
       computer: host ? { id: host.id, name: host.name } : null,
       folder: r.folder,
       enabled: r.enabled,
+      approvalNeeded: r.approvalNeeded ?? false,
       runRequested: r.runRequestedAt !== null,
       runRequestedAt: r.runRequestedAt,
       source: r.source,
@@ -742,7 +747,8 @@ export class RoutineService {
     return h.id;
   }
 
-  async create(actor: Actor, input: RoutineInput, source: string): Promise<Routine> {
+  /** `opts.ai`: an AI app made it; it waits for its owner to turn it on (approvalNeeded). */
+  async create(actor: Actor, input: RoutineInput, source: string, opts: { ai?: boolean } = {}): Promise<Routine> {
     let team: Team | undefined;
     let hostId: string | null | undefined;
     if (input.team) {
@@ -769,7 +775,8 @@ export class RoutineService {
       schedule: input.schedule,
       hostId: hostId ?? undefined,
       folder: input.folder ?? undefined,
-      enabled: input.enabled ?? true,
+      enabled: opts.ai ? false : (input.enabled ?? true),
+      approvalNeeded: opts.ai ? true : undefined,
       bot: input.bot ? matchingModel(botSettings(input.bot)) : undefined,
       source,
       now: this.now(),
@@ -789,7 +796,11 @@ export class RoutineService {
   }
 
   /** `meta`: who changed a bot's prompt (its AGENTS.md) and why; by default the source says. */
-  async update(actor: Actor, id: string, patch: RoutinePatch, source: string, meta: { by?: Author; why?: string | null } = {}): Promise<Routine> {
+  /**
+   * `meta.ai`: the change comes from an AI app. It may turn the routine on only when no approval is
+   * pending (needs_owner otherwise); `meta.needsOwner` pauses it for its owner (approvalNeeded).
+   */
+  async update(actor: Actor, id: string, patch: RoutinePatch, source: string, meta: { by?: Author; why?: string | null; ai?: boolean; needsOwner?: boolean } = {}): Promise<Routine> {
     const { r } = await this.row(actor, id);
     const access = this.writeAccess(actor, r);
     if (r.teamId && patch.computer) throw refused("team_routine_computer");
@@ -812,8 +823,10 @@ export class RoutineService {
       schedule: patch.schedule,
       hostId,
       folder: patch.folder,
-      enabled: patch.enabled,
+      enabled: meta.needsOwner ? false : patch.enabled,
       bot,
+      fromAI: meta.ai || undefined,
+      approvalNeeded: meta.needsOwner || undefined,
       source,
       now: this.now(),
     });

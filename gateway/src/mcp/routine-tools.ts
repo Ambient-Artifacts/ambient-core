@@ -101,7 +101,9 @@ function routineText(r: Routine, full = false): string {
       ? "the team's server isn't set up for routines yet"
       : "no computer, doesn't run"
     : !r.enabled
-      ? "paused"
+      ? r.approvalNeeded
+        ? "paused, waits for the user to turn it on in the Ambient app"
+        : "paused (update_routine enabled: true turns it back on)"
       : r.nextRunAt
         ? `next ${when(r.nextRunAt, tz)}`
         : "waiting for its computer";
@@ -142,7 +144,8 @@ function invalid(err: z.ZodError): string {
     .join("; ");
 }
 
-const PAUSED = "It's paused until the user turns it on in the Ambient app (Routines, then the routine, then Resume); an AI app can't turn it on.";
+/** Paused for its owner (approvalNeeded): an AI app made or changed it, or set a secret it gets. */
+const PAUSED = "It's paused until the user turns it on in the Ambient app (the bot, then Turn on): an AI app made or changed what it runs, so only they can.";
 
 const ModelArg = z.object({
   model: z.string().describe("A Claude model id (claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5, claude-opus-4-6) for Claude Code; an OpenAI one (gpt-…) for a Codex bot."),
@@ -259,7 +262,7 @@ export function registerRoutineTools(server: McpServer, principal: Principal, ro
         // An AI app drafts a routine; only the person starts it. A routine runs Claude Code unattended
         // on their computer or the team's server, with their secrets: whatever an AI was told (by a
         // page it read, say), turning one on stays the user's call, in the app.
-        const r = await routines.create(actor, { ...input.data, enabled: false }, source);
+        const r = await routines.create(actor, { ...input.data, enabled: false }, source, { ai: true });
         const note = r.computer
           ? `\n\n${PAUSED}`
           : r.team
@@ -273,7 +276,8 @@ export function registerRoutineTools(server: McpServer, principal: Principal, ro
     "update_routine",
     {
       title: "Change a routine",
-      description: "Change a routine's name, prompt, schedule, computer or folder, or pause it (enabled: false). Only what's passed changes. A new prompt, computer or folder pauses it until the user turns it on again in the Ambient app; only the user can turn a routine on.",
+      description:
+        "Change a routine's name, prompt, schedule, computer or folder, pause it (enabled: false) or turn it back on (enabled: true). Only what's passed changes. Turning on works for a routine that was only paused; one an AI app made, or whose prompt, computer, folder, grants, isolation, runtime, browser (turned on) or a secret it gets an AI app changed, waits for the user to turn it on in the Ambient app (approval needed). A new prompt, computer or folder pauses it that way.",
       inputSchema: {
         id: z.string().max(64),
         name: z.string().min(1).max(80).optional(),
@@ -290,13 +294,18 @@ export function registerRoutineTools(server: McpServer, principal: Principal, ro
       guard(async () => {
         const patch = RoutinePatch.safeParse({ ...rest, ...(folder !== undefined ? { folder: folder.trim() === "" ? null : folder } : {}) });
         if (!patch.success) return error(`Check the change: ${invalid(patch.error)}.`);
-        if (patch.data.enabled === true) return error(`Only the user can turn a routine on, in the Ambient app (Routines, then the routine). ${PAUSED}`);
         // What runs, or where, changed: the user approves it again.
         // A bot's grants and where it runs count too: more secrets, or out of its container.
         const bot = patch.data.bot;
+        // So do its runtime and a browser turned on (pages that can steer it); turning the browser off stays free.
         const rewrites =
-          patch.data.prompt !== undefined || patch.data.computer !== undefined || patch.data.folder !== undefined || bot === null || (bot !== undefined && (bot.secrets !== undefined || bot.isolation !== undefined));
-        const r = await routines.update(actor, id, rewrites ? { ...patch.data, enabled: false } : patch.data, source);
+          patch.data.prompt !== undefined ||
+          patch.data.computer !== undefined ||
+          patch.data.folder !== undefined ||
+          bot === null ||
+          (bot !== undefined && (bot.secrets !== undefined || bot.isolation !== undefined || bot.runtime !== undefined || bot.browser === true));
+        if (rewrites && patch.data.enabled === true) return error(`Change it first, then the user turns it on in the Ambient app: ${PAUSED}`);
+        const r = await routines.update(actor, id, rewrites ? { ...patch.data, enabled: false } : patch.data, source, { ai: true, needsOwner: rewrites });
         return result(`Changed:\n${routineText(r)}${rewrites ? `\n\n${PAUSED}` : ""}`, { routine: r });
       }),
   );
@@ -311,7 +320,8 @@ export function registerRoutineTools(server: McpServer, principal: Principal, ro
     },
     async ({ id }) =>
       guard(async () => {
-        if (!(await routines.get(actor, id)).enabled) return error(`It's paused, so it can't run. ${PAUSED}`);
+        const current = await routines.get(actor, id);
+        if (!current.enabled) return error(current.approvalNeeded ? `It's paused, so it can't run. ${PAUSED}` : "It's paused, so it can't run. Turn it on first with update_routine (enabled: true), when the user asked for that.");
         const r = await routines.runNow(actor, id);
         return result(`"${r.name}" starts on ${r.team ? `${r.team.name}'s server` : (r.computer?.name ?? "its computer")} within a minute.`, { routine: r });
       }),
@@ -337,7 +347,7 @@ export function registerRoutineTools(server: McpServer, principal: Principal, ro
     {
       title: "Set a routine secret",
       description:
-        "Store a secret (a token or key) that runs get as an environment variable, e.g. GITHUB_TOKEN, for the user's own routines or a team's. Only with a value the user gave you and asked to store. Values can't be read back, not even here; remove: true deletes one. Storing one pauses that owner's routines that are on, until the user turns them on again in the Ambient app: every run gets every secret.",
+        "Store a secret (a token or key) that runs get as an environment variable, e.g. GITHUB_TOKEN, for the user's own routines or a team's. Only with a value the user gave you and asked to store. Values can't be read back, not even here; remove: true deletes one. Storing one pauses the routines whose runs get it (loops, and bots granted it or all secrets) until the user turns them on again in the Ambient app; bots granted only other secrets keep running.",
       inputSchema: {
         name: z.string().max(64).describe("Capital letters, digits and _, e.g. GITHUB_TOKEN."),
         value: z.string().max(10_000).optional(),
@@ -362,7 +372,7 @@ export function registerRoutineTools(server: McpServer, principal: Principal, ro
         const { paused } = await routines.setSecret(actor, team, name.data, value.data, { pauseLoops: true, source });
         const stored = `Stored ${name.data} for ${whose}. Their runs get it as an environment variable.`;
         if (paused.length === 0) return result(stored);
-        return result(`${stored} Because an AI app changed a secret, ${paused.length === 1 ? "this routine is" : "these routines are"} paused: ${paused.map((n) => `"${n}"`).join(", ")}. ${PAUSED}`);
+        return result(`${stored} Because an AI app changed a secret their runs get, ${paused.length === 1 ? "this routine is" : "these routines are"} paused: ${paused.map((n) => `"${n}"`).join(", ")}. ${PAUSED}`);
       }),
   );
 
