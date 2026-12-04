@@ -277,7 +277,7 @@ export function registerRoutineTools(server: McpServer, principal: Principal, ro
     {
       title: "Change a routine",
       description:
-        "Change a routine's name, prompt, schedule, computer or folder, pause it (enabled: false) or turn it back on (enabled: true). Only what's passed changes. Turning on works for a routine that was only paused; one an AI app made, or whose prompt, computer, folder, grants or a secret it gets an AI app changed, waits for the user to turn it on in the Ambient app (approval needed). A new prompt, computer or folder pauses it that way.",
+        "Change a routine's name, prompt, schedule, computer or folder, pause it (enabled: false) or turn it back on (enabled: true). Only what's passed changes. Turning on works for a routine that was only paused; one an AI app made, or whose prompt, computer, folder, grants, isolation, runtime, browser (turned on) or a secret it gets an AI app changed, waits for the user to turn it on in the Ambient app (approval needed). A new prompt, computer or folder pauses it that way.",
       inputSchema: {
         id: z.string().max(64),
         name: z.string().min(1).max(80).optional(),
@@ -297,8 +297,13 @@ export function registerRoutineTools(server: McpServer, principal: Principal, ro
         // What runs, or where, changed: the user approves it again.
         // A bot's grants and where it runs count too: more secrets, or out of its container.
         const bot = patch.data.bot;
+        // So do its runtime and a browser turned on (pages that can steer it); turning the browser off stays free.
         const rewrites =
-          patch.data.prompt !== undefined || patch.data.computer !== undefined || patch.data.folder !== undefined || bot === null || (bot !== undefined && (bot.secrets !== undefined || bot.isolation !== undefined));
+          patch.data.prompt !== undefined ||
+          patch.data.computer !== undefined ||
+          patch.data.folder !== undefined ||
+          bot === null ||
+          (bot !== undefined && (bot.secrets !== undefined || bot.isolation !== undefined || bot.runtime !== undefined || bot.browser === true));
         if (rewrites && patch.data.enabled === true) return error(`Change it first, then the user turns it on in the Ambient app: ${PAUSED}`);
         const r = await routines.update(actor, id, rewrites ? { ...patch.data, enabled: false } : patch.data, source, { ai: true, needsOwner: rewrites });
         return result(`Changed:\n${routineText(r)}${rewrites ? `\n\n${PAUSED}` : ""}`, { routine: r });

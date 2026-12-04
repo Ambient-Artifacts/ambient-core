@@ -244,6 +244,13 @@ describe("routines over MCP", () => {
     const back = await client.callTool({ name: "update_routine", arguments: { id: r.id, enabled: true } });
     expect(back.isError).toBeFalsy();
     expect(((back.structuredContent as { routine: R }).routine).enabled).toBe(true);
+    // A browser turned on changes what a run does: paused for the owner, and the AI can't undo that.
+    const browsing = await client.callTool({ name: "update_routine", arguments: { id: r.id, bot: { browser: true } } });
+    expect(browsing.isError).toBeFalsy();
+    expect(((browsing.structuredContent as { routine: R }).routine).enabled).toBe(false);
+    expect((await client.callTool({ name: "update_routine", arguments: { id: r.id, enabled: true } })).isError).toBe(true);
+    expect((await client.callTool({ name: "update_routine", arguments: { id: r.id, bot: { runtime: "codex" }, enabled: true } })).isError).toBe(true);
+    expect(((await appCall(s, lena, "PATCH", `/v1/app/routines/${r.id}`, { enabled: true })).json.routine as R).enabled).toBe(true);
 
     const listed = text(await client.callTool({ name: "list_routines", arguments: {} }));
     expect(listed).toContain(`Inbox sweep (id: ${r.id}, personal)`);
