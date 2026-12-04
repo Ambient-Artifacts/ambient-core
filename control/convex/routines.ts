@@ -38,6 +38,7 @@ function routineShape(r: Doc<"routines">) {
     hostId: r.hostId ?? null,
     folder: r.folder ?? null,
     enabled: r.enabled,
+    approvalNeeded: r.approvalNeeded ?? false,
     runRequestedAt: r.runRequestedAt ?? null,
     source: r.source,
     lastRun: r.lastRun ?? null,
@@ -240,12 +241,14 @@ export const create = mutation({
     hostId: v.optional(v.string()),
     folder: v.optional(v.string()),
     enabled: v.boolean(),
+    /** Made by an AI app: only its owner turns it on (see the schema). */
+    approvalNeeded: v.optional(v.boolean()),
     /** A bot (the gateway checked bots are on for this owner). */
     bot: v.optional(botSettings),
     source: v.string(),
     now: v.number(),
   },
-  handler: async (ctx, { secret, uid, teamId, hostId, now, ...fields }) => {
+  handler: async (ctx, { secret, uid, teamId, hostId, now, approvalNeeded, ...fields }) => {
     assertService(secret);
     if (teamId && !(await manages(ctx, uid, teamId))) return { ok: false as const, error: "admins_only" };
     const count = teamId ? (await teamRoutines(ctx, teamId)).length : (await personalRoutines(ctx, uid)).length;
@@ -263,7 +266,7 @@ export const create = mutation({
     // A team's bot without a computer for the team's bots would only ever sit there asleep (as a
     // personal one without a computer, bot_needs_computer): refused up front.
     if (teamId && fields.bot && !(await teamComputer(ctx, teamId))) return { ok: false as const, error: "team_needs_computer" };
-    const id = await ctx.db.insert("routines", { userId: uid, teamId, ...fields, hostId: host?._id, createdAt: now, updatedAt: now });
+    const id = await ctx.db.insert("routines", { userId: uid, teamId, ...fields, ...(approvalNeeded ? { approvalNeeded: true } : {}), hostId: host?._id, createdAt: now, updatedAt: now });
     return { ok: true as const, routine: routineShape((await ctx.db.get(id))!) };
   },
 });
@@ -284,10 +287,17 @@ export const update = mutation({
     enabled: v.optional(v.boolean()),
     /** null: a plain loop again. */
     bot: v.optional(v.union(botSettings, v.null())),
+    /**
+     * The change comes from an AI app: it may turn the routine on only when no approval is pending,
+     * and `approvalNeeded` marks a change only the owner may switch on again. From the app (neither
+     * set), turning it on clears a pending approval.
+     */
+    fromAI: v.optional(v.boolean()),
+    approvalNeeded: v.optional(v.boolean()),
     source: v.string(),
     now: v.number(),
   },
-  handler: async (ctx, { secret, uid, teamIds, id, hostId, folder, bot, now, ...fields }) => {
+  handler: async (ctx, { secret, uid, teamIds, id, hostId, folder, bot, fromAI, approvalNeeded, now, ...fields }) => {
     assertService(secret);
     const r = await routineFor(ctx, uid, teamIds, id);
     if (!r) return { ok: false as const, error: "no_such_routine" };
@@ -299,7 +309,10 @@ export const update = mutation({
       patch.promptCt = fields.promptCt;
     }
     if (fields.schedule !== undefined) patch.schedule = fields.schedule;
+    if (fields.enabled === true && fromAI && (r.approvalNeeded || approvalNeeded)) return { ok: false as const, error: "needs_owner" };
     if (fields.enabled !== undefined) patch.enabled = fields.enabled;
+    if (approvalNeeded) patch.approvalNeeded = true;
+    else if (fields.enabled === true && !fromAI) patch.approvalNeeded = undefined;
     if (folder !== undefined) patch.folder = folder ?? undefined;
     if (bot !== undefined) {
       patch.bot = bot ?? undefined;
@@ -546,25 +559,35 @@ export const setSecret = mutation({
       if (rows.length >= MAX_SECRETS) return { ok: false as const, error: "too_many_secrets" };
       await ctx.db.insert("routineSecrets", { ...(teamId ? { teamId } : { userId: uid }), name, valueIv, valueCt, updatedBy: uid, updatedAt: now });
     }
-    const paused = pauseLoops ? await pauseOwned(ctx, uid, teamId, source ?? "mcp", now) : [];
+    const paused = pauseLoops ? await pauseOwned(ctx, uid, teamId, name, source ?? "mcp", now) : [];
     return { ok: true as const, paused };
   },
 });
 
 /**
- * Pauses the loops of one owner (a user's own, or a team's) that are on; returns their names.
- * Every run gets all of its owner's secrets, so a secret an AI app sets changes what loops the user
- * turned on do: a token swapped for someone else's, or a variable a tool reads on its own (a proxy,
- * a base URL). Only the user turns a loop on, so those loops wait for them again.
+ * Pauses the loops of one owner (a user's own, or a team's) that are on and whose runs get secret
+ * `name`; returns their names. A secret an AI app sets changes what those runs do: a token swapped
+ * for someone else's, or a variable a tool reads on its own (a proxy, a base URL). So they wait for
+ * their owner (approvalNeeded). A bot granted only other secrets never sees this one and keeps running.
  */
-async function pauseOwned(ctx: MutationCtx, uid: Id<"users">, teamId: Id<"teams"> | undefined, source: string, now: number): Promise<string[]> {
+async function pauseOwned(ctx: MutationCtx, uid: Id<"users">, teamId: Id<"teams"> | undefined, name: string, source: string, now: number): Promise<string[]> {
   const names: string[] = [];
   for (const r of teamId ? await teamRoutines(ctx, teamId) : await personalRoutines(ctx, uid)) {
-    if (!r.enabled) continue;
-    await ctx.db.patch(r._id, { enabled: false, updatedAt: now, source });
+    if (!getsSecret(r, name)) continue;
+    // Paused already: it still waits for its owner, since its runs get the new value once on.
+    if (!r.enabled) {
+      if (!r.approvalNeeded) await ctx.db.patch(r._id, { approvalNeeded: true });
+      continue;
+    }
+    await ctx.db.patch(r._id, { enabled: false, approvalNeeded: true, updatedAt: now, source });
     names.push(r.name);
   }
   return names;
+}
+
+/** Whether a routine's runs get secret `name`: a bot only its granted ones, a loop (or a bot from before grants) all. */
+export function getsSecret(r: Pick<Doc<"routines">, "bot">, name: string): boolean {
+  return !r.bot?.secrets || r.bot.secrets.includes(name);
 }
 
 export const removeSecret = mutation({
@@ -723,8 +746,7 @@ export const startRun = mutation({
     await ctx.db.patch(r._id, { runRequestedAt: undefined, runRequestedBy: undefined, pendingMessageId: undefined, lastRun: { status: "running", startedAt: now } });
     await pruneRuns(ctx, r._id);
     // A bot gets only the secrets granted to it; a loop (or a bot from before grants) all of its owner's.
-    const granted = r.bot?.secrets ? new Set(r.bot.secrets) : null;
-    const secrets = (await secretRows(ctx, r.userId, r.teamId)).filter((s) => !granted || granted.has(s.name)).map((s) => ({ name: s.name, iv: s.valueIv, ct: s.valueCt }));
+    const secrets = (await secretRows(ctx, r.userId, r.teamId)).filter((s) => getsSecret(r, s.name)).map((s) => ({ name: s.name, iv: s.valueIv, ct: s.valueCt }));
     const resume = pending ? { id: pending._id, sessionId: r.lastSessionId ?? null, kind: pending.kind, iv: pending.iv, ct: pending.ct, authorName: pending.authorName ?? null, authorId: pending.authorId ?? null } : null;
     return { ok: true as const, runId, trigger, routine: routineShape(r), secrets, resume, previous };
   },

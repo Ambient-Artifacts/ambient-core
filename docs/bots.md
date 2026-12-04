@@ -38,6 +38,23 @@ colour never changes:
 `bot_thread` with `mark_read` sets the routine's `seenAt`, and from then on it's asleep until its
 next run says something new. A `news` run that had nothing new to say leaves it asleep.
 
+### On and off
+
+A paused bot (`enabled: false`) looks grey in the apps, with a pause sign over its face, and the
+app turns it on or off from the bot's hero, the list's context menu, or a swipe.
+
+An AI app may pause a bot and turn it back on (`update_routine` with `enabled`), but it can only
+turn on what its owner already approved. `approvalNeeded` on the routine marks the rest, and only
+the owner clears it, by turning the bot on in the app:
+
+- an AI app made it (`create_routine`, `create_bot_from_template`);
+- an AI app changed its prompt, computer, folder, secret grants or isolation;
+- an AI app set a secret its runs get (`set_routine_secret`). That pauses only the loops and bots
+  that get that secret: those granted all of their owner's secrets, or that one. A bot granted
+  only other secrets keeps running.
+
+`update_routine` with `enabled: true` on such a bot answers `needs_owner`.
+
 ### Faces
 
 A bot is drawn from `face`, `color` and `wear` (`botLook` in `@brain/spec` maps the old faces:

@@ -455,6 +455,12 @@ export default defineSchema({
     /** Working folder on the computer; the runner's own folder when absent. */
     folder: v.optional(v.string()),
     enabled: v.boolean(),
+    /**
+     * Only its owner may turn it on (in the app): an AI app made it, changed what it runs or where,
+     * or set a secret its runs get. Cleared when the owner turns it on. Without it, an AI app may
+     * turn a paused routine back on: it runs nothing the owner hasn't already approved.
+     */
+    approvalNeeded: v.optional(v.boolean()),
     /** "Run now": the computer starts a run within a minute and clears it. */
     runRequestedAt: v.optional(v.number()),
     /** Display name of whoever pressed "Run now" (looked up at request time). */
