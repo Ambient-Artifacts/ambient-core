@@ -754,6 +754,14 @@ export function appApiRouter(d: AppApiDeps): Router {
     }
   });
 
+  // The personal wiki's links as the server reads them (front matter, text, a wiki's own fields and
+  // [[wikilinks]]), to pages that exist: the apps add them to the graph they build on the device,
+  // so one set of link rules serves every wiki.
+  r.get("/v1/app/personal/links", auth, async (_req, res) => {
+    const reader = await d.personal.reader(uidOf(res));
+    res.json({ links: reader.links ? await reader.links() : [] });
+  });
+
   r.get("/v1/app/personal/pages", auth, async (_req, res) => {
     res.json(await d.personal.pages(uidOf(res)));
   });
