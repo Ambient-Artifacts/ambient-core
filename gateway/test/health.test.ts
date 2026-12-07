@@ -36,6 +36,23 @@ describe("health check", () => {
   });
 });
 
+describe("health check names who a failure is about", () => {
+  it("says which person's upkeep and repo sync failed and why, without what their page says", async () => {
+    const uid = await s.t.run(async (ctx) => {
+      const id = await ctx.db.insert("users", { name: "Vera Fail", createdAt: 1, personalSeq: 1 } as never);
+      await ctx.db.insert("personalWork", { userId: id, done: [], lastSeq: 1, lastRunAt: Date.now() - H, lastStatus: "failed", lastResult: JSON.stringify({ error: "Claude Code couldn't write the page: Not logged in · Please run /login" }), lintHistory: [] });
+      await ctx.db.insert("repos", { userId: id, url: "https://example.com/w.git", branch: "main", tokenIv: "i", tokenCt: "c", status: "error", lastError: "Nested mappings are not allowed in compact mappings at line 9, column 10:\n\ncompany: Secret Labs (brand: Hidden)\n", createdAt: 1 });
+      return id;
+    });
+    const { problems } = await checkHealth({ control: s.control, gatewayUrl: s.origin });
+    const upkeep = problems.find((p) => p.key === "personal:failed")!;
+    expect(upkeep.text).toBe(`Personal upkeep failed for 1 user(s) in the last 24h: Vera Fail (${uid}) (Claude Code couldn't write the page: Not logged in · Please run /login)`);
+    const repo = problems.find((p) => p.key === "repos:error")!;
+    expect(repo.text).toBe(`Repo sync failing for 1 user(s): Vera Fail (${uid}) (Nested mappings are not allowed in compact mappings at line 9, column 10:)`);
+    expect(repo.text).not.toContain("Secret Labs");
+  });
+});
+
 describe("alerts", () => {
   const p = { key: "team:acme:down", text: "Team Acme server unreachable" };
 
