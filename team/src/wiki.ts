@@ -201,10 +201,11 @@ export class TeamWiki {
         touched.push(path);
       };
       const { message, result, author } = await fn(put, remove);
-      // log.md and the folder indexes are the wiki's own: not Ambient's to write when it has one folder.
+      // log.md and the folder indexes are the wiki's own: not Ambient's to write when it has one
+      // folder; nor its own log.md or folder indexes, when the repo came with them (RemoteConfig).
       if (!fence) {
-        if (touched.length) touched.push(await this.appendLog(message));
-        touched.push(...(await this.writeIndexes()));
+        if (touched.length && !this.remote?.keep.includes("log.md")) touched.push(await this.appendLog(message));
+        if (!this.remote?.ownIndexes) touched.push(...(await this.writeIndexes()));
       }
       const commit = touched.length ? await this.repo.commit(touched, message, author) : null;
       if (commit) {
