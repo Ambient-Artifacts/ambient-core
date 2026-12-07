@@ -1,14 +1,13 @@
 // Personal wikis: encrypted at rest in Convex, decrypted only here, in memory,
 // to answer a search or restore a phone. One in-memory index per user, rebuilt
 // when the user's sequence number moves.
-import { forgetNotes, frontmatterOf, isPersonalPath, ownedByAmbient, parsePageLenient, refusePersonalPage, tryMergeLiving } from "@brain/spec";
-import { LocalReader, WikiStore, type WikiReader } from "@brain/wiki";
+import { isPersonalPath } from "@brain/spec";
+import { changesSince, deletePages, LocalReader, syncPages, WikiStore, writePages, type PageChange, type PagePort, type SyncOp, type SyncReply, type WikiReader } from "@brain/wiki";
 import { api, type Control } from "./control.ts";
 import {
   decryptPage,
   encryptPage,
   newDataKey,
-  sha256Hex,
   unwrapDataKey,
   wrapDataKey,
   type MasterKey,
@@ -16,45 +15,11 @@ import {
   encryptBytes,
 } from "./crypto.ts";
 
-export interface SyncUpsert {
-  op: "upsert";
-  path: string;
-  hash: string;
-  content: string;
-  updated: string;
-}
-export interface SyncDelete {
-  op: "delete";
-  path: string;
-}
-export type SyncOp = SyncUpsert | SyncDelete;
+export type { PageChange, SyncDelete, SyncOp, SyncUpsert } from "@brain/wiki";
+export { deviceOrigin } from "@brain/wiki";
 
-/** Wiki pages, plus raw transcripts (`raw/YYYY/MM/<id>.md`) so they are backed up too. */
 /** Store paths (spec's isPersonalPath): pages under wiki/ named as the person's repo names them, transcripts under raw/. */
 export const PERSONAL_PATH = { test: isPersonalPath };
-const LIVING = /^wiki\/(people|orgs|projects|topics)\//;
-/** A page Ambient didn't write (adopted.ts). */
-const adopted = (text: string) => {
-  const p = parsePageLenient(text);
-  return !ownedByAmbient(p.frontmatter, p.body);
-};
-
-export interface PageChange {
-  path: string;
-  hash: string;
-  content: string;
-  /** Deleted on another device (or by the server): delete it here too. */
-  deleted?: boolean;
-}
-
-/**
- * Who a sync comes from, as stored on the pages it writes: "device:<id>" for app builds that
- * send their own id, "phone" for older ones (which all said "iphone" and only pulled the
- * server's writes).
- */
-export function deviceOrigin(deviceId: string | undefined): string {
-  return deviceId && deviceId !== "iphone" ? `device:${deviceId}` : "phone";
-}
 
 export class PersonalStore {
   private indexes = new Map<string, { seq: number; reader: WikiReader; at: number }>();
@@ -96,107 +61,54 @@ export class PersonalStore {
    * since the phone's `sinceSeq` (Claude upkeep, overview, captures). A living page the server
    * rewrote is merged: the server's head, both timelines (see mergeLiving).
    */
-  async sync(
-    uid: string,
-    ops: SyncOp[],
-    sinceSeq?: number,
-    deviceId?: string,
-  ): Promise<{ seq: number; applied: number; rejected: { path: string; reason: string }[]; changes: PageChange[]; through: number | null; devices: boolean }> {
-    const origin = deviceOrigin(deviceId);
-    const dek = await this.dataKey(uid);
-    const rejected: { path: string; reason: string }[] = [];
-    const out = [];
-    // A deleted recording: strip it from the server's copies of the living pages first, so the
-    // merge below can't bring its timeline lines back from a page the server rewrote.
-    const forgotten = ops.filter((o) => o.op === "delete" && /^wiki\/notes\//.test(o.path)).map((o) => o.path);
-    if (forgotten.length) await this.forget(uid, forgotten);
-    const stored = await this.storedVersions(uid, dek, ops);
-    const merged: { path: string; content: string }[] = [];
-    for (const o of ops) {
-      if (o.op === "delete") {
-        if (!PERSONAL_PATH.test(o.path)) rejected.push({ path: o.path, reason: "bad_path" });
-        else out.push({ op: "delete" as const, path: o.path });
-        continue;
-      }
-      const refused = refusePersonalPage(o.path, o.content);
-      if (refused) {
-        rejected.push({ path: o.path, reason: refused });
-        continue;
-      }
-      if (sha256Hex(o.content) !== o.hash) {
-        rejected.push({ path: o.path, reason: "hash_mismatch" });
-        continue;
-      }
-      const fm = frontmatterOf(o.content);
-      if (fm.scope === "team") {
-        // Team notes travel through the team inbox, never into the personal store.
-        rejected.push({ path: o.path, reason: "team_scope" });
-        continue;
-      }
-      const prev = stored.get(o.path);
-      if (prev && prev.origin !== origin) {
-        // Someone else wrote this page last: the server (Claude upkeep) or another device.
-        // Living pages keep that version's head and gain this device's new timeline lines, so
-        // neither side's lines are lost; everyone pulls the merge. Other pages: the server's
-        // own writes win over an older device copy; between devices the newest upload wins.
-        // A page Ambient didn't write (adopted.ts) merges the same way: this device's text and the
-        // server's block, never one side's text dropped.
-        if (LIVING.test(o.path) || adopted(prev.content) || adopted(o.content)) {
-          const content = tryMergeLiving(prev.content, o.content, { ambient: "first" });
-          // No merge would keep both (front matter that isn't YAML, or both sides' text changed):
-          // this device's copy waits (it's sent again) and the server's stays.
-          if (content === null) rejected.push({ path: o.path, reason: "unmergeable" });
-          else if (content !== prev.content) merged.push({ path: o.path, content });
-          continue;
-        }
-        if (prev.origin === "server") continue;
-      }
-      const { iv, ciphertext } = encryptPage(dek, uid, o.path, o.content);
-      out.push({ op: "upsert" as const, path: o.path, hash: o.hash, iv, ciphertext, updated: o.updated });
-    }
-    let seq = out.length === 0 ? await this.control.q(api.personal.seq, { uid: uid as never }) : 0;
-    let applied = 0;
-    for (let i = 0; i < out.length; i += 100) {
-      const r = await this.control.m(api.personal.apply, { uid: uid as never, ops: out.slice(i, i + 100), origin });
-      seq = r.seq;
-      applied += r.applied;
-    }
-    if (merged.length) {
-      const r = await this.serverWrite(uid, merged);
-      seq = Math.max(seq, r.seq);
-      applied += r.applied;
-    }
-    if (applied > 0) this.indexes.delete(uid);
-    const pulled = sinceSeq === undefined ? { changes: [], through: null } : await this.changesSince(uid, sinceSeq, dek, deviceId);
-    // `devices`: this reply follows per-device sync (tells new app builds the server has it).
-    return { seq, applied, rejected, ...pulled, devices: origin !== "phone" };
-  }
-
   /**
-   * Remove deleted recordings from every stored page (see spec forgetNotes): all of them in one
-   * pass over the pages. One by one, a sync of 500 deletes (real or made up) re-read every page
-   * 500 times, and held up every other request to this gateway while it did.
+   * The store as a PagePort for the shared sync (wiki/src/personal-sync.ts): pages encrypted with
+   * the person's own data key, in Convex. Every write that changes a page drops the person's
+   * cached search index.
    */
-  private async forget(uid: string, notePaths: string[]): Promise<void> {
-    const pages = new Map((await this.pages(uid)).pages.map((p) => [p.path, p.content]));
-    const r = forgetNotes(notePaths, pages);
-    const deletes = new Set(r.deletes);
-    const writes = new Map(r.writes.filter((w) => !deletes.has(w.path)).map((w) => [w.path, w.content]));
-    if (writes.size) await this.serverWrite(uid, [...writes].map(([path, content]) => ({ path, content })));
-    const ops = [...deletes].filter((p) => PERSONAL_PATH.test(p)).map((path) => ({ op: "delete" as const, path }));
-    for (let i = 0; i < ops.length; i += 100) await this.control.m(api.personal.apply, { uid: uid as never, ops: ops.slice(i, i + 100) });
-    this.indexes.delete(uid);
+  async port(uid: string, dek?: Buffer): Promise<PagePort> {
+    const key = dek ?? (await this.dataKey(uid));
+    const u = uid as never;
+    return {
+      seq: () => this.control.q(api.personal.seq, { uid: u }),
+      get: async (paths) => {
+        const out = new Map<string, { content: string; origin: string }>();
+        for (let i = 0; i < paths.length; i += 200) {
+          const rows = await this.control.q(api.personal.getMany, { uid: u, paths: paths.slice(i, i + 200) });
+          for (const r of rows) out.set(r.path, { content: decryptPage(key, uid, r.path, r.iv, r.ciphertext), origin: r.origin });
+        }
+        return out;
+      },
+      all: async () => {
+        const { seq, pages } = await this.control.q(api.personal.list, { uid: u });
+        return { seq, pages: pages.map((p) => ({ path: p.path, hash: p.hash, updated: p.updated, content: decryptPage(key, uid, p.path, p.iv, p.ciphertext) })) };
+      },
+      apply: async (ops, origin) => {
+        const sealed = ops.map((o) => {
+          if (o.op === "delete") return o;
+          const { iv, ciphertext } = encryptPage(key, uid, o.path, o.content);
+          return { op: "upsert" as const, path: o.path, hash: o.hash, iv, ciphertext, updated: o.updated };
+        });
+        let seq = 0;
+        let applied = 0;
+        for (let i = 0; i < sealed.length; i += 100) {
+          const r = await this.control.m(api.personal.apply, { uid: u, ops: sealed.slice(i, i + 100), origin });
+          seq = r.seq;
+          applied += r.applied;
+        }
+        if (applied > 0) this.indexes.delete(uid);
+        return { seq, applied };
+      },
+      changedSince: async (since, device) => {
+        const r = await this.control.q(api.personal.changedSince, { uid: u, since, device });
+        return { pages: r.pages.map((p) => ({ path: p.path, hash: p.hash, seq: p.seq, content: decryptPage(key, uid, p.path, p.iv, p.ciphertext) })), deleted: r.deleted, through: r.through };
+      },
+    };
   }
 
-  /** The stored version of each wiki page in `ops`, with who wrote it (path → text, origin). */
-  private async storedVersions(uid: string, dek: Buffer, ops: SyncOp[]): Promise<Map<string, { content: string; origin: string }>> {
-    const paths = ops.filter((o) => o.op === "upsert" && o.path.startsWith("wiki/")).map((o) => o.path);
-    const out = new Map<string, { content: string; origin: string }>();
-    for (let i = 0; i < paths.length; i += 200) {
-      const rows = await this.control.q(api.personal.getMany, { uid: uid as never, paths: paths.slice(i, i + 200) });
-      for (const r of rows) out.set(r.path, { content: decryptPage(dek, uid, r.path, r.iv, r.ciphertext), origin: r.origin });
-    }
-    return out;
+  /** A device's sync (wiki/src/personal-sync.ts, the same for every place a personal wiki is kept). */
+  async sync(uid: string, ops: SyncOp[], sinceSeq?: number, deviceId?: string): Promise<SyncReply> {
+    return syncPages(await this.port(uid), ops, sinceSeq, deviceId);
   }
 
   /**
@@ -205,60 +117,26 @@ export class PersonalStore {
    * is set when there is more to fetch: the device asks again from that seq.
    */
   async changesSince(uid: string, since: number, dek?: Buffer, deviceId?: string): Promise<{ changes: PageChange[]; through: number | null }> {
-    const key = dek ?? (await this.dataKey(uid));
-    const origin = deviceOrigin(deviceId);
-    const r = await this.control.q(api.personal.changedSince, { uid: uid as never, since, device: origin === "phone" ? undefined : origin });
-    const changes: PageChange[] = [
-      ...r.pages.map((p) => ({ seq: p.seq, change: { path: p.path, hash: p.hash, content: decryptPage(key, uid, p.path, p.iv, p.ciphertext) } })),
-      ...r.deleted.map((d) => ({ seq: d.seq, change: { path: d.path, hash: "", content: "", deleted: true } })),
-    ]
-      .sort((a, b) => a.seq - b.seq)
-      .map((x) => x.change);
-    return { changes, through: r.through };
+    return changesSince(await this.port(uid, dek), since, deviceId);
   }
 
-  /** Write pages as the server (Claude upkeep, overview, captures). The phone pulls them on its next sync. */
   /**
-   * Write pages as the server. A page that can't go in (refusePersonalPage) throws, unless
-   * `skipRefused`: then it's left out and returned in `rejected`, and the rest go in (pages
-   * from a person's repo, where one odd file mustn't keep the others out).
+   * Write pages as the server (Claude upkeep, overview, captures). A page that can't go in
+   * (refusePersonalPage) throws, unless `skipRefused`: then it's left out and returned in
+   * `rejected`, and the rest go in (pages from a person's repo, where one odd file mustn't keep
+   * the others out). The phone pulls them on its next sync.
    */
   async serverWrite(
     uid: string,
     pages: { path: string; content: string }[],
     opts: { skipRefused?: boolean } = {},
   ): Promise<{ seq: number; applied: number; rejected: { path: string; reason: string }[] }> {
-    const dek = await this.dataKey(uid);
-    const today = new Date().toISOString().slice(0, 10);
-    const rejected: { path: string; reason: string }[] = [];
-    const ops = pages.flatMap((p) => {
-      const refused = refusePersonalPage(p.path, p.content);
-      if (refused) {
-        if (!opts.skipRefused) throw new Error(`can't write ${p.path}: ${refused}`);
-        rejected.push({ path: p.path, reason: refused });
-        return [];
-      }
-      const { iv, ciphertext } = encryptPage(dek, uid, p.path, p.content);
-      const updated = String(frontmatterOf(p.content).updated ?? today).slice(0, 10);
-      return [{ op: "upsert" as const, path: p.path, hash: sha256Hex(p.content), iv, ciphertext, updated }];
-    });
-    let seq = 0;
-    let applied = 0;
-    for (let i = 0; i < ops.length; i += 100) {
-      const r = await this.control.m(api.personal.apply, { uid: uid as never, ops: ops.slice(i, i + 100), origin: "server" });
-      seq = r.seq;
-      applied += r.applied;
-    }
-    if (applied > 0) this.indexes.delete(uid);
-    return { seq, applied, rejected };
+    return writePages(await this.port(uid), pages, opts);
   }
 
   /** Delete pages as the server; devices delete them too (tombstones). */
   async serverDelete(uid: string, paths: string[]): Promise<void> {
-    const ops = paths.filter((p) => PERSONAL_PATH.test(p) && !p.includes("..")).map((path) => ({ op: "delete" as const, path }));
-    if (!ops.length) return;
-    await this.control.m(api.personal.apply, { uid: uid as never, ops, origin: "server" });
-    this.indexes.delete(uid);
+    await deletePages(await this.port(uid), paths);
   }
 
   /** One page's current text, or undefined. */
@@ -305,12 +183,7 @@ export class PersonalStore {
 
   /** All pages decrypted, for "restore from cloud" on a new phone. */
   async pages(uid: string): Promise<{ seq: number; pages: { path: string; hash: string; content: string; updated: string }[] }> {
-    const dek = await this.dataKey(uid);
-    const { seq, pages } = await this.control.q(api.personal.list, { uid: uid as never });
-    return {
-      seq,
-      pages: pages.map((p) => ({ path: p.path, hash: p.hash, updated: p.updated, content: decryptPage(dek, uid, p.path, p.iv, p.ciphertext) })),
-    };
+    return (await this.port(uid)).all();
   }
 
   /** In-memory search index over the user's decrypted pages, reused while unchanged. */

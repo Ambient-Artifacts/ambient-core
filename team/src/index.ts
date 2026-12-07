@@ -16,3 +16,4 @@ export { TeamRemote, type RemoteStatus } from "./remote.ts";
 export { Deliverer, TranscriptOutbox, type DeliveryStatus } from "./destination.ts";
 export { ClientCredentials, GraphError, graphFor, GraphTokens, MicrosoftGraph, PushedToken, staticToken, type DriveFolder, type TokenSource } from "./graph.ts";
 export { TeamSettingsStore, type PublicTeamSettings } from "./settings.ts";
+export { PersonalBrain, gitPath, storePath } from "./personal-brain.ts";
