@@ -61,7 +61,10 @@ GitHub
 
 Wikis in your own git repo (https; the access token comes on stdin, e.g. < token.txt)
   repo <email> <url> [--existing]
-      Keep the user's personal wiki in step with their repo (synced every 15 minutes).
+      Keep the user's personal wiki in step with their repo (synced every 15 minutes). A repo
+      with a wiki of its own outside wiki/ is read from its top level.
+  repo layout <email> top
+      Read an already connected personal repo from its top level; Ambient's files move to .ambient/.
   team repo <slug> <url> [--existing] [--read-only]
       Keep the team wiki in step with the team's repo (pushed after every change), or with
       --read-only follow a repo another tool keeps (never written).
@@ -326,6 +329,22 @@ export async function runAdmin(args: string[], d: AdminDeps): Promise<string> {
     const out = await d.control.m(api.admin.removeMember, { slug, uid: u.uid });
     if (!out.ok) throw new AdminError(out.error === "no_team" ? `No team "${slug}".` : `${u.name} is the team's only owner. Make someone else owner first: admin team add ${slug} <email> --role owner`);
     return out.removed ? `${u.name} is out of ${slug}.` : `${u.name} wasn't in ${slug}.`;
+  }
+
+  if (cmd === "repo" && sub === "layout") {
+    // A personal repo connected before Ambient could read a wiki's own layout: its pages are read
+    // from the top level from now on, and Ambient's files move out of wiki/ and raw/.
+    const u = await findUser(words[2]);
+    const layout = need(words[3], "The layout (top)");
+    if (layout !== "top") throw new AdminError("The layout can only become `top`: pages read from the repo's top level.");
+    const personal = new PersonalStore(d.control, d.config.masterKey);
+    const status = await new PersonalRepos(d.control, personal, { allowFile: d.config.allowFileRepos })
+      .setLayout(u.uid, "top")
+      .catch((err: Error) => {
+        throw new AdminError(`The layout didn't change: ${err.message}`);
+      });
+    const r = status.lastSync;
+    return `${u.name}'s repo ${status.url} is read from its top level now.${r ? ` ${r.pages} pages in step, ${r.imported} brought in, ${r.skipped} left out${r.examples.length ? ` (e.g. ${r.examples.slice(0, 3).map((e) => `${e.path}: ${e.reason}`).join("; ")})` : ""}.` : ""}`;
   }
 
   if (cmd === "repo" || (cmd === "team" && sub === "repo")) {

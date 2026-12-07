@@ -232,19 +232,35 @@ export const TeamSettings = z.object({
 });
 export type TeamSettings = z.infer<typeof TeamSettings>;
 
+/**
+ * A path in a wiki repo, as people name their files: any case, spaces, umlauts ("Meeting Notes.md",
+ * "Über uns.md"). Never absolute, never climbing out with "..", no control characters or backslashes.
+ * Team wikis (refs read from the server's checkout) and personal wikis (paths in the store, mirrored
+ * to the person's repo) use the same rule.
+ */
+export const isRepoPath = (s: string) => !/[\u0000-\u001f\u007f\\]/.test(s) && !s.split("/").some((seg) => seg === "" || seg === "." || seg === "..");
+
+/**
+ * A path in the personal store: a page under `wiki/` named however the person's repo names it
+ * (any case, spaces, umlauts; no hidden files or folders, no control characters or backslashes),
+ * or a transcript under `raw/`, which Ambient names itself. At most 400 characters.
+ */
+export const PERSONAL_PATH = /^(raw\/\d{4}\/\d{2}\/[0-9A-Za-z_-]+|wiki(\/[^/.\u0000-\u001f\u007f\\][^/\u0000-\u001f\u007f\\]*)+)\.md$/;
+export const isPersonalPath = (p: string) => p.length <= 400 && PERSONAL_PATH.test(p);
+
 /** Phone → personal store sync (one-way). Ops are idempotent on (path, hash). hash = sha256(content). */
 export const SyncOp = z.discriminatedUnion("op", [
   z.object({
     op: z.literal("upsert"),
     /** Wiki pages, and raw transcripts (`raw/…`) so they are backed up as well. */
-    path: z.string().regex(/^(wiki\/[a-z0-9][a-z0-9/_.-]*|raw\/\d{4}\/\d{2}\/[0-9A-Za-z_-]+)\.md$/),
+    path: z.string().max(400).regex(PERSONAL_PATH),
     hash: z.string().regex(/^[a-f0-9]{64}$/),
     content: z.string().max(600_000),
     updated: isoDate,
   }),
   z.object({
     op: z.literal("delete"),
-    path: z.string().regex(/^(wiki\/[a-z0-9][a-z0-9/_.-]*|raw\/\d{4}\/\d{2}\/[0-9A-Za-z_-]+)\.md$/),
+    path: z.string().max(400).regex(PERSONAL_PATH),
   }),
 ]);
 export const SyncRequest = z.object({

@@ -19,7 +19,7 @@ import type { TeamLink } from "../teams.ts";
 import type { Author, BotFolder } from "./folder.ts";
 
 export const BOTS_DIR = "bots";
-const MANIFEST = ".mirrored";
+export const MANIFEST = ".mirrored";
 const DELAY_MS = 30_000;
 
 export const MIRROR_README = [

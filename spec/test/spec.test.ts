@@ -2,6 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  isPersonalPath,
   forgetNote,
   forgetNotes,
   mergeLiving,
@@ -319,5 +320,14 @@ describe("bot looks and state", () => {
     expect(unseenNews({ kind: "result", at: 5 }, 10, null)).toBe(false);
     expect(unseenNews({ kind: "question", at: 20 }, 10, null)).toBe(false);
     expect(unseenNews(null, 10, null)).toBe(false);
+  });
+});
+
+describe("personal store paths", () => {
+  it("take pages named as a person's repo names them, never hidden or climbing out", () => {
+    for (const ok of ["wiki/me.md", "wiki/People/Max Guerois.md", "wiki/Über uns.md", "wiki/notes/2026-12-01 Kickoff.md", "wiki/a..b.md", "wiki/README.md", "raw/2026/10/01JBRAWTRANSCRIPT0000000001.md"])
+      expect(isPersonalPath(ok), ok).toBe(true);
+    for (const bad of ["wiki/.md", "wiki/../x.md", "wiki/./x.md", "wiki//x.md", "wiki/.obsidian/x.md", "wiki/a\\b.md", "wiki/a\u0001.md", "wiki/x.txt", "raw/x.md", "raw/2026/10/a b.md", "other/x.md", "/wiki/x.md", "wiki.md", `wiki/${"a".repeat(400)}.md`])
+      expect(isPersonalPath(bad), bad).toBe(false);
   });
 });

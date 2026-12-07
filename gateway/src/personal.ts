@@ -1,7 +1,7 @@
 // Personal wikis: encrypted at rest in Convex, decrypted only here, in memory,
 // to answer a search or restore a phone. One in-memory index per user, rebuilt
 // when the user's sequence number moves.
-import { forgetNotes, mergeLiving, parsePage } from "@brain/spec";
+import { forgetNotes, isPersonalPath, mergeLiving, parsePage } from "@brain/spec";
 import { LocalReader, WikiStore, type WikiReader } from "@brain/wiki";
 import { api, type Control } from "./control.ts";
 import {
@@ -30,7 +30,8 @@ export interface SyncDelete {
 export type SyncOp = SyncUpsert | SyncDelete;
 
 /** Wiki pages, plus raw transcripts (`raw/YYYY/MM/<id>.md`) so they are backed up too. */
-export const PERSONAL_PATH = /^(wiki\/[a-z0-9][a-z0-9/_.-]*|raw\/\d{4}\/\d{2}\/[0-9A-Za-z_-]+)\.md$/;
+/** Store paths (spec's isPersonalPath): pages under wiki/ named as the person's repo names them, transcripts under raw/. */
+export const PERSONAL_PATH = { test: isPersonalPath };
 const MAX_PAGE_BYTES = 200_000;
 const MAX_RAW_BYTES = 600_000;
 const LIVING = /^wiki\/(people|orgs|projects|topics)\//;
