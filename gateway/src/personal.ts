@@ -181,6 +181,13 @@ export class PersonalStore {
     return row ? decryptPage(dek, uid, row.path, row.iv, row.ciphertext) : undefined;
   }
 
+  /** Every page and transcript with who wrote it last: what a move to a brain takes over (personal-move.ts). */
+  async export(uid: string): Promise<{ seq: number; pages: { path: string; hash: string; content: string; updated: string; origin: string }[] }> {
+    const dek = await this.dataKey(uid);
+    const { seq, pages } = await this.control.q(api.personal.list, { uid: uid as never });
+    return { seq, pages: pages.map((p) => ({ path: p.path, hash: p.hash, updated: p.updated, origin: p.origin, content: decryptPage(dek, uid, p.path, p.iv, p.ciphertext) })) };
+  }
+
   /** All pages decrypted, for "restore from cloud" on a new phone. */
   async pages(uid: string): Promise<{ seq: number; pages: { path: string; hash: string; content: string; updated: string }[] }> {
     return (await this.port(uid)).all();

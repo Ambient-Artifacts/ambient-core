@@ -85,6 +85,13 @@ export default defineSchema({
     aiAppCheckedAt: v.optional(v.number()),
     /** Last write that came from the phone; the worker waits until syncing has settled. */
     personalWriteAt: v.optional(v.number()),
+    /**
+     * Where their personal wiki is when it isn't the encrypted store: a brain on their own computer
+     * (docs/design/personal-brain.md). "moving" while it's started and filled; "live" once every
+     * page goes there. `storeSeq`: the store's seq it took over. `backupSeq`/`backupAt`: how far
+     * the encrypted store has been brought up to date behind it (personal-move.ts, backupBrain).
+     */
+    personalBrain: v.optional(v.object({ hostId: v.id("routineHosts"), brainId: v.string(), state: v.union(v.literal("moving"), v.literal("live")), since: v.number(), storeSeq: v.optional(v.number()), backupSeq: v.optional(v.number()), backupAt: v.optional(v.number()) })),
     /** Work sessions in these folders or repos go to a team (by slug); the rest stay personal. */
     sessionRules: v.optional(v.array(v.object({ match: v.string(), team: v.string() }))),
     createdAt: v.number(),
@@ -405,6 +412,8 @@ export default defineSchema({
         /** Codex's version on the computer, and how it's signed in there (runner 0.9.0 on). */
         codex: v.optional(v.string()),
         codexLogin: v.optional(v.union(v.literal("chatgpt"), v.literal("api_key"), v.literal("none"))),
+        /** Its person's own brain there: its version, and whether it answers (runner 0.21.0 on). */
+        personalBrain: v.optional(v.object({ version: v.string(), ok: v.boolean() })),
       }),
     ),
     lastSeenAt: v.optional(v.number()),

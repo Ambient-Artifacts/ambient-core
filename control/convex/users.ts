@@ -187,7 +187,57 @@ export const get = query({
       consolidateAsked: u.consolidate !== undefined,
       digest: u.digest !== false,
       pcc: u.pcc !== false,
+      personalBrain: u.personalBrain ?? null,
     };
+  },
+});
+
+/** Where a person's wiki is: a brain on their computer, or (null) the encrypted store. */
+export const setPersonalBrain = mutation({
+  args: {
+    ...secretArg,
+    uid: v.id("users"),
+    brain: v.union(v.null(), v.object({ hostId: v.id("routineHosts"), brainId: v.string(), state: v.union(v.literal("moving"), v.literal("live")), since: v.number(), storeSeq: v.optional(v.number()), backupSeq: v.optional(v.number()), backupAt: v.optional(v.number()) })),
+  },
+  handler: async (ctx, { secret, uid, brain }) => {
+    assertService(secret);
+    await ctx.db.patch(uid, { personalBrain: brain ?? undefined });
+  },
+});
+
+/** How far the encrypted store has been brought up to date behind a person's brain. */
+export const setBrainBackup = mutation({
+  args: { ...secretArg, uid: v.id("users"), seq: v.number(), at: v.number() },
+  handler: async (ctx, { secret, uid, seq, at }) => {
+    assertService(secret);
+    const u = await ctx.db.get(uid);
+    if (!u?.personalBrain) return;
+    await ctx.db.patch(uid, { personalBrain: { ...u.personalBrain, backupSeq: seq, backupAt: at } });
+  },
+});
+
+/** Everyone whose wiki is a brain on their computer (few): for the backup behind it and the health check. */
+export const brains = query({
+  args: { ...secretArg },
+  handler: async (ctx, { secret }) => {
+    assertService(secret);
+    const out = [];
+    for await (const u of ctx.db.query("users")) if (u.personalBrain && !u.disabled && !u.deletingAt) out.push({ uid: u._id, name: u.name, brain: u.personalBrain });
+    return out;
+  },
+});
+
+/**
+ * A device's sync applied pages in a person's brain: their seq moves, as the store's does, so the
+ * personal worker knows there's something to keep current (work.due).
+ */
+export const touchPersonal = mutation({
+  args: { ...secretArg, uid: v.id("users"), seq: v.number() },
+  handler: async (ctx, { secret, uid, seq }) => {
+    assertService(secret);
+    const u = await ctx.db.get(uid);
+    if (!u) return;
+    await ctx.db.patch(uid, { personalSeq: Math.max(u.personalSeq, seq), personalWriteAt: Date.now() });
   },
 });
 

@@ -104,31 +104,36 @@ export class PersonalBrain implements PagePort {
    * changed or appeared there are the server's writes, and ones gone from it the server's deletions.
    */
   async reconcile(): Promise<void> {
-    await this.wiki.refresh(0);
-    const head = this.wiki.head ?? "";
-    if (this.meta("head") === head) return;
-    const files = this.files();
-    const rows = new Map((this.db.prepare("SELECT path, hash FROM pages").all() as { path: string; hash: string }[]).map((r) => [r.path, r.hash]));
-    const today = new Date().toISOString().slice(0, 10);
-    this.db.transaction(() => {
-      let seq = this.currentSeq();
-      for (const [path, text] of files) {
-        const hash = sha256(text);
-        if (rows.get(path) === hash) continue;
-        seq++;
-        const updated = String(frontmatterOf(text).updated ?? today).slice(0, 10);
-        this.db.prepare("INSERT INTO pages (path, hash, updated, origin, seq) VALUES (?, ?, ?, 'server', ?) ON CONFLICT(path) DO UPDATE SET hash = excluded.hash, updated = excluded.updated, origin = 'server', seq = excluded.seq").run(path, hash, updated, seq);
-        this.db.prepare("DELETE FROM tombstones WHERE path = ?").run(path);
-      }
-      for (const path of rows.keys()) {
-        if (files.has(path)) continue;
-        seq++;
-        this.db.prepare("DELETE FROM pages WHERE path = ?").run(path);
-        this.db.prepare("INSERT INTO tombstones (path, seq, origin) VALUES (?, ?, 'server') ON CONFLICT(path) DO UPDATE SET seq = excluded.seq, origin = 'server'").run(path, seq);
-      }
-      this.setMeta("seq", String(seq));
-      this.setMeta("head", head);
-    })();
+    // Lets a connected repo's pull start (every few minutes), then reads git as it is, alone: no
+    // pull or write rewrites the checkout while it's read.
+    await this.wiki.refresh().catch(() => undefined);
+    await this.wiki.exclusive(async () => {
+      const head = (await this.wiki.repo.head()) ?? "";
+      if (this.meta("head") === head) return;
+      this.wiki.reload();
+      const files = this.files();
+      const rows = new Map((this.db.prepare("SELECT path, hash FROM pages").all() as { path: string; hash: string }[]).map((r) => [r.path, r.hash]));
+      const today = new Date().toISOString().slice(0, 10);
+      this.db.transaction(() => {
+        let seq = this.currentSeq();
+        for (const [path, text] of files) {
+          const hash = sha256(text);
+          if (rows.get(path) === hash) continue;
+          seq++;
+          const updated = String(frontmatterOf(text).updated ?? today).slice(0, 10);
+          this.db.prepare("INSERT INTO pages (path, hash, updated, origin, seq) VALUES (?, ?, ?, 'server', ?) ON CONFLICT(path) DO UPDATE SET hash = excluded.hash, updated = excluded.updated, origin = 'server', seq = excluded.seq").run(path, hash, updated, seq);
+          this.db.prepare("DELETE FROM tombstones WHERE path = ?").run(path);
+        }
+        for (const path of rows.keys()) {
+          if (files.has(path)) continue;
+          seq++;
+          this.db.prepare("DELETE FROM pages WHERE path = ?").run(path);
+          this.db.prepare("INSERT INTO tombstones (path, seq, origin) VALUES (?, ?, 'server') ON CONFLICT(path) DO UPDATE SET seq = excluded.seq, origin = 'server'").run(path, seq);
+        }
+        this.setMeta("seq", String(seq));
+        this.setMeta("head", head);
+      })();
+    });
   }
 
   async seq(): Promise<number> {
@@ -191,6 +196,28 @@ export class PersonalBrain implements PagePort {
     // have their hashes here, so reading the checkout again finds only that.
     if (out.commit) await this.reconcile();
     return { seq: this.currentSeq(), applied };
+  }
+
+  /**
+   * Take over pages from the encrypted store when a person moves here: as they were, with who
+   * wrote each, and the store's seq, so their devices, already up to that seq, pull nothing again.
+   */
+  async import(pages: { path: string; hash: string; content: string; updated: string; origin: string }[], storeSeq: number): Promise<{ seq: number; imported: number }> {
+    await this.reconcile();
+    let imported = 0;
+    await this.wiki.write(async (put) => {
+      for (const p of pages) {
+        if (!isPersonalPath(p.path) || sha256(p.content) !== p.hash) continue;
+        await put(gitPath(p.path), p.content, { index: !p.path.startsWith("raw/") });
+        this.db.prepare("INSERT INTO pages (path, hash, updated, origin, seq) VALUES (?, ?, ?, ?, 0) ON CONFLICT(path) DO UPDATE SET hash = excluded.hash, updated = excluded.updated, origin = excluded.origin").run(p.path, p.hash, p.updated, p.origin);
+        imported++;
+      }
+      return { message: `move: ${imported} pages from the encrypted store`, result: {} };
+    });
+    this.startAt(storeSeq);
+    // What the commit brought is in the table already; reading the checkout again finds nothing new.
+    await this.reconcile();
+    return { seq: this.currentSeq(), imported };
   }
 
   async changedSince(since: number, device: string | undefined) {

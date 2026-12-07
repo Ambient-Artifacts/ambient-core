@@ -42,7 +42,7 @@ const overview: OverviewWriter = {
 };
 
 const run = (updater: PageUpdater) =>
-  runPersonalWorker({ control: s.control, personal: s.personal, updater, overview, version: "test", quietMs: 0 }, Date.now() + 1000);
+  runPersonalWorker({ control: s.control, wiki: s.wiki, updater, overview, version: "test", quietMs: 0 }, Date.now() + 1000);
 
 beforeAll(async () => {
   s = await startStack();

@@ -102,6 +102,15 @@ Ambient's own servers don't host new teams: a team runs on a computer of its own
 - **The owner's computer, by default.** A team whose owner already has a computer starts on it: that computer serves the team as well (its brain, its bots, and its people's own bots) until an owner or admin connects a different one for the team (docs/bots.md, "Personal bots on the team's computer").
 - **When the computer is off,** the team's brain is unreachable: reads fail with the team server unavailable, and notes queue on the phones as they do for a restarting server. The health check notes it without alerting; it's the team's to see in the app.
 
+## A personal wiki on your own computer
+
+A person's wiki can live in a brain on their own computer instead of the encrypted store (docs/design/personal-brain.md): the team server's code for one person (`BRAIN_PERSONAL_OWNER`), in a slot of the runner's own next to any team's brain (`ambient-brain-personal.service`, port 18791, `/var/lib/ambient-brain-personal`, a system user `ambient-me` that only it runs as, so bots can't read it). The gateway reaches it through the runner like a team's brain (`computer://<host>/@personal`), and only on its person's behalf.
+
+- **One sync.** The apps' sync is `wiki/src/personal-sync.ts` over a `PagePort`; the store and a brain each implement it (the brain: pages in its git checkout, seq, writers and deletions in SQLite). Pages changed in the checkout some other way reach the devices as the server's.
+- **Where a person's pages are** is decided in one place, `PersonalWikis.for(uid)` (`users.personalBrain`, looked up on every call). The apps' API is the same either way; the personal worker keeps a brain current like the store, with that computer's Claude.
+- **Moving** is an admin's command, one person at a time: `admin personal brain <user>` starts the brain on their computer, copies every page with its writer and the store's seq (so devices pull nothing again), checks every hash, switches, and catches up; `--back` copies what changed back to the store. Only to a computer that's on (seen in the last 10 minutes) with runner 0.21.0 or newer. A personal repo is disconnected first.
+- **The store stays as the backup.** After each pass of the personal worker, what changed in each brain (pages and deletions) is written into the encrypted store (`backupBrain`, `users.personalBrain.backupSeq`), so a computer that dies takes no page with it; a backup more than a day old is a health alert (`brains:backup`).
+
 ## Deployments
 
 | | Ambient Cloud | Self-hosted |
