@@ -14,7 +14,7 @@ import {
   section,
   splitCompiled,
 } from "@brain/spec";
-import { bodyLinks } from "./body-links.ts";
+import { bodyLinks, fieldLinks } from "./body-links.ts";
 import { buildListing, type Listing, type ListedPage } from "./indexes.ts";
 import { ignoring, purposeOf } from "./repo-files.ts";
 import { attention, lintWiki, type LintReport } from "./lint.ts";
@@ -195,6 +195,8 @@ export class WikiStore {
       }
       // Links in the text, for wikis that link there (a team's own repo): the graph and backlinks.
       addLinks("mentions", bodyLinks(path, body, this.prefix));
+      // And in their own front-matter fields (related:, companies:, …): read the same way.
+      addLinks("mentions", fieldLinks(path, fm, this.prefix));
     });
     tx();
   }
