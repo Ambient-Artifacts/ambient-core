@@ -5,6 +5,9 @@ import { mutation, query } from "./_generated/server.js";
 import { assertService, secretArg } from "./lib/service.js";
 
 /** Users with Claude upkeep on, new pages since the last run, and no phone write for `quietMs`. */
+/** A failed run is tried again after this long, new notes or not. */
+const RETRY_FAILED_MS = 60 * 60_000;
+
 export const due = query({
   args: { ...secretArg, now: v.number(), quietMs: v.number(), limit: v.optional(v.number()) },
   handler: async (ctx, { secret, now, quietMs, limit = 50 }) => {
@@ -14,7 +17,9 @@ export const due = query({
       if (u.disabled || u.deletingAt || u.consolidate !== true || u.personalSeq === 0) continue;
       if ((u.personalWriteAt ?? 0) > now - quietMs) continue;
       const w = await ctx.db.query("personalWork").withIndex("by_user", (q) => q.eq("userId", u._id)).unique();
-      if (w && w.lastSeq >= u.personalSeq) continue;
+      // Nothing new since the last run, unless that run failed an hour or more ago: a failure
+      // fixed on the person's side (Claude Code signed in again) shouldn't wait for their next note.
+      if (w && w.lastSeq >= u.personalSeq && !(w.lastStatus === "failed" && w.lastRunAt <= now - RETRY_FAILED_MS)) continue;
       out.push({ uid: u._id, seq: u.personalSeq });
       if (out.length >= limit) break;
     }

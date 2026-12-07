@@ -221,11 +221,11 @@ export function upkeepState(o: {
 
 /** What the app says when the last update failed: the one fix the person can make, when it's known. */
 export function failedMessage(error: string | null, computer: string): string {
-  if (!error) return "Updating your pages failed. It's tried again soon.";
+  if (!error) return "Updating your pages failed. It's tried again within the hour.";
   // Claude Code on their computer is signed out: every update fails until they sign in again.
   if (/not logged in|please run \/login|invalid api key|oauth token has expired/i.test(error))
-    return `Updating your pages failed: Claude Code on ${computer} isn't signed in. Open Terminal there, run \`claude\`, then \`/login\`. Your pages update again with your next note.`;
-  return `Updating your pages failed: ${error.slice(0, 200)}`;
+    return `Updating your pages failed: Claude isn't signed in on ${computer}. Open Settings → Computers → ${computer} → Claude and sign in. It's tried again within the hour.`;
+  return `Updating your pages failed: ${error.split("\n")[0]!.slice(0, 200)}. It's tried again within the hour.`;
 }
 
 /** A person's upkeep as the app and the AI apps show it (GET /v1/app/me/upkeep, get_settings). */
