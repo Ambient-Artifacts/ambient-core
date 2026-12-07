@@ -34,7 +34,7 @@ The team server (`team/`) gains what the personal store does that a team server 
 
 - **Device sync** (`POST /v1/personal/sync`): the same contract as the store's: ops from a device, per-device origin, a sequence number, deletions as tombstones, living pages merged with `tryMergeLiving` (Ambient's own pages) and pages Ambient didn't write kept whole (`spec/src/adopted.ts`). The state (seq, origins, tombstones) lives in the brain's SQLite next to the git checkout; every accepted change is a commit.
 - **Transcripts** (`raw/`), served to their owner only.
-- **Personal upkeep** runs in the brain on the computer, like a team's nightly `consolidate`, after quiet periods (as the personal worker does today), in `mode: "personal"`. The gateway's personal worker then only covers store users.
+- **Personal upkeep** stays in the gateway's personal worker, which already sends every model call to the person's own computer. It reads and writes through `PersonalWiki`, so it serves a brain as it serves the store; no second upkeep is built. (The brain's own nightly `consolidate` is a team's.)
 - **The repo**: a personal brain connects its repo the way a team brain does (`/v1/repo`): its git checkout *is* the wiki, read as it is. The store's repo mirror (`gateway/src/repos/personal.ts`, the "top" layout from #138) stays for store users only.
 - **Access**: only its owner's tokens (the gateway signs them for that person and that brain, `purpose` as for teams). No team member, admin or bot of a team reaches it.
 
@@ -73,10 +73,10 @@ The store keeps pages encrypted with a key the gateway holds. A brain keeps them
 
 ## Order of work
 
-1. `PersonalWiki` interface, `StoreWiki` = today's code moved (no behaviour change).
-2. Team server: device sync, transcripts, personal upkeep, owner-only access (with the store's sync tests run against it).
+1. `PersonalWiki` interface, `StoreWiki` = today's code moved (no behaviour change). (#145)
+2. The sync shared (`wiki/src/personal-sync.ts` over a `PagePort`), the store and a brain each implementing it; the team server as a person's brain: device sync, transcripts, owner-only access; one contract test against both. (#147)
 3. Runner and gateway: several brains per computer, a Linux user per personal brain, relay addresses.
-4. `BrainWiki`, `users.personalBrain`, the move command with its check and way back.
+4. `BrainWiki`, `users.personalBrain`, the move command with its check and way back; the personal worker through `PersonalWiki`.
 5. Move the first person; then the app switch.
 6. Apps: graph links read on the device (a Swift twin of `wiki/src/body-links.ts`, cross-checked against it in `scripts/test-core-linux.sh`), so the graph works for any wiki without asking the server.
 
