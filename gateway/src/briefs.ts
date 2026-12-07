@@ -7,13 +7,13 @@ import { nameKey } from "@brain/wiki";
 import type { Directory, Team } from "./directory.ts";
 import { ME_REF, profileOf } from "./me.ts";
 import { brainLabel, openActions, ownerKeys, owns, selfRefs, storeId, userProfile, type ContextStore, type ScopedAction } from "./mcp/context.ts";
-import type { PersonalStore } from "./personal.ts";
+import type { PersonalWiki } from "./personal-wiki.ts";
 import type { TeamLink } from "./teams.ts";
 
 /** The wikis an app user reads: their own, and each active team's that has a server. */
-export async function appStores(uid: string, d: { personal: PersonalStore; teams: TeamLink; directory: Directory }): Promise<ContextStore[]> {
+export async function appStores(uid: string, d: { wiki: PersonalWiki; teams: TeamLink; directory: Directory }): Promise<ContextStore[]> {
   const out: ContextStore[] = [];
-  const personal = await d.personal.reader(uid).catch(() => undefined);
+  const personal = await d.wiki.reader(uid).catch(() => undefined);
   if (personal) out.push({ scope: "personal", reader: personal });
   for (const team of (await d.directory.teamsOf(uid)) as Team[]) {
     if (team.status !== "active" || !team.serverUrl) continue;

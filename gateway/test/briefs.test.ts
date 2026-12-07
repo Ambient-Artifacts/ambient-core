@@ -78,19 +78,19 @@ describe("the morning push", () => {
     // Thursday 2026-10-15, 06:30 UTC = 08:30 in Vienna.
     const thursday = new Date("2026-10-15T06:30:00Z");
     expect(localTime(thursday, "Europe/Vienna")).toEqual({ day: "2026-10-15", hour: 8, weekday: 4 });
-    const early = await runDigest({ control: s.control, personal: s.personal, teams: s.teams, directory: s.directory, notifier: s.notifier, now: new Date("2026-10-15T04:30:00Z") });
+    const early = await runDigest({ control: s.control, wiki: s.wiki, teams: s.teams, directory: s.directory, notifier: s.notifier, now: new Date("2026-10-15T04:30:00Z") });
     expect(early.find((r) => r.uid === uid)?.status).toBe("not_now");
-    const runs = await runDigest({ control: s.control, personal: s.personal, teams: s.teams, directory: s.directory, notifier: s.notifier, now: thursday });
+    const runs = await runDigest({ control: s.control, wiki: s.wiki, teams: s.teams, directory: s.directory, notifier: s.notifier, now: thursday });
     expect(runs.find((r) => r.uid === uid)?.status).toBe("sent");
     expect(pushed).toEqual([{ title: "Waiting on you", body: "1 open action item (1 overdue) · 2 things others owe you.", url: "ambient://actions", thread: "actions", collapseId: "actions-2026-10-15" }]);
     // Once a day.
-    const again = await runDigest({ control: s.control, personal: s.personal, teams: s.teams, directory: s.directory, notifier: s.notifier, now: new Date("2026-10-15T07:30:00Z") });
+    const again = await runDigest({ control: s.control, wiki: s.wiki, teams: s.teams, directory: s.directory, notifier: s.notifier, now: new Date("2026-10-15T07:30:00Z") });
     expect(again.find((r) => r.uid === uid)?.status).toBe("not_now");
     // Not on a Saturday, and not once it's turned off.
-    const saturday = await runDigest({ control: s.control, personal: s.personal, teams: s.teams, directory: s.directory, notifier: s.notifier, now: new Date("2026-10-17T06:30:00Z") });
+    const saturday = await runDigest({ control: s.control, wiki: s.wiki, teams: s.teams, directory: s.directory, notifier: s.notifier, now: new Date("2026-10-17T06:30:00Z") });
     expect(saturday.find((r) => r.uid === uid)?.status).toBe("not_now");
     expect((await appCall(s, app, "POST", "/v1/app/me/prefs", { digest: false })).json.prefs).toMatchObject({ digest: false });
-    const off = await runDigest({ control: s.control, personal: s.personal, teams: s.teams, directory: s.directory, notifier: s.notifier, now: new Date("2026-10-16T06:30:00Z") });
+    const off = await runDigest({ control: s.control, wiki: s.wiki, teams: s.teams, directory: s.directory, notifier: s.notifier, now: new Date("2026-10-16T06:30:00Z") });
     expect(off.find((r) => r.uid === uid)?.status).toBe("off");
     expect(pushed).toHaveLength(1);
   });

@@ -14,6 +14,7 @@ import type { WikiReader } from "@brain/wiki";
 import { api, type Control } from "../control.ts";
 import type { Directory, Team } from "../directory.ts";
 import type { PersonalStore } from "../personal.ts";
+import type { PersonalWiki } from "../personal-wiki.ts";
 import { TeamServerError, type TeamLink } from "../teams.ts";
 import { condense, homeRelative, matchBudget, normalizeRemote, parseClaudeCode, pickTeam, splitBlocks, type ParsedSession, type SessionPlace, type SessionRule } from "./condense.ts";
 import { ComputerUnavailable } from "../bots/computer.ts";
@@ -78,7 +79,10 @@ export interface NoteSpec {
 
 export interface SessionDeps {
   control: Control;
+  /** The per-person keys (the session queue is sealed with them). */
   personal: PersonalStore;
+  /** The person's wiki, wherever it is (personal-wiki.ts). */
+  wiki: PersonalWiki;
   directory: Directory;
   teams: TeamLink;
   holdMs?: number;
@@ -274,7 +278,7 @@ export class SessionService {
     const projectNames = s.projects.map((n) => entityName("projects", n)).filter((n): n is string => n !== null);
     const orgNames = (s.orgs ?? []).map((n) => entityName("orgs", n)).filter((n): n is string => n !== null);
     if (spec.personal) {
-      const reader = await this.d.personal.reader(uid);
+      const reader = await this.d.wiki.reader(uid);
       const people = await resolve(reader, fullNames, "person");
       const projects = await resolve(reader, projectNames, "project");
       const orgs = await resolve(reader, orgNames, "org");
@@ -303,8 +307,8 @@ export class SessionService {
         },
         body: `\n${body}\n`,
       });
-      await this.d.personal.serverWrite(uid, [{ path, content: page }]);
-      if (legacy) await this.d.personal.serverDelete(uid, [legacy]);
+      await this.d.wiki.serverWrite(uid, [{ path, content: page }]);
+      if (legacy) await this.d.wiki.serverDelete(uid, [legacy]);
     }
 
     let share: { teamId: never; iv: string; ciphertext: string; dueAt: number } | undefined;
@@ -373,10 +377,10 @@ export class SessionService {
     for (const row of rows) {
       const uid = String(row.uid);
       const to = row.path.replace(/^wiki\/notes\//, "wiki/sessions/");
-      const text = await this.d.personal.readPage(uid, row.path);
+      const text = await this.d.wiki.readPage(uid, row.path);
       if (text !== undefined) {
-        await this.d.personal.serverWrite(uid, [{ path: to, content: text }]);
-        await this.d.personal.serverDelete(uid, [row.path]);
+        await this.d.wiki.serverWrite(uid, [{ path: to, content: text }]);
+        await this.d.wiki.serverDelete(uid, [row.path]);
       }
       await this.d.control.m(api.sessions.setPath, { id: row.id, path: to, now });
     }

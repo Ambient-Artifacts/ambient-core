@@ -16,6 +16,7 @@ import { Directory } from "../directory.ts";
 import { SessionService } from "../sessions/service.ts";
 import { TeamLink } from "../teams.ts";
 import { PersonalStore } from "../personal.ts";
+import { PersonalWikis, StoreWiki } from "../personal-wiki.ts";
 import { Revisions } from "../revisions.ts";
 import { PersonalRepos } from "../repos/personal.ts";
 import { RoutineKeys } from "../routines/keys.ts";
@@ -97,7 +98,7 @@ if (cmd === "personal") {
   const directory = new Directory(control, 60_000);
   const revisions = new Revisions(control);
   const teams = new TeamLink(config.origin, config.signingKeys[0]!, teamFetch(), (team) => revisions.teamChanged(team.id));
-  const sessions = new SessionService({ control, personal, directory, teams });
+  const sessions = new SessionService({ control, personal, wiki: new PersonalWikis(new StoreWiki(personal, control)), directory, teams });
   // Each session's note is written on its person's computer (upkeep.ts); BRAIN_USE_SERVER_KEY=true: on the key.
   const key = process.env.ANTHROPIC_API_KEY;
   const model = process.env.BRAIN_SESSION_MODEL ?? DEFAULT_MODEL;
@@ -122,7 +123,7 @@ if (cmd === "personal") {
   const directory = new Directory(control, 60_000);
   const teams = new TeamLink(config.origin, config.signingKeys[0]!, teamFetch());
   const notifier = new Notifier({ control, send: apnsSender(config.apns) });
-  const runs = await runDigest({ control, personal, teams, directory, notifier });
+  const runs = await runDigest({ control, wiki: new PersonalWikis(new StoreWiki(personal, control)), teams, directory, notifier });
   const sent = runs.filter((r) => r.status === "sent").length;
   if (sent || runs.some((r) => r.status === "failed")) console.log(JSON.stringify({ at: new Date().toISOString(), sent, failed: runs.filter((r) => r.status === "failed") }));
   process.exit(0);
