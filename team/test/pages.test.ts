@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { parsePage, renderPage, splitCompiled, type TeamNoteV1 } from "@brain/spec";
+import { keepsEverything, parsePage, renderPage, splitCompiled, type TeamNoteV1 } from "@brain/spec";
 import { WikiStore } from "@brain/wiki";
 import { pagePrompt } from "../src/anthropic.ts";
 import { composePage, consolidate, consolidatePages, headParts, normalizeUpdate, type PageUpdateInput, type PageUpdater } from "../src/consolidate.ts";
@@ -281,11 +281,14 @@ describe("one page per person", () => {
     expect(relinkPage(s.getByRef("notes/x")!, text, new Map([["people/ben", "people/ben-koch"]]))).toBeNull();
   });
 
-  it("leaves a hand-written page alone whose front matter isn't YAML, never throws", () => {
+  it("points a hand-written page's links at the page that stays, and changes nothing else on it", () => {
     const s = new WikiStore("team", "t1");
-    const text = "---\ntitle: Vera\ncompany: Acme Labs (brand: Acmeo)\n---\n# Vera\n\n- Works with [Ben](ben.md)\n";
+    // Front matter that isn't YAML, a list line that only links, a description link: all stay.
+    const text = "---\ntitle: Vera\ncompany: Acme Labs (brand: Acmeo)\n---\n# Vera\n\n- Works with [Ben](ben.md)\n- [Ben](ben.md)\n- [Pricing](../topics/pricing-idea.md)\n";
     s.upsert("people/vera.md", text);
-    expect(relinkPage(s.getByRef("people/vera")!, text, new Map([["people/ben", "people/ben-koch"]]))).toBeNull();
+    const map = new Map<string, string | null>([["people/ben", "people/ben-koch"], ["topics/pricing-idea", null]]);
+    expect(relinkPage(s.getByRef("people/vera")!, text, map)).toBe(text.replaceAll("](ben.md)", "](ben-koch.md)"));
+    expect(relinkPage(s.getByRef("people/vera")!, text, new Map([["topics/pricing-idea", null]]))).toBeNull();
   });
 });
 
@@ -318,5 +321,88 @@ describe("ingest", () => {
     const out = await ingestNote(wiki, teamNote(["people/lena-vogel", "people/anna", "people/klaus-from-the-bergmann-sales-team-today"]), { rawDir: join(wiki.dir, "..", "raw"), recordedBySlug: "people/lena" });
     const fm = parsePage(readFileSync(join(wiki.dir, out.path), "utf8")).frontmatter;
     expect(fm.people).toEqual(["people/lena", "people/anna-mueller"]);
+  });
+});
+
+describe("a page Ambient didn't write (a wiki of their own)", () => {
+  // Their page: own front matter (one line isn't even YAML), a table, links, a prose "Timeline".
+  const theirs = "---\ntitle: Max Guerois\ncompany: Acme Labs (brand: Acmeo)\nrelated: [../companies/ouros.md]\n---\n# Max Guerois\nFounder of [Ouros](../companies/ouros.md).\n\n## Background\n| year | what |\n|---|---|\n| 2024 | started |\n\n## Timeline\nThey keep prose here.\n- 2026-01-02: Met\n";
+  const note = noteText("N-ADOPT-0001", "Call with Max", { people: ["people/max-guerois"] }, "Max now runs the scan.");
+  const busy = new Recorder((i) => ({
+    title: "Max G.",
+    summary: "Something else entirely.",
+    aliases: [],
+    currentTruth: [],
+    sections: { who: ["Runs Ouros", "Paris"], workingOn: ["The scan"] },
+    openQuestions: ["When does the scan open?"],
+    timeline: i.evidence.map((e, n) => ({ note: e.note, date: `2026-12-0${5 + n}`, fact: n ? "Talked again" : "Talked about the scan" })),
+  }));
+  const run = (store: WikiStore, texts: Map<string, string>, updater: PageUpdater, mode: "team" | "personal" = "team") => {
+    let written: { path: string; text: string }[] = [];
+    return consolidatePages({ store, updater, done: new Set(), mode, raw: (p) => texts.get(p), write: async (pages) => ((written = pages), null) }).then((o) => ({ o, written }));
+  };
+  const setup = () => {
+    const store = new WikiStore("team", "t1");
+    const texts = new Map([["people/max-guerois.md", theirs], ["notes/2026-12/call.md", note]]);
+    for (const [p, t] of texts) store.upsert(p, t);
+    return { store, texts };
+  };
+
+  it("gets Ambient's block, and keeps every other byte: front matter, table, links, their timeline", async () => {
+    const { store, texts } = setup();
+    const { o, written } = await run(store, texts, busy);
+    expect(o.checks.filter((c) => !c.ok)).toEqual([]);
+    const page = written.find((p) => p.path === "people/max-guerois.md")!;
+    expect(keepsEverything(theirs, page.text)).toBe(true);
+    expect(page.text).toContain("company: Acme Labs (brand: Acmeo)");
+    expect(page.text).toContain("They keep prose here.");
+    expect(page.text).toContain("**Who they are**\n- Runs Ouros");
+    expect(page.text).toContain("- 2026-12-05: Talked about the scan ([note](../notes/2026-12/call.md))");
+    // The model saw their whole text, not just what's above the first heading.
+    expect(busy.seen.at(-1)!.existing!.currentTruth).toContain("| 2024 | started |");
+  });
+
+  it("replaces only its block the next time, and keeps its timeline", async () => {
+    const { store, texts } = setup();
+    const first = (await run(store, texts, busy)).written[0]!;
+    texts.set(first.path, first.text);
+    store.upsert(first.path, first.text);
+    const note2 = noteText("N-ADOPT-0002", "Second call", { people: ["people/max-guerois"] }, "More.");
+    texts.set("notes/2026-12/second.md", note2);
+    store.upsert("notes/2026-12/second.md", note2);
+    const { written } = await run(store, texts, busy);
+    const page = written.find((p) => p.path === "people/max-guerois.md")!;
+    expect(page.text.match(/ambient:start/g)).toHaveLength(1);
+    expect(keepsEverything(theirs, page.text)).toBe(true);
+    expect(page.text).toContain("([note](../notes/2026-12/call.md))");
+    expect(page.text).toContain("([note](../notes/2026-12/second.md))");
+  });
+
+  it("on a person's own wiki too, its block holds the timeline (the apps don't touch such pages)", async () => {
+    const { store, texts } = setup();
+    const page = (await run(store, texts, busy, "personal")).written.find((p) => p.path === "people/max-guerois.md")!;
+    expect(keepsEverything(theirs, page.text)).toBe(true);
+    expect(page.text).toContain("- 2026-12-05: Talked about the scan");
+  });
+
+  it("isn't touched when its text isn't at hand, or when the update says nothing", async () => {
+    const { store, texts } = setup();
+    let written: unknown[] = [];
+    const o = await consolidatePages({ store, updater: busy, done: new Set(), mode: "team", write: async (p) => ((written = p), null) });
+    expect(written).toEqual([]);
+    expect(o.checks).toContainEqual(expect.objectContaining({ name: "adopted:people/max-guerois", ok: true }));
+    const quiet = new Recorder(() => ({ title: "Max", summary: "Max.", aliases: [], currentTruth: [], sections: {}, openQuestions: [], timeline: [] }));
+    expect((await run(store, texts, quiet)).written).toEqual([]);
+  });
+
+  it("is never merged away as a duplicate; Ambient's own duplicates still are", () => {
+    const store = new WikiStore("team", "t1");
+    store.upsert("people/jonathan-kuo.md", "---\ntitle: Jonathan Kuo\n---\n# Jonathan Kuo\nTheirs.\n");
+    store.upsert("people/jonathann-kuo.md", "---\ntitle: Jonathan Kuo\n---\n# Jonathan Kuo\nAlso theirs.\n");
+    expect(dedupPlan(store).groups).toEqual([]);
+    const own = new WikiStore("team", "t1");
+    own.upsert("people/jonathan-kuo.md", living("person", "Jonathan Kuo", "# Jonathan Kuo\n\n- One.\n"));
+    own.upsert("people/jonathann-kuo.md", living("person", "Jonathan Kuo", "# Jonathan Kuo\n\n- Two.\n"));
+    expect(dedupPlan(own).groups).toHaveLength(1);
   });
 });
