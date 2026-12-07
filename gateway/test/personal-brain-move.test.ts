@@ -2,7 +2,7 @@
 // end: the admin starts the move, the computer's sync is told to run the brain, the runner
 // installs it in a slot of its own; the pages are copied and checked, and from the switch on the
 // apps' sync, page reads and search go to the brain through the computer's runner; and back.
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -10,7 +10,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createTeamApp, PersonalBrain, TeamWiki } from "@brain/team";
+import { createTeamApp, PersonalBrain, TeamRemote, TeamWiki } from "@brain/team";
 import { runAdmin } from "../src/admin.ts";
 import { publicJwks } from "../src/auth/bearer.ts";
 import { gatewayRelay } from "../src/relay.ts";
@@ -70,7 +70,7 @@ describe("moving a person's wiki to their computer", () => {
   it("copies every page, checks them, switches, and the apps' sync, reads and search go to the brain", async () => {
     // The brain as the runner runs it on the computer: the team server for one person, on 127.0.0.1.
     const dataDir = mkdtempSync(join(tmpdir(), "max-brain-"));
-    const wiki = await TeamWiki.open(join(dataDir, "wiki"), brainId, "Max Guerois's brain");
+    const wiki = await TeamWiki.open(join(dataDir, "wiki"), brainId, "Max Guerois's brain", new TeamRemote(join(dataDir, "remote.json"), join(dataDir, "wiki"), { allowFile: true }));
     brain = new PersonalBrain(wiki, join(dataDir, "personal.db"));
     brainServer = createServer(createTeamApp(wiki, { teamId: brainId, gatewayIssuer: s.origin, gatewayJwks: publicJwks(s.config.signingKeys), rawDir: join(dataDir, "raw"), version: "test-1", personal: { owner: max.user.uid, brain } }));
     await new Promise<void>((r) => brainServer!.listen(0, "127.0.0.1", () => r()));
@@ -112,9 +112,36 @@ describe("moving a person's wiki to their computer", () => {
     expect((await s.control.q(s.api.users.get, { uid: max.user.uid }))?.personalSeq).toBeGreaterThanOrEqual(Number(up.json.seq));
   }, 60_000);
 
+  it("connects the person's repo to their brain, through the app's own Repository screen", async () => {
+    const bare = join(mkdtempSync(join(tmpdir(), "max-repo-")), "wiki.git");
+    const git = (args: string[], cwd?: string) => execFileSync("git", cwd ? ["-C", cwd, ...args] : args, { encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "Max", GIT_AUTHOR_EMAIL: "m@x", GIT_COMMITTER_NAME: "Max", GIT_COMMITTER_EMAIL: "m@x", GIT_CONFIG_NOSYSTEM: "1" } });
+    git(["init", "-q", "--bare", "-b", "main", bare]);
+    const work = join(bare, "..", "work");
+    git(["-c", "protocol.file.allow=always", "clone", "-q", `file://${bare}`, work]);
+    mkdirSync(join(work, "companies"));
+    writeFileSync(join(work, "companies", "ouros.md"), "# Ouros\n\nGLP-1 care.\n");
+    git(["add", "-A"], work);
+    git(["commit", "-q", "-m", "our wiki"], work);
+    git(["-c", "protocol.file.allow=always", "push", "-q", "origin", "HEAD:main"], work);
+    // Asked first, then connected two-way, the brain's checkout and the repo merged.
+    expect((await appCall(s, max.access_token, "POST", "/v1/app/repo", { url: `file://${bare}`, token: "t" })).json).toMatchObject({ error: "has_content" });
+    const r = await appCall(s, max.access_token, "POST", "/v1/app/repo", { url: `file://${bare}`, token: "t", existing: true });
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    expect(r.json.repo).toMatchObject({ url: `file://${bare}`, status: "ok", layout: "top" });
+    const check = join(bare, "..", "check");
+    git(["-c", "protocol.file.allow=always", "clone", "-q", `file://${bare}`, check]);
+    expect(readFileSync(join(check, "topics", "ouros-scan.md"), "utf8")).toContain("# Ouros scan");
+    expect(readFileSync(join(check, "companies", "ouros.md"), "utf8")).toBe("# Ouros\n\nGLP-1 care.\n");
+    expect((await appCall(s, max.access_token, "GET", "/v1/app/repo")).json.repo).toMatchObject({ status: "ok" });
+    // Its page reaches the apps, as the brain's.
+    const pages = ((await appCall(s, max.access_token, "GET", "/v1/app/personal/pages")).json.pages as { path: string }[]).map((p) => p.path);
+    expect(pages).toContain("wiki/companies/ouros.md");
+    expect((await appCall(s, max.access_token, "DELETE", "/v1/app/repo")).status).toBe(204);
+  }, 30_000);
+
   it("goes back to the store with what changed in the brain", async () => {
     const said = await admin("personal", "brain", max.user.uid, "--back");
-    expect(said).toContain("Max Guerois's wiki is in the encrypted store again (1 pages copied back)");
+    expect(said).toContain("Max Guerois's wiki is in the encrypted store again (2 pages copied back)");
     expect(((await appCall(s, max.access_token, "GET", "/v1/app/personal/pages")).json.pages as { path: string }[]).map((p) => p.path)).toContain("wiki/topics/ouros-scan.md");
     expect((await hostCall(host, "POST", "/v1/host/sync", { info })).json.personalBrain).toBeNull();
   }, 30_000);

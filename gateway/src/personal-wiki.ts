@@ -125,6 +125,24 @@ export class BrainWiki implements PersonalWiki {
   async serverDelete(uid: string, paths: string[]) {
     await this.call(uid, "POST", "/v1/personal/delete", { paths });
   }
+
+  /**
+   * The brain's own repo (its git checkout is the wiki, read as it is, like a team's): the app's
+   * Repository screen for a person whose wiki is here. Two-way; `existing` once they've seen what
+   * the repo holds.
+   */
+  repo(uid: string, method: "GET" | "POST" | "DELETE", body?: { url: string; token: string; existing?: boolean }) {
+    const payload = method === "POST" ? { url: body?.url ?? "", token: body?.token ?? "", mode: "two-way", existing: body?.existing === true } : undefined;
+    return this.teams.repo({ id: this.brain.id, slug: this.brain.slug, name: "Your brain", status: "active", serverUrl: this.brain.serverUrl } as never, uid, method, payload);
+  }
+}
+
+/** A brain's repo status as the app shows a personal repo's (RepoStatus in repos/personal.ts). */
+export function brainRepoStatus(repo: unknown) {
+  if (!repo || typeof repo !== "object") return null;
+  const r = repo as { url?: string; branch?: string; status?: "ok" | "error"; lastPushAt?: string | null; lastPullAt?: string | null; lastError?: string | null };
+  const at = [r.lastPushAt, r.lastPullAt].map((x) => (x ? Date.parse(x) : 0)).filter((x) => x > 0);
+  return { url: r.url ?? "", branch: r.branch ?? "main", status: r.status ?? "ok", lastSyncAt: at.length ? Math.max(...at) : null, lastError: r.lastError ?? null, layout: "top" as const, lastSync: null };
 }
 
 /**
