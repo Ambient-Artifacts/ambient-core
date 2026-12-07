@@ -54,11 +54,11 @@ The runner runs one brain today (`ambient-team.service`, `/var/lib/ambient-team`
 
 `users.personalBrain = { hostId, brainId, state: "moving" | "live", movedAt }` (Convex). Steps, one person at a time:
 
-1. **Start the brain** on their computer (the runner starts it on the next sync).
-2. **Copy** every page and transcript from the store into the brain (`admin personal move <user>`): one batch, as the store has them, with their hashes. The brain's git gets one commit "moved from the encrypted store".
+1. **Start the brain** on their computer (the runner starts it on the next sync). Only a computer that's on (seen in the last 10 minutes, a server rather than a laptop that sleeps) with runner 0.21.0 or newer.
+2. **Copy** every page and transcript from the store into the brain (`admin personal brain <user>`): one batch, as the store has them, with their hashes. The brain's git gets one commit "moved from the encrypted store".
 3. **Check**: page count and every hash equal on both sides; the brain's search answers.
 4. **Switch**: `state: "live"`. From then on every personal call goes to the brain; the devices' sync continues against the same seq (the brain takes over the store's seq), so devices notice nothing.
-5. **Keep the store copy** read-only for 14 days, for a way back (`admin personal move <user> --back`), then delete it.
+5. **Keep the store as the backup** behind the brain: after each pass of the personal worker, what changed in the brain is written into the encrypted store, so a computer that dies takes no page with it, and the way back (`admin personal brain <user> --back`) only carries what changed since. A backup a day old is a health alert.
 6. **A connected repo**: the store's mirror is disconnected and the brain connects the same repo (two-way, as it is). Ambient's own files in it from the mirror (`.ambient/`) are removed in that first commit.
 
 The first person is one with their own computer and a repo of their own; then others one at a time, then a switch in the app ("Keep my wiki on my computer").
