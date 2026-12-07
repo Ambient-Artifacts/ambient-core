@@ -69,7 +69,7 @@ As for teams: reads and syncs fail with "your computer isn't reachable", the app
 
 ## Privacy
 
-The store keeps pages encrypted with a key the gateway holds. A brain keeps them in plain files on the person's computer, readable by root and its own user there. That's "your data is on your computer", the same as a team brain, and not weaker for the person: the gateway no longer holds a copy at all once the store copy is deleted.
+The store keeps pages encrypted with a key the gateway holds. A brain keeps them in plain files on the person's computer, readable by root and its own user there (not by the routine user, so not by bots). That's "your data is on your computer", the same as a team brain. The store stays as the encrypted backup behind the brain (see "Moving a person"), so the gateway keeps holding an encrypted copy, as it does today, and a computer that dies takes nothing with it.
 
 ## Order of work
 
