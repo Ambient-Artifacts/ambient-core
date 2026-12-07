@@ -11,12 +11,13 @@ import { ConvexHttpClient } from "convex/browser";
 import { AnthropicOverviewWriter, AnthropicSessionSummarizer, AnthropicUpdater, DEFAULT_MODEL } from "@brain/team";
 import { VERSION } from "../app.ts";
 import { loadConfig } from "../config.ts";
-import { Control } from "../control.ts";
+import { api, Control } from "../control.ts";
 import { Directory } from "../directory.ts";
 import { SessionService } from "../sessions/service.ts";
 import { TeamLink } from "../teams.ts";
 import { PersonalStore } from "../personal.ts";
 import { PersonalWikis, StoreWiki } from "../personal-wiki.ts";
+import { backupBrain } from "../personal-move.ts";
 import { Revisions } from "../revisions.ts";
 import { PersonalRepos } from "../repos/personal.ts";
 import { RoutineKeys } from "../routines/keys.ts";
@@ -84,6 +85,19 @@ if (cmd === "personal") {
   const keys = new RoutineKeys({ control, personal, master: config.masterKey });
   const mirror = new BotMirror({ control, keys, folder: new BotFolder({ control, keys }) });
   const repos = await new PersonalRepos(control, personal, {}, { files: (uid) => mirror.personalFiles(uid) }).syncAll();
+  // 3. The encrypted store as the backup behind each brain on a person's computer (personal-move.ts):
+  //    what changed there since the last pass. A computer that's off waits for the next one (the
+  //    health check says when a backup is a day old).
+  const brainTeams = new TeamLink(config.origin, config.signingKeys[0]!, teamFetch());
+  const backups = [];
+  for (const b of await control.q(api.users.brains, {})) {
+    if (b.brain.state !== "live") continue;
+    try {
+      backups.push({ uid: b.uid, ok: true, ...(await backupBrain({ control, personal, teams: brainTeams }, String(b.uid))) });
+    } catch (err) {
+      backups.push({ uid: b.uid, ok: false, error: (err as Error).message.slice(0, 200) });
+    }
+  }
   console.log(
     JSON.stringify({
       at: new Date().toISOString(),
@@ -91,6 +105,7 @@ if (cmd === "personal") {
       users: runs.length,
       runs,
       repos: repos.map((r) => ({ uid: r.uid, ok: r.ok, error: r.error ?? null, ...(r.result ?? {}) })),
+      ...(backups.length ? { backups } : {}),
     }),
   );
   process.exit(runs.some((r) => r.status === "failed") ? 1 : 0);

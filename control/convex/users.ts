@@ -197,11 +197,33 @@ export const setPersonalBrain = mutation({
   args: {
     ...secretArg,
     uid: v.id("users"),
-    brain: v.union(v.null(), v.object({ hostId: v.id("routineHosts"), brainId: v.string(), state: v.union(v.literal("moving"), v.literal("live")), since: v.number(), storeSeq: v.optional(v.number()) })),
+    brain: v.union(v.null(), v.object({ hostId: v.id("routineHosts"), brainId: v.string(), state: v.union(v.literal("moving"), v.literal("live")), since: v.number(), storeSeq: v.optional(v.number()), backupSeq: v.optional(v.number()), backupAt: v.optional(v.number()) })),
   },
   handler: async (ctx, { secret, uid, brain }) => {
     assertService(secret);
     await ctx.db.patch(uid, { personalBrain: brain ?? undefined });
+  },
+});
+
+/** How far the encrypted store has been brought up to date behind a person's brain. */
+export const setBrainBackup = mutation({
+  args: { ...secretArg, uid: v.id("users"), seq: v.number(), at: v.number() },
+  handler: async (ctx, { secret, uid, seq, at }) => {
+    assertService(secret);
+    const u = await ctx.db.get(uid);
+    if (!u?.personalBrain) return;
+    await ctx.db.patch(uid, { personalBrain: { ...u.personalBrain, backupSeq: seq, backupAt: at } });
+  },
+});
+
+/** Everyone whose wiki is a brain on their computer (few): for the backup behind it and the health check. */
+export const brains = query({
+  args: { ...secretArg },
+  handler: async (ctx, { secret }) => {
+    assertService(secret);
+    const out = [];
+    for await (const u of ctx.db.query("users")) if (u.personalBrain && !u.disabled && !u.deletingAt) out.push({ uid: u._id, name: u.name, brain: u.personalBrain });
+    return out;
   },
 });
 

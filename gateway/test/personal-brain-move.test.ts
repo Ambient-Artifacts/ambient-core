@@ -13,7 +13,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTeamApp, PersonalBrain, TeamRemote, TeamWiki } from "@brain/team";
 import { runAdmin } from "../src/admin.ts";
 import { publicJwks } from "../src/auth/bearer.ts";
-import { gatewayRelay } from "../src/relay.ts";
+import { gatewayRelay, relayingFetch } from "../src/relay.ts";
+import { backupBrain } from "../src/personal-move.ts";
+import { TeamLink } from "../src/teams.ts";
+import { checkHealth } from "../src/worker/health.ts";
 import { appCall, fixturePersonalOps, signIn, startStack, type AppSession, type Stack } from "./helpers.ts";
 
 const RUNNER = join(import.meta.dirname, "..", "..", "runner", "ambient-runner.mjs");
@@ -139,16 +142,43 @@ describe("moving a person's wiki to their computer", () => {
     expect((await appCall(s, max.access_token, "DELETE", "/v1/app/repo")).status).toBe(204);
   }, 30_000);
 
-  it("goes back to the store with what changed in the brain", async () => {
+  it("keeps the encrypted store as the backup behind the brain: new pages and deletions, and says when it's old", async () => {
+    const moveDeps = { control: s.control, personal: s.personal, teams: new TeamLink(s.origin, s.config.signingKeys[0]!, relayingFetch(gatewayRelay(s.origin, s.config.serviceSecret))) };
+    const storePaths = async () => (await s.personal.pages(max.user.uid)).pages.map((p) => p.path);
+    expect(await storePaths()).not.toContain("wiki/topics/ouros-scan.md");
+    expect(await backupBrain(moveDeps, max.user.uid)).toMatchObject({ pages: 2 });
+    expect(await storePaths()).toEqual(expect.arrayContaining(["wiki/topics/ouros-scan.md", "wiki/companies/ouros.md"]));
+    // A page deleted in the brain goes from the backup too; and nothing again once it's in.
+    await appCall(s, max.access_token, "POST", "/v1/app/personal/sync", { device_id: "iphone-A", ops: [{ op: "delete", path: "wiki/companies/ouros.md" }] });
+    expect(await backupBrain(moveDeps, max.user.uid)).toMatchObject({ pages: 0, deleted: 1 });
+    expect(await storePaths()).not.toContain("wiki/companies/ouros.md");
+    expect(await backupBrain(moveDeps, max.user.uid)).toMatchObject({ pages: 0, deleted: 0 });
+    // A day without a backup is the health check's business.
+    expect((await checkHealth({ control: s.control, gatewayUrl: s.origin })).problems.map((p) => p.key)).not.toContain("brains:backup");
+    expect((await checkHealth({ control: s.control, gatewayUrl: s.origin, now: Date.now() + 25 * 3_600_000 })).problems.map((p) => p.key)).toContain("brains:backup");
+    // One more page from the iPhone, after the last backup, for the way back to carry.
+    const late = "---\ntitle: Late\n---\n# Late\n";
+    await appCall(s, max.access_token, "POST", "/v1/app/personal/sync", { device_id: "iphone-A", ops: [{ op: "upsert", path: "wiki/topics/late.md", hash: sha(late), content: late, updated: "2026-12-07" }] });
+  }, 30_000);
+
+  it("goes back to the store with what changed in the brain since its backup", async () => {
     const said = await admin("personal", "brain", max.user.uid, "--back");
-    expect(said).toContain("Max Guerois's wiki is in the encrypted store again (2 pages copied back)");
+    expect(said).toContain("Max Guerois's wiki is in the encrypted store again (1 pages copied back)");
     expect(((await appCall(s, max.access_token, "GET", "/v1/app/personal/pages")).json.pages as { path: string }[]).map((p) => p.path)).toContain("wiki/topics/ouros-scan.md");
     expect((await hostCall(host, "POST", "/v1/host/sync", { info })).json.personalBrain).toBeNull();
   }, 30_000);
 
-  it("refuses for someone without a computer of their own", async () => {
+  it("refuses for someone without a computer of their own, or one that isn't on or can't run a brain", async () => {
     const lone = await signIn(s, "apple-no-computer", "Nora None");
     await expect(admin("personal", "brain", lone.user.uid)).rejects.toThrow("no computer of their own");
+    const old = await signIn(s, "apple-old-runner", "Olaf Old");
+    const made = await appCall(s, old.access_token, "POST", "/v1/app/computers", { name: "Old box" });
+    const setup = await hostCall("", "POST", "/v1/host/setup", { code: String(made.json.code), info: { ...info, runner: "0.20.0" } });
+    await hostCall(String(setup.json.token), "POST", "/v1/host/sync", { info: { ...info, runner: "0.20.0" } });
+    await expect(admin("personal", "brain", old.user.uid)).rejects.toThrow("needs 0.21.0 or newer");
+    await hostCall(String(setup.json.token), "POST", "/v1/host/sync", { info });
+    const later = () => runAdmin(["personal", "brain", old.user.uid], { config: s.config, control: s.control, relay: gatewayRelay(s.origin, s.config.serviceSecret), now: () => Date.now() + 3_600_000 });
+    await expect(later()).rejects.toThrow("hasn't been seen in the last 10 minutes");
   });
 });
 

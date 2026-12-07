@@ -88,9 +88,10 @@ export default defineSchema({
     /**
      * Where their personal wiki is when it isn't the encrypted store: a brain on their own computer
      * (docs/design/personal-brain.md). "moving" while it's started and filled; "live" once every
-     * page goes there. `storeSeq`: the store's seq it took over, for the way back.
+     * page goes there. `storeSeq`: the store's seq it took over. `backupSeq`/`backupAt`: how far
+     * the encrypted store has been brought up to date behind it (personal-move.ts, backupBrain).
      */
-    personalBrain: v.optional(v.object({ hostId: v.id("routineHosts"), brainId: v.string(), state: v.union(v.literal("moving"), v.literal("live")), since: v.number(), storeSeq: v.optional(v.number()) })),
+    personalBrain: v.optional(v.object({ hostId: v.id("routineHosts"), brainId: v.string(), state: v.union(v.literal("moving"), v.literal("live")), since: v.number(), storeSeq: v.optional(v.number()), backupSeq: v.optional(v.number()), backupAt: v.optional(v.number()) })),
     /** Work sessions in these folders or repos go to a team (by slug); the rest stay personal. */
     sessionRules: v.optional(v.array(v.object({ match: v.string(), team: v.string() }))),
     createdAt: v.number(),

@@ -130,6 +130,13 @@ export async function checkHealth(d: HealthDeps): Promise<{ problems: Problem[];
   if (stale.length) problems.push({ key: "repos:stale", text: `${stale.length} connected repo(s) not synced for 2h.` });
   if (repos.length) summary.push(`repos: ${repos.length} connected, ${broken.length} failing`);
 
+  // Brains on people's computers: their backup in the encrypted store (personal-move.ts) a day old
+  // means the computer has been off, or the backup fails.
+  const brains = (await d.control.q(api.users.brains, {})).filter((b) => b.brain.state === "live");
+  const oldBackup = brains.filter((b) => now - (b.brain.backupAt ?? b.brain.since) > 24 * HOUR);
+  if (oldBackup.length) problems.push({ key: "brains:backup", text: `The backup behind ${oldBackup.length} brain(s) is more than a day old: ${oldBackup.slice(0, 3).map((b) => `${b.name} (${b.uid})`).join("; ")}` });
+  if (brains.length) summary.push(`brains: ${brains.length} live, ${oldBackup.length} with an old backup`);
+
   const unit = d.unit ? await d.unit("brain-personal.service") : null;
   if (unit) {
     if (unit.result !== "success") problems.push({ key: "personal:unit", text: `brain-personal.service last result: ${unit.result}.` });

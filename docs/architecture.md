@@ -108,7 +108,8 @@ A person's wiki can live in a brain on their own computer instead of the encrypt
 
 - **One sync.** The apps' sync is `wiki/src/personal-sync.ts` over a `PagePort`; the store and a brain each implement it (the brain: pages in its git checkout, seq, writers and deletions in SQLite). Pages changed in the checkout some other way reach the devices as the server's.
 - **Where a person's pages are** is decided in one place, `PersonalWikis.for(uid)` (`users.personalBrain`, looked up on every call). The apps' API is the same either way; the personal worker keeps a brain current like the store, with that computer's Claude.
-- **Moving** is an admin's command, one person at a time: `admin personal brain <user>` starts the brain on their computer, copies every page with its writer and the store's seq (so devices pull nothing again), checks every hash, switches, and catches up; `--back` copies what changed back to the store. The store's copy stays until it's deleted. A personal repo is disconnected first.
+- **Moving** is an admin's command, one person at a time: `admin personal brain <user>` starts the brain on their computer, copies every page with its writer and the store's seq (so devices pull nothing again), checks every hash, switches, and catches up; `--back` copies what changed back to the store. Only to a computer that's on (seen in the last 10 minutes) with runner 0.21.0 or newer. A personal repo is disconnected first.
+- **The store stays as the backup.** After each pass of the personal worker, what changed in each brain (pages and deletions) is written into the encrypted store (`backupBrain`, `users.personalBrain.backupSeq`), so a computer that dies takes no page with it; a backup more than a day old is a health alert (`brains:backup`).
 
 ## Deployments
 
