@@ -16,6 +16,7 @@ import { addressKey, inFlight, limiter } from "./limiter.ts";
 import { appStores, meetingBrief, waitingOn } from "./briefs.ts";
 import { localDay, validZone } from "./digest.ts";
 import type { PersonalStore } from "./personal.ts";
+import type { PersonalWiki } from "./personal-wiki.ts";
 import type { PersonalRepos } from "./repos/personal.ts";
 import { routineAppRoutes } from "./routines/route.ts";
 import { botAppRoutes } from "./bots/route.ts";
@@ -55,6 +56,8 @@ export interface AppApiDeps {
   access: AppAccess;
   pairing: Pairing;
   personal: PersonalStore;
+  /** Each person's wiki, wherever it is (personal-wiki.ts): every page read and write goes here. */
+  wiki: PersonalWiki;
   teams: TeamLink;
   pats: PatService;
   repos: PersonalRepos;
@@ -117,7 +120,7 @@ export function appApiRouter(d: AppApiDeps): Router {
   const r = express.Router();
   const settings = new SettingsService(d);
   // Teams and the person's own profile (people.ts), shared with the AI apps' tools.
-  const people = d.people ?? new PeopleService({ control: d.control, directory: d.directory, teams: d.teams, codes: d.codes, personal: d.personal, microsoftConnect: d.microsoftConnect });
+  const people = d.people ?? new PeopleService({ control: d.control, directory: d.directory, teams: d.teams, codes: d.codes, wiki: d.wiki, microsoftConnect: d.microsoftConnect });
   /** A service's answer as the route's response (204: no body). */
   const send = (res: Response, out: Reply) => {
     if (out.status === 204) res.status(204).end();
@@ -693,7 +696,7 @@ export function appApiRouter(d: AppApiDeps): Router {
       return;
     }
     const uid = uidOf(res);
-    const out = await d.personal.sync(uid, body.data.ops, body.data.since_seq, body.data.device_id);
+    const out = await d.wiki.sync(uid, body.data.ops, body.data.since_seq, body.data.device_id);
     // A recorded meeting's note arriving in the personal brain (a new note under wiki/notes/).
     if (d.onMeetingNote) {
       const rejected = new Set(out.rejected.map((r) => r.path));
@@ -711,7 +714,7 @@ export function appApiRouter(d: AppApiDeps): Router {
   // What the server holds (paths and hashes only): a device removes pages it synced before
   // that are gone here, e.g. deleted on another device before deletions were recorded.
   r.get("/v1/app/personal/paths", auth, async (_req, res) => {
-    res.json(await d.control.q(api.personal.paths, { uid: uidOf(res) as never }));
+    res.json(await d.wiki.paths(uidOf(res)));
   });
 
   // A wiki's index.md or a folder's _index.md, exactly as in its git repo (they're generated
@@ -735,7 +738,7 @@ export function appApiRouter(d: AppApiDeps): Router {
       reader = d.teams.reader(team, uid);
       title = `${team.name} wiki`;
     } else {
-      reader = await d.personal.reader(uid);
+      reader = await d.wiki.reader(uid);
       title = "Ambient wiki";
     }
     try {
@@ -758,12 +761,12 @@ export function appApiRouter(d: AppApiDeps): Router {
   // [[wikilinks]]), to pages that exist: the apps add them to the graph they build on the device,
   // so one set of link rules serves every wiki.
   r.get("/v1/app/personal/links", auth, async (_req, res) => {
-    const reader = await d.personal.reader(uidOf(res));
+    const reader = await d.wiki.reader(uidOf(res));
     res.json({ links: reader.links ? await reader.links() : [] });
   });
 
   r.get("/v1/app/personal/pages", auth, async (_req, res) => {
-    res.json(await d.personal.pages(uidOf(res)));
+    res.json(await d.wiki.pages(uidOf(res)));
   });
 
   // The personal wiki's own git repo (optional). Errors carry a sentence for the user.

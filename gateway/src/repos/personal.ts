@@ -1,3 +1,5 @@
+// The encrypted store's own (personal-wiki.ts): for a person whose wiki is in the store. A wiki
+// that is a brain on the person's computer does this itself (docs/design/personal-brain.md).
 // Personal wikis in the user's own git repo. The encrypted copy in Convex stays the
 // server's working store (MCP, upkeep, the phone's sync); the repo is kept in step with it
 // in both directions by a three-way sync against what both sides last agreed on:

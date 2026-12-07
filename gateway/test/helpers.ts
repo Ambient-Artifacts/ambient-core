@@ -213,6 +213,7 @@ export async function startStack(
     googleToken,
     control: stack.control,
     personal: stack.personal,
+    wiki: stack.wiki,
     directory: stack.directory,
     teams: stack.teams,
     notifier: stack.notifier,

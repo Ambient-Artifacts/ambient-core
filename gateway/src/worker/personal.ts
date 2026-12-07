@@ -1,3 +1,5 @@
+// The encrypted store's own (personal-wiki.ts): for a person whose wiki is in the store. A wiki
+// that is a brain on the person's computer does this itself (docs/design/personal-brain.md).
 // The personal worker: Claude upkeep for personal wikis, on the core VM (it needs the
 // master key to decrypt). For each user with upkeep on, new pages, and no phone write
 // for a while: rewrite the head of every living page the new notes touch, refresh the

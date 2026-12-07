@@ -5,7 +5,7 @@
 import { api, type Control } from "./control.ts";
 import type { Directory } from "./directory.ts";
 import { appStores, digestMessage, waitingOn } from "./briefs.ts";
-import type { PersonalStore } from "./personal.ts";
+import type { PersonalWiki } from "./personal-wiki.ts";
 import type { Notifier } from "./push.ts";
 import type { TeamLink } from "./teams.ts";
 
@@ -47,7 +47,7 @@ export interface DigestRun {
 
 export async function runDigest(d: {
   control: Control;
-  personal: PersonalStore;
+  wiki: PersonalWiki;
   teams: TeamLink;
   directory: Directory;
   notifier: Notifier;
