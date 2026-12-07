@@ -106,6 +106,15 @@ export function mergeLiving(serverText: string, phoneText: string): string {
 }
 
 /**
+ * mergeLiving, or null when either side's front matter isn't YAML: then neither side can be
+ * merged into the other without losing text, and the caller keeps both as they are.
+ */
+export function tryMergeLiving(serverText: string, phoneText: string): string | null {
+  if (parsePageLenient(serverText).error !== undefined || parsePageLenient(phoneText).error !== undefined) return null;
+  return mergeLiving(serverText, phoneText);
+}
+
+/**
  * What deleting a recording changes in a wiki (the phone's BrainCore `forgetNote` does the same,
  * so merging the two sides never brings a removed line back). The note and its transcript go;
  * every living page loses the timeline lines that point at the note's file. A page left with no

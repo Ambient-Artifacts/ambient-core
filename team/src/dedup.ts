@@ -3,7 +3,7 @@
 // a merged page, or to a page named after a description, is pointed at the page that stays.
 // Plain code, no LLM: consolidation then rewrites the merged page's head from its latest notes.
 import { posix } from "node:path";
-import { appendTimeline, parsePage, renderPage, splitCompiled } from "@brain/spec";
+import { appendTimeline, parsePageLenient, renderPage, splitCompiled } from "@brain/spec";
 import { EntityIndex, nameKey, type Page } from "@brain/wiki";
 import { headParts, renderHead, type Head } from "./head.ts";
 import type { TeamWiki } from "./wiki.ts";
@@ -96,7 +96,10 @@ export function mergedPage(keep: Page, others: Page[], title: string, today: str
  * Returns null when nothing changed.
  */
 export function relinkPage(page: Page, text: string, map: Map<string, string | null>): string | null {
-  const parsed = parsePage(text);
+  const parsed = parsePageLenient(text);
+  // Front matter that isn't YAML (a hand-written page): rewriting it would drop that front matter.
+  // It keeps its links as they are, and the rest of the merge goes on.
+  if (parsed.error !== undefined) return null;
   const fm: Record<string, unknown> = { ...parsed.frontmatter };
   let changed = false;
   const to = (v: unknown) => (typeof v === "string" && map.has(v) ? map.get(v) : v);

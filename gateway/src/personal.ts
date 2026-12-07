@@ -1,7 +1,7 @@
 // Personal wikis: encrypted at rest in Convex, decrypted only here, in memory,
 // to answer a search or restore a phone. One in-memory index per user, rebuilt
 // when the user's sequence number moves.
-import { forgetNotes, isPersonalPath, mergeLiving, parsePage } from "@brain/spec";
+import { forgetNotes, frontmatterOf, isPersonalPath, refusePersonalPage, tryMergeLiving } from "@brain/spec";
 import { LocalReader, WikiStore, type WikiReader } from "@brain/wiki";
 import { api, type Control } from "./control.ts";
 import {
@@ -32,8 +32,6 @@ export type SyncOp = SyncUpsert | SyncDelete;
 /** Wiki pages, plus raw transcripts (`raw/YYYY/MM/<id>.md`) so they are backed up too. */
 /** Store paths (spec's isPersonalPath): pages under wiki/ named as the person's repo names them, transcripts under raw/. */
 export const PERSONAL_PATH = { test: isPersonalPath };
-const MAX_PAGE_BYTES = 200_000;
-const MAX_RAW_BYTES = 600_000;
 const LIVING = /^wiki\/(people|orgs|projects|topics)\//;
 
 export interface PageChange {
@@ -110,23 +108,21 @@ export class PersonalStore {
     const stored = await this.storedVersions(uid, dek, ops);
     const merged: { path: string; content: string }[] = [];
     for (const o of ops) {
-      if (!PERSONAL_PATH.test(o.path) || o.path.includes("..")) {
-        rejected.push({ path: o.path, reason: "bad_path" });
-        continue;
-      }
       if (o.op === "delete") {
-        out.push({ op: "delete" as const, path: o.path });
+        if (!PERSONAL_PATH.test(o.path)) rejected.push({ path: o.path, reason: "bad_path" });
+        else out.push({ op: "delete" as const, path: o.path });
         continue;
       }
-      if (Buffer.byteLength(o.content, "utf8") > (o.path.startsWith("raw/") ? MAX_RAW_BYTES : MAX_PAGE_BYTES)) {
-        rejected.push({ path: o.path, reason: "too_large" });
+      const refused = refusePersonalPage(o.path, o.content);
+      if (refused) {
+        rejected.push({ path: o.path, reason: refused });
         continue;
       }
       if (sha256Hex(o.content) !== o.hash) {
         rejected.push({ path: o.path, reason: "hash_mismatch" });
         continue;
       }
-      const fm = parsePage(o.content).frontmatter;
+      const fm = frontmatterOf(o.content);
       if (fm.scope === "team") {
         // Team notes travel through the team inbox, never into the personal store.
         rejected.push({ path: o.path, reason: "team_scope" });
@@ -139,8 +135,11 @@ export class PersonalStore {
         // neither side's lines are lost; everyone pulls the merge. Other pages: the server's
         // own writes win over an older device copy; between devices the newest upload wins.
         if (LIVING.test(o.path)) {
-          const content = mergeLiving(prev.content, o.content);
-          if (content !== prev.content) merged.push({ path: o.path, content });
+          const content = tryMergeLiving(prev.content, o.content);
+          // Front matter that isn't YAML on either side: no merge would keep both, so this
+          // device's copy waits (it's sent again) and the server's stays.
+          if (content === null) rejected.push({ path: o.path, reason: "unmergeable" });
+          else if (content !== prev.content) merged.push({ path: o.path, content });
           continue;
         }
         if (prev.origin === "server") continue;
@@ -212,14 +211,29 @@ export class PersonalStore {
   }
 
   /** Write pages as the server (Claude upkeep, overview, captures). The phone pulls them on its next sync. */
-  async serverWrite(uid: string, pages: { path: string; content: string }[]): Promise<{ seq: number; applied: number }> {
+  /**
+   * Write pages as the server. A page that can't go in (refusePersonalPage) throws, unless
+   * `skipRefused`: then it's left out and returned in `rejected`, and the rest go in (pages
+   * from a person's repo, where one odd file mustn't keep the others out).
+   */
+  async serverWrite(
+    uid: string,
+    pages: { path: string; content: string }[],
+    opts: { skipRefused?: boolean } = {},
+  ): Promise<{ seq: number; applied: number; rejected: { path: string; reason: string }[] }> {
     const dek = await this.dataKey(uid);
     const today = new Date().toISOString().slice(0, 10);
-    const ops = pages.map((p) => {
-      if (!PERSONAL_PATH.test(p.path) || p.path.includes("..")) throw new Error(`bad path ${p.path}`);
+    const rejected: { path: string; reason: string }[] = [];
+    const ops = pages.flatMap((p) => {
+      const refused = refusePersonalPage(p.path, p.content);
+      if (refused) {
+        if (!opts.skipRefused) throw new Error(`can't write ${p.path}: ${refused}`);
+        rejected.push({ path: p.path, reason: refused });
+        return [];
+      }
       const { iv, ciphertext } = encryptPage(dek, uid, p.path, p.content);
-      const updated = String(parsePage(p.content).frontmatter.updated ?? today).slice(0, 10);
-      return { op: "upsert" as const, path: p.path, hash: sha256Hex(p.content), iv, ciphertext, updated };
+      const updated = String(frontmatterOf(p.content).updated ?? today).slice(0, 10);
+      return [{ op: "upsert" as const, path: p.path, hash: sha256Hex(p.content), iv, ciphertext, updated }];
     });
     let seq = 0;
     let applied = 0;
@@ -229,7 +243,7 @@ export class PersonalStore {
       applied += r.applied;
     }
     if (applied > 0) this.indexes.delete(uid);
-    return { seq, applied };
+    return { seq, applied, rejected };
   }
 
   /** Delete pages as the server; devices delete them too (tombstones). */
