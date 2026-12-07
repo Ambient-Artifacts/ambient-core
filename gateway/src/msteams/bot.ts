@@ -3,8 +3,10 @@
 //   Teams ──activity──▶ handle()
 //     a click on a card        ──▶ is the question still open, and is this its owner? (fixed code)
 //                                  ──▶ the owner's own correction note, the same as suggest_correction
-//     a message in a chat, or  ──▶ Claude, with the team's Ambient tools as the person who asked
-//     an @mention in a channel     (ask.ts), answers in the thread
+//     a message in a chat, or  ──▶ the team's own computer (its Claude plan), as the team's Amb
+//     an @mention in a channel     in a channel answers (bots/team-amb.ts): teamTurn
+//                                  ──▶ or, with the bot's own anthropicApiKey, Claude over the API
+//                                     with the team's Ambient tools as the person who asked (ask.ts)
 //
 // What happens on a schedule (the morning report, telling owners that a correction waits for
 // them) is the team's own loops: they send the cards this bot then takes the clicks for.
@@ -43,6 +45,12 @@ export interface BotDeps {
   mcp: (uid: string) => Promise<McpServer | undefined>;
   /** File a correction note in the team's wiki as `uid` (no hold). */
   correct: (c: CorrectionInput) => Promise<TeamNoteV1 | { path: string }>;
+  /**
+   * A question as the team's Amb answers it in a channel: on the team's computer, signed in with
+   * the team's Claude plan; the server's key only where the operator pays. Used unless the bot has
+   * its own anthropicApiKey. `noComputer`: neither, so nothing could answer.
+   */
+  teamTurn?: (asker: { uid: string; name: string }, conversation: string, question: string) => Promise<{ text: string; noComputer?: boolean }>;
   apiKey?: string;
   fetchImpl?: typeof fetch;
   log?: (msg: string) => void;
@@ -61,7 +69,7 @@ const T = {
   en: {
     hello: "Hi! I'm the team's brain. Ask me anything about what's in the wiki, here with @mention or in a direct chat. I also post a short report each workday morning and message a page's owner when a correction waits for them.",
     noAccount: "I couldn't find your Ambient account (by your email). Ask your team's admin to invite you to Ambient.",
-    noKey: "I can't answer questions yet: no AI key is set up for this team.",
+    noComputer: "I can't answer questions yet: no computer runs this team's Ambient. An owner or admin of the team connects one in the Ambient app (the team's page, Computers), or asks Ambient's support to.",
     failed: "That didn't work just now. Please try again in a few minutes.",
     empty: "I couldn't find an answer to that in the wiki.",
     gone: "This question is already answered.",
@@ -72,7 +80,7 @@ const T = {
   de: {
     hello: "Hallo! Ich bin das Brain des Teams. Frag mich alles, was im Wiki steht, hier mit @Erwähnung oder im Chat mit mir. Jeden Werktag am Morgen schreibe ich hier einen kurzen Bericht, und wartet eine Korrektur auf den Owner einer Seite, schreibe ich ihm direkt.",
     noAccount: "Ich habe dein Ambient-Konto (über deine E-Mail) nicht gefunden. Bitte den Admin deines Teams, dich zu Ambient einzuladen.",
-    noKey: "Fragen kann ich noch nicht beantworten: Für dieses Team ist noch kein KI-Schlüssel eingerichtet.",
+    noComputer: "Fragen kann ich noch nicht beantworten: Für dieses Team läuft noch kein Computer mit Ambient. Ein Owner oder Admin des Teams verbindet einen in der Ambient-App (Seite des Teams, Computer) oder fragt dafür den Ambient-Support.",
     failed: "Das hat gerade nicht geklappt. Bitte versuch es in ein paar Minuten noch einmal.",
     empty: "Dazu habe ich im Wiki nichts gefunden.",
     gone: "Diese Frage ist schon beantwortet.",
@@ -165,14 +173,16 @@ export class MsTeamsBot {
   }
 
   private async ask(a: Activity, question: string): Promise<void> {
-    const apiKey = this.d.config.anthropicApiKey ?? this.d.apiKey;
-    if (!apiKey) {
-      await this.d.client.send(a.serviceUrl, a.conversation.id, { text: this.t.noKey });
-      return;
-    }
     const { member, account } = await this.who(a);
     if (!account) {
       await this.d.client.send(a.serviceUrl, a.conversation.id, { text: this.t.noAccount });
+      return;
+    }
+    const ownKey = this.d.config.anthropicApiKey;
+    if (!ownKey && this.d.teamTurn) return this.askTeam(a, { uid: account.uid, name: member?.name ?? account.name }, question);
+    const apiKey = ownKey ?? this.d.apiKey;
+    if (!apiKey) {
+      await this.d.client.send(a.serviceUrl, a.conversation.id, { text: this.t.noComputer });
       return;
     }
     const server = await this.d.mcp(account.uid);
@@ -205,6 +215,25 @@ export class MsTeamsBot {
     this.history.set(key, { at: Date.now(), turns: [...history, { role: "user" as const, text: question }, { role: "assistant" as const, text }].slice(-HISTORY_TURNS) });
     if (this.history.size > 500) this.history.delete(this.history.keys().next().value!);
     await this.d.client.send(a.serviceUrl, a.conversation.id, { text, textFormat: "markdown" });
+  }
+
+  /** The team's Amb answers, in its lane for this conversation (it keeps the turns itself). */
+  private async askTeam(a: Activity, asker: { uid: string; name: string }, question: string): Promise<void> {
+    await this.d.client.typing(a.serviceUrl, a.conversation.id).catch(() => undefined);
+    let out: { text: string; noComputer?: boolean };
+    try {
+      out = await this.d.teamTurn!(asker, `msteams:${a.conversation.id}`, question);
+    } catch (err) {
+      this.log(`answer failed: ${(err as Error).message}`);
+      await this.d.client.send(a.serviceUrl, a.conversation.id, { text: this.t.failed });
+      return;
+    }
+    if (out.noComputer) {
+      this.log(`no computer for the team: ${this.where(a)}`);
+      await this.d.client.send(a.serviceUrl, a.conversation.id, { text: this.t.noComputer });
+      return;
+    }
+    await this.d.client.send(a.serviceUrl, a.conversation.id, { text: out.text.trim() || this.t.empty, textFormat: "markdown" });
   }
 
   private async choice(a: Activity, v: Partial<CardChoice>): Promise<void> {

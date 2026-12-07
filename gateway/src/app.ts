@@ -246,6 +246,13 @@ export function createApp(deps: AppDeps) {
         config: b,
         client: new BotClient(b, deps.msteams?.fetchImpl ?? deps.fetchImpl),
         apiKey: deps.msteams?.apiKey ?? (useServerKey() ? process.env.ANTHROPIC_API_KEY : undefined),
+        // Without the bot's own key: the team's Amb answers on the team's computer (its Claude
+        // plan), in a lane per conversation, the same as an @mention of Amb in a channel.
+        teamTurn: async (asker, conversation, question) => {
+          const team = await directory.membership(asker.uid, b.team);
+          if (!team) throw new Error(`${asker.name} isn't in the team ${b.team}`);
+          return teamAmb.turn(team.id, asker, conversation, question);
+        },
         fetchImpl: deps.msteams?.fetchImpl ?? deps.fetchImpl,
         // The team's members with their sign-in email (Convex has no lookup by email; a team is small).
         accounts: async () => {

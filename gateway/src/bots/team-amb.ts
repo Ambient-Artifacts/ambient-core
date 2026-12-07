@@ -94,7 +94,7 @@ export class TeamAmb {
    * One turn in a thread. `conversation` names the thread; `thread` is what was said in it before
    * this message (with when), of which the lane takes only what it hasn't read.
    */
-  async turn(teamId: string, asker: { uid: string; name: string }, conversation: string, text: string, files: IncomingFile[] = [], thread: ThreadMessage[] = []): Promise<{ text: string }> {
+  async turn(teamId: string, asker: { uid: string; name: string }, conversation: string, text: string, files: IncomingFile[] = [], thread: ThreadMessage[] = []): Promise<{ text: string; noComputer?: true }> {
     const team = (await this.d.teamsOf(asker.uid)).find((t) => t.id === teamId && t.status === "active");
     if (!team) return { text: `${asker.name}, you're not in this team in Ambient, so I can't answer from its brain for you.` };
     const where = conversation.startsWith("slack:") ? "Slack" : "Microsoft Teams";
@@ -120,7 +120,7 @@ export class TeamAmb {
       const names = files.length ? `\n\n[Files with this message: ${files.map((f) => f.name).join(", ")}]` : "";
       answer = await toolLoop({ server: await this.d.teamMcp(asker.uid, team), apiKey: this.d.apiKey, model: this.d.model, instructions, allowed: TEAM_TOOLS, history: rec.turns.slice(-HISTORY_TURNS), question: `${asked}${names}${threadSoFar(thread)}`, maxSteps: 8, maxTokens: 1500, clientName: "ambient-team", fetchImpl: this.d.fetchImpl });
     } else {
-      return { text: `No computer runs ${team.name}'s Ambient yet. An owner or admin connects one on the team's page in the Ambient app (Computers); then I answer here.` };
+      return { text: `No computer runs ${team.name}'s Ambient yet. An owner or admin connects one on the team's page in the Ambient app (Computers); then I answer here.`, noComputer: true };
     }
     answer = answer.trim() || "I don't have an answer to that.";
     await this.save(teamId, conversation, { turns: [...rec.turns, { role: "user" as const, text: asked }, { role: "assistant" as const, text: answer }], at: this.now(), ...(session ? { session } : {}), seen: Math.max(newest, this.now()) });

@@ -12,7 +12,10 @@ const Bot = z.object({
   tenantId: z.string().uuid(),
   appId: z.string().uuid(),
   secret: z.string().min(8),
-  /** Anthropic API key for the answers (the team's own, so the cost is theirs); the server's ANTHROPIC_API_KEY only with BRAIN_USE_SERVER_KEY=true. */
+  /**
+   * Optional Anthropic API key for the answers. Without it (the usual case), questions run on the
+   * team's computer with its Claude plan, as the team's Amb does in a channel (bots/team-amb.ts).
+   */
   anthropicApiKey: z.string().min(10).optional(),
   model: z.string().default("claude-sonnet-5-5"),
   language: z.enum(["en", "de"]).default("en"),
