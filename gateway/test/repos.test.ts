@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parsePage, splitCompiled } from "@brain/spec";
 import { checkout } from "@brain/wiki";
 import { readRepo } from "../src/repos/personal.ts";
+import { runAdmin } from "../src/admin.ts";
 import { appCall, fixturePersonalOps, signIn, startStack, type Stack } from "./helpers.ts";
 
 let s: Stack;
@@ -79,13 +80,143 @@ describe("personal repo", () => {
     await appCall(s, other.access_token, "POST", "/v1/app/personal/sync", { device_id: "iphone", ops: fixturePersonalOps() });
     const r = await appCall(s, other.access_token, "POST", "/v1/app/repo", { url: theirs, token: "t", existing: true });
     expect(r.status, JSON.stringify(r.json)).toBe(200);
+    // No wiki/ in it: its pages are read from the top level, and Ambient's go there too.
+    expect(r.json.repo).toMatchObject({ layout: "top" });
     const after = clone(theirs, "theirs-check");
     expect(readFileSync(join(after, "AGENTS.md"), "utf8")).toBe("# My agent rules\n");
     expect(readFileSync(join(after, "README.md"), "utf8")).toBe("my notes\n");
-    expect(existsSync(join(after, "wiki/index.md"))).toBe(true);
+    expect(existsSync(join(after, "people/anna-mueller.md"))).toBe(true);
+    expect(existsSync(join(after, ".ambient/AGENTS.md"))).toBe(true);
+    expect(existsSync(join(after, "wiki"))).toBe(false);
     // And on the next sync too.
     expect((await appCall(s, other.access_token, "POST", "/v1/app/repo/sync")).status).toBe(200);
     expect(readFileSync(join(clone(theirs, "theirs-check2"), "AGENTS.md"), "utf8")).toBe("# My agent rules\n");
+  });
+
+  it("reads a wiki of its own from the top level: any names, folders and capitals, and says what it left out", async () => {
+    const own = bare("own-layout");
+    const work = clone(own, "own-work");
+    const page = (title: string, body: string) => `---\ntitle: ${title}\n---\n# ${title}\n\n${body}\n`;
+    const files: Record<string, string> = {
+      "People/Max Guerois.md": page("Max Guerois", "Founder of Ouros."),
+      "companies/ouros.md": page("Ouros", "GLP-1 telemedicine."),
+      "Über uns.md": page("Über uns", "Wer wir sind."),
+      "notes/2026-12-01 Kickoff.md": page("Kickoff", "We started."),
+      "index.md": "# Index\n- [Ouros](companies/ouros.md)\n",
+      "companies/_index.md": "# Companies\n",
+      "Readme.md": page("Readme", "Lower case readme."),
+      "README.md": page("README", "Upper case readme."),
+      ".obsidian/workspace.md": "editor state\n",
+      "assets/logo.png": "png",
+      "AGENTS.md": "# Our own agent rules\n",
+    };
+    for (const [p, t] of Object.entries(files)) {
+      mkdirSync(join(work, p, ".."), { recursive: true });
+      writeFileSync(join(work, p), t);
+    }
+    sh(["add", "-A"], work);
+    sh(["commit", "-q", "-m", "our wiki"], work);
+    sh(["-c", "protocol.file.allow=always", "push", "-q", "origin", "HEAD:main"], work);
+
+    const max = await signIn(s, "apple-own-layout", "Max Layout");
+    await appCall(s, max.access_token, "POST", "/v1/app/personal/sync", {
+      device_id: "mac",
+      ops: [...fixturePersonalOps(), { op: "upsert", path: "raw/2026/10/01JBRAWTRANSCRIPT0000000001.md", hash: sha(raw), content: raw, updated: "2026-10-07" }],
+    });
+    const r = await appCall(s, max.access_token, "POST", "/v1/app/repo", { url: own, token: "t", existing: true });
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    expect(r.json.repo).toMatchObject({ status: "ok", layout: "top", lastSync: { imported: 6, skipped: 3 } });
+    const reasons = Object.fromEntries(((r.json.repo as { lastSync: { examples: { path: string; reason: string }[] } }).lastSync.examples).map((e) => [e.path, e.reason]));
+    expect(reasons["index.md"]).toMatch(/own index/);
+    expect(reasons["companies/_index.md"]).toMatch(/starting with _/);
+    expect(reasons["Readme.md"]).toBe("same name as README.md apart from capitals");
+
+    // The phone gets the repo's pages under wiki/, named as the repo names them.
+    const pulled = await appCall(s, max.access_token, "POST", "/v1/app/personal/sync", { device_id: "mac", ops: [], since_seq: 0 });
+    const paths = (pulled.json.changes as { path: string }[]).map((c) => c.path);
+    for (const p of ["wiki/People/Max Guerois.md", "wiki/companies/ouros.md", "wiki/Über uns.md", "wiki/notes/2026-12-01 Kickoff.md", "wiki/README.md", "wiki/AGENTS.md"]) expect(paths).toContain(p);
+    expect(paths).not.toContain("wiki/.obsidian/workspace.md");
+
+    // Ambient's pages sit next to theirs, its own files under .ambient/; theirs are untouched.
+    const after = clone(own, "own-check");
+    expect(existsSync(join(after, "people/anna-mueller.md"))).toBe(true);
+    expect(readFileSync(join(after, ".ambient/raw/2026/10/01JBRAWTRANSCRIPT0000000001.md"), "utf8")).toBe(raw);
+    expect(existsSync(join(after, ".ambient/AGENTS.md"))).toBe(true);
+    for (const [p, t] of Object.entries(files)) if (!p.startsWith(".obsidian")) expect(readFileSync(join(after, p), "utf8"), p).toBe(t);
+    expect(existsSync(join(after, "wiki"))).toBe(false);
+    expect(existsSync(join(after, "people/_index.md"))).toBe(false);
+
+    // An edit made in the repo comes back to the app; one made in the app goes out to the same file.
+    const edit = clone(own, "own-edit");
+    writeFileSync(join(edit, "companies/ouros.md"), page("Ouros", "GLP-1 telemedicine and support program."));
+    sh(["commit", "-qam", "edit"], edit);
+    sh(["-c", "protocol.file.allow=always", "push", "-q", "origin", "HEAD:main"], edit);
+    expect((await appCall(s, max.access_token, "POST", "/v1/app/repo/sync")).json.result).toMatchObject({ imported: 1 });
+    const phone = page("Neue Idee", "Aus der App.");
+    await appCall(s, max.access_token, "POST", "/v1/app/personal/sync", { device_id: "mac", ops: [{ op: "upsert", path: "wiki/Ideen/Neue Idee.md", hash: sha(phone), content: phone, updated: "2026-12-07" }] });
+    expect((await appCall(s, max.access_token, "POST", "/v1/app/repo/sync")).json.result).toMatchObject({ exported: 1, imported: 0 });
+    expect(readFileSync(join(clone(own, "own-check2"), "Ideen/Neue Idee.md"), "utf8")).toBe(phone);
+    // And then it's quiet.
+    expect((await appCall(s, max.access_token, "POST", "/v1/app/repo/sync")).json.result).toMatchObject({ exported: 0, imported: 0, commit: null });
+  });
+
+  it("moves a repo connected under wiki/ to its own top level: Ambient's files move, the person's stay", async () => {
+    // Connected the old way: Ambient wrote wiki/, raw/ and AGENTS.md; the person's wiki sits at the top, unread.
+    const old = bare("old-layout");
+    const nina = await signIn(s, "apple-old-layout", "Nina Old");
+    await appCall(s, nina.access_token, "POST", "/v1/app/personal/sync", {
+      device_id: "mac",
+      ops: [...fixturePersonalOps(), { op: "upsert", path: "raw/2026/10/01JBRAWTRANSCRIPT0000000001.md", hash: sha(raw), content: raw, updated: "2026-10-07" }],
+    });
+    expect((await appCall(s, nina.access_token, "POST", "/v1/app/repo", { url: old, token: "t" })).json.repo).toMatchObject({ layout: "wiki" });
+    const work = clone(old, "old-work");
+    mkdirSync(join(work, "Projects"), { recursive: true });
+    writeFileSync(join(work, "Projects/Launch.md"), "# Launch\n\nOur plan.\n");
+    writeFileSync(join(work, "README.md"), "# Our wiki\n");
+    // A page Ambient wrote, edited in the repo since: it isn't taken away.
+    const annaPath = "wiki/people/anna-mueller.md";
+    writeFileSync(join(work, annaPath), readFileSync(join(work, annaPath), "utf8") + "\nEdited by hand.\n");
+    sh(["add", "-A"], work);
+    sh(["commit", "-q", "-m", "our pages"], work);
+    sh(["-c", "protocol.file.allow=always", "push", "-q", "origin", "HEAD:main"], work);
+    const before = await appCall(s, nina.access_token, "POST", "/v1/app/repo/sync");
+    const report = (before.json.repo as { lastSync: { skipped: number; examples: unknown[] } }).lastSync;
+    expect(report).toMatchObject({ skipped: 2 });
+    expect(report.examples).toContainEqual({ path: "Projects/Launch.md", reason: "outside wiki/ and raw/" });
+
+    // Edited again after that sync: this copy is the only one with the change, so it stays put.
+    const late = clone(old, "old-late");
+    const topicPath = "wiki/topics/preisstrategie.md";
+    writeFileSync(join(late, topicPath), readFileSync(join(late, topicPath), "utf8") + "\nEdited after the last sync.\n");
+    sh(["commit", "-qam", "late edit"], late);
+    sh(["-c", "protocol.file.allow=always", "push", "-q", "origin", "HEAD:main"], late);
+
+    const uid = await s.t.run(async (ctx) => (await ctx.db.query("users").collect()).find((u) => u.name === "Nina Old")!._id);
+    const said = await runAdmin(["repo", "layout", uid, "top"], { config: s.config, control: s.control });
+    expect(said).toMatch(/^Nina Old's repo .+ is read from its top level now\. \d+ pages in step, \d+ brought in, 0 left out\.$/);
+    await expect(runAdmin(["repo", "layout", uid, "wiki"], { config: s.config, control: s.control })).rejects.toThrow(/can only become `top`/);
+
+    const after = clone(old, "old-check");
+    expect(readFileSync(join(after, "Projects/Launch.md"), "utf8")).toBe("# Launch\n\nOur plan.\n");
+    expect(existsSync(join(after, "people/anna-mueller.md"))).toBe(true);
+    expect(existsSync(join(after, ".ambient/raw/2026/10/01JBRAWTRANSCRIPT0000000001.md"))).toBe(true);
+    expect(existsSync(join(after, ".ambient/AGENTS.md"))).toBe(true);
+    expect(existsSync(join(after, "AGENTS.md"))).toBe(false);
+    expect(existsSync(join(after, "raw"))).toBe(false);
+    expect(existsSync(join(after, "wiki/index.md"))).toBe(false);
+    expect(existsSync(join(after, "wiki/people/_index.md"))).toBe(false);
+    // The edit synced before moved with the page; the one made since stays where it was (and
+    // comes in as a page of its own); nothing else is left under wiki/.
+    expect(readFileSync(join(after, "people/anna-mueller.md"), "utf8")).toContain("Edited by hand.");
+    expect(readFileSync(join(after, topicPath), "utf8")).toContain("Edited after the last sync.");
+    expect(sh(["ls-files", "wiki"], after).trim().split("\n")).toEqual([topicPath]);
+
+    const pulled = await appCall(s, nina.access_token, "POST", "/v1/app/personal/sync", { device_id: "mac", ops: [], since_seq: 0 });
+    const paths = (pulled.json.changes as { path: string }[]).map((c) => c.path);
+    expect(paths).toContain("wiki/Projects/Launch.md");
+    expect(paths).toContain("wiki/README.md");
+    expect(paths).toContain(`wiki/${topicPath}`);
+    expect((await appCall(s, nina.access_token, "POST", "/v1/app/repo/sync")).json.result).toMatchObject({ exported: 0, imported: 0, commit: null });
   });
 
   it("connects and pushes the whole wiki: pages, transcripts, indexes and AGENTS.md", async () => {

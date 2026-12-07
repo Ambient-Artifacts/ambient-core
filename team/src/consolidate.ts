@@ -439,7 +439,8 @@ export function jobResult(o: ConsolidateOutcome, model: string, meta: { runId: s
         }
       : null,
     checks: o.checks,
-    error: status === "failed" ? "every page update failed" : null,
+    // The first page's own reason (e.g. Claude Code signed out): the person can act on it.
+    error: status === "failed" ? (o.checks.find((c) => c.name.startsWith("page:") && !c.ok)?.detail ?? "every page update failed") : null,
   };
   return JobResult.parse(result);
 }

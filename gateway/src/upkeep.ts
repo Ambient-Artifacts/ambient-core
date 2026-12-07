@@ -213,10 +213,19 @@ export function upkeepState(o: {
   if (!o.computer.connected) return { ...base, state: "offline" };
   if (o.work?.lastStatus === "failed") {
     const error = typeof last.error === "string" ? last.error : null;
-    return { ...base, state: "failed", message: error ? `Updating your pages failed: ${error.slice(0, 200)}` : "Updating your pages failed. It's tried again soon." };
+    return { ...base, state: "failed", message: failedMessage(error, o.computer.name) };
   }
   if (due || o.work?.lastStatus === "waiting") return { ...base, state: "pending" };
   return { ...base, state: "current" };
+}
+
+/** What the app says when the last update failed: the one fix the person can make, when it's known. */
+export function failedMessage(error: string | null, computer: string): string {
+  if (!error) return "Updating your pages failed. It's tried again soon.";
+  // Claude Code on their computer is signed out: every update fails until they sign in again.
+  if (/not logged in|please run \/login|invalid api key|oauth token has expired/i.test(error))
+    return `Updating your pages failed: Claude Code on ${computer} isn't signed in. Open Terminal there, run \`claude\`, then \`/login\`. Your pages update again with your next note.`;
+  return `Updating your pages failed: ${error.slice(0, 200)}`;
 }
 
 /** A person's upkeep as the app and the AI apps show it (GET /v1/app/me/upkeep, get_settings). */

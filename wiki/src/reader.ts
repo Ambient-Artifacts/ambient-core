@@ -3,6 +3,7 @@
 // read over HTTP with the same operations (dispatchQuery on the server side,
 // a remote reader in the gateway).
 import { z } from "zod";
+import { isRepoPath } from "@brain/spec";
 import type { ListedPage, Listing } from "./indexes.ts";
 import type { ActionItemHit, Brief, DecisionHit, EntityNames, Page, SearchHit, WikiStore } from "./wiki-store.ts";
 
@@ -84,7 +85,7 @@ const date = z.string().regex(/^\d{4}-\d{2}-\d{2}/).optional();
 // A page's ref is its path without ".md", as the repo names it: connected repos have README.md, CLAUDE.md,
 // "Meeting Notes.md" or "Über uns.md". Refs are only looked up in the index, never opened as files;
 // they still can't be absolute, climb out with "..", or carry control characters.
-const pathPart = (s: string) => !/[\u0000-\u001f\u007f\\]/.test(s) && !s.split("/").some((seg) => seg === "" || seg === "." || seg === "..");
+const pathPart = isRepoPath;
 const ref = z.string().min(1).max(300).refine(pathPart, "not a page ref");
 
 /** Wire contract for team-server queries: one op name, validated args. */

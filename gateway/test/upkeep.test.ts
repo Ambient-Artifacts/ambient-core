@@ -68,6 +68,11 @@ describe("the app's view of upkeep", () => {
     expect(upkeepState({ on: true, work: null, seq: 3, computer: c }).state).toBe("pending");
     expect(upkeepState({ on: true, work: { lastSeq: 3, lastRunAt: 5, lastStatus: "ok" }, seq: 3, computer: c })).toEqual({ state: "current", pending: 0, lastRunAt: 5, computer: "VPS", message: null });
     expect(upkeepState({ on: true, work: { lastSeq: 3, lastRunAt: 5, lastStatus: "failed", lastResult: JSON.stringify({ error: "boom" }) }, seq: 3, computer: c }).message).toBe("Updating your pages failed: boom");
+    // Claude Code signed out on the computer: say how to fix it, not "every page update failed".
+    const signedOut = JSON.stringify({ error: "Claude Code couldn't write the page: Not logged in · Please run /login" });
+    expect(upkeepState({ on: true, work: { lastSeq: 3, lastRunAt: 5, lastStatus: "failed", lastResult: signedOut }, seq: 3, computer: c }).message).toBe(
+      "Updating your pages failed: Claude Code on VPS isn't signed in. Open Terminal there, run `claude`, then `/login`. Your pages update again with your next note.",
+    );
     const waited = { lastSeq: 0, lastRunAt: 9, lastStatus: "waiting", lastResult: JSON.stringify({ waiting: "offline", computer: "VPS", pending: 4, seq: 3, lastOkAt: 2 }) };
     expect(upkeepState({ on: true, work: waited, seq: 3, computer: { ...c, connected: false } })).toEqual({ state: "offline", pending: 4, lastRunAt: 2, computer: "VPS", message: null });
     expect(upkeepState({ on: true, work: waited, seq: 3, computer: c }).state).toBe("pending");
