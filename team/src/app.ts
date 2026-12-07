@@ -5,8 +5,10 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
 import { createLocalJWKSet, createRemoteJWKSet, jwtVerify, type JWK, type JWTPayload } from "jose";
-import { clock, IgnorePaths, MeetingNotes, MicrosoftConnection, TeamNoteV1, TeamSettings, withKind, WorkDestination } from "@brain/spec";
-import { dispatchQuery, GitError, HasContent, LocalReader, normalizeIgnore, QueryRequest, type WikiStore } from "@brain/wiki";
+import { clock, IgnorePaths, isPersonalPath, MeetingNotes, MicrosoftConnection, SyncRequest, TeamNoteV1, TeamSettings, withKind, WorkDestination } from "@brain/spec";
+import { changesSince, deletePages, dispatchQuery, GitError, HasContent, LocalReader, normalizeIgnore, QueryRequest, syncPages, writePages, type WikiStore } from "@brain/wiki";
+import { z } from "zod";
+import type { PersonalBrain } from "./personal-brain.ts";
 import type { Deliverer } from "./destination.ts";
 import { GraphError, graphFor as defaultGraphFor, GraphTokens, type DriveFolder, type MicrosoftGraph } from "./graph.ts";
 import { destinationFiles, IngestError, ingestNote } from "./ingest.ts";
@@ -30,7 +32,18 @@ export interface TeamAppConfig {
   graphTokens?: GraphTokens;
   /** Builds the Graph client for a Microsoft 365 connection (tests inject a fake fetch). */
   graphFor?: (conn: MicrosoftConnection) => MicrosoftGraph;
+  /**
+   * A person's own brain (docs/design/personal-brain.md): every call must be the gateway's on
+   * behalf of `owner` (the token's subject), the team inbox is closed, and the personal routes
+   * (`/v1/personal/*`, the apps' sync) answer from `brain`.
+   */
+  personal?: { owner: string; brain: PersonalBrain };
 }
+
+type Purpose = "query" | "inbox" | "repo" | "settings" | "graph" | "health" | "bots" | "personal";
+
+const WriteRequest = z.object({ pages: z.array(z.object({ path: z.string().max(400), content: z.string().max(600_000) })).max(500), skipRefused: z.boolean().optional() });
+const PathsRequest = z.object({ paths: z.array(z.string().max(400)).max(500) });
 
 export function createTeamApp(wiki: TeamWiki, cfg: TeamAppConfig): Express {
   const keys = typeof cfg.gatewayJwks === "string" ? createRemoteJWKSet(new URL(cfg.gatewayJwks)) : createLocalJWKSet(cfg.gatewayJwks);
@@ -38,7 +51,7 @@ export function createTeamApp(wiki: TeamWiki, cfg: TeamAppConfig): Express {
   app.disable("x-powered-by");
 
   /** The gateway's token for this team and `purpose`, or null. */
-  const verified = async (req: Request, purpose: "query" | "inbox" | "repo" | "settings" | "graph" | "health" | "bots") => {
+  const verified = async (req: Request, purpose: Purpose) => {
     const header = req.headers.authorization;
     if (!header?.startsWith("Bearer ")) return null;
     try {
@@ -49,7 +62,10 @@ export function createTeamApp(wiki: TeamWiki, cfg: TeamAppConfig): Express {
         algorithms: ["ES256"],
         maxTokenAge: "120s",
       });
-      return payload.purpose === purpose ? payload : null;
+      if (payload.purpose !== purpose) return null;
+      // A person's brain answers only for them (health aside: it says nothing of theirs).
+      if (cfg.personal && purpose !== "health" && payload.sub !== cfg.personal.owner) return null;
+      return payload;
     } catch {
       return null;
     }
@@ -77,7 +93,7 @@ export function createTeamApp(wiki: TeamWiki, cfg: TeamAppConfig): Express {
     });
   });
 
-  const auth = (purpose: "query" | "inbox" | "repo" | "settings" | "graph" | "bots") => async (req: Request, res: Response, next: NextFunction) => {
+  const auth = (purpose: Exclude<Purpose, "health">) => async (req: Request, res: Response, next: NextFunction) => {
     if (!req.headers.authorization?.startsWith("Bearer ")) {
       res.status(401).json({ error: "missing token" });
       return;
@@ -90,6 +106,72 @@ export function createTeamApp(wiki: TeamWiki, cfg: TeamAppConfig): Express {
     res.locals.token = payload;
     next();
   };
+
+  if (cfg.personal) {
+    const brain = cfg.personal.brain;
+    // Personal notes come through the sync; a person's brain has no team inbox.
+    app.post("/v1/inbox", (_req, res) => {
+      res.status(403).json({ error: "personal", message: "This is a person's own brain: notes come through their sync." });
+    });
+
+    // The apps' sync, as the gateway forwards it (wiki/src/personal-sync.ts, the store's own).
+    app.post("/v1/personal/sync", express.json({ limit: "8mb" }), auth("personal"), async (req, res) => {
+      const body = SyncRequest.safeParse(req.body);
+      if (!body.success) {
+        res.status(400).json({ error: "bad_request" });
+        return;
+      }
+      res.json(await syncPages(brain, body.data.ops, body.data.since_seq, body.data.device_id));
+    });
+    app.post("/v1/personal/changes", express.json({ limit: "4kb" }), auth("personal"), async (req, res) => {
+      const since = Number(req.body?.since);
+      if (!Number.isInteger(since) || since < 0) {
+        res.status(400).json({ error: "bad_request" });
+        return;
+      }
+      res.json(await changesSince(brain, since, typeof req.body?.device_id === "string" ? req.body.device_id : undefined));
+    });
+    app.get("/v1/personal/pages", auth("personal"), async (_req, res) => {
+      res.json(await brain.all());
+    });
+    app.get("/v1/personal/paths", auth("personal"), async (_req, res) => {
+      const { seq, pages } = await brain.all();
+      res.json({ seq, paths: pages.map((p) => ({ path: p.path, hash: p.hash })) });
+    });
+    app.get("/v1/personal/seq", auth("personal"), async (_req, res) => {
+      res.json({ seq: await brain.seq() });
+    });
+    // One page or transcript's text (null when there is none).
+    app.post("/v1/personal/read", express.json({ limit: "4kb" }), auth("personal"), async (req, res) => {
+      const path = typeof req.body?.path === "string" ? req.body.path : "";
+      if (!isPersonalPath(path)) {
+        res.status(400).json({ error: "bad_request" });
+        return;
+      }
+      res.json({ content: (await brain.get([path])).get(path)?.content ?? null });
+    });
+    // Writes as the server (upkeep, captures, MCP's save_note): devices pull them.
+    app.post("/v1/personal/write", express.json({ limit: "8mb" }), auth("personal"), async (req, res) => {
+      const body = WriteRequest.safeParse(req.body);
+      if (!body.success) {
+        res.status(400).json({ error: "bad_request" });
+        return;
+      }
+      try {
+        res.json(await writePages(brain, body.data.pages, { skipRefused: body.data.skipRefused }));
+      } catch (err) {
+        res.status(400).json({ error: "refused", message: (err as Error).message });
+      }
+    });
+    app.post("/v1/personal/delete", express.json({ limit: "256kb" }), auth("personal"), async (req, res) => {
+      const body = PathsRequest.safeParse(req.body);
+      if (!body.success) {
+        res.status(400).json({ error: "bad_request" });
+        return;
+      }
+      res.json(await deletePages(brain, body.data.paths));
+    });
+  }
 
   app.post("/v1/query", express.json({ limit: "64kb" }), auth("query"), async (req, res) => {
     const parsed = QueryRequest.safeParse(req.body);

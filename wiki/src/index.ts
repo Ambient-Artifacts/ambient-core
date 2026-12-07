@@ -6,3 +6,4 @@ export * from "./repo-files.ts";
 export * from "./git.ts";
 export * from "./body-links.ts";
 export * from "./entities.ts";
+export * from "./personal-sync.ts";
