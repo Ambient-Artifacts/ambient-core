@@ -65,7 +65,8 @@ if (cmd === "personal") {
       ? []
       : await runPersonalWorker({
           control,
-          personal,
+          // Each person's wiki, wherever it is: the store, or a brain on their computer (through the gateway's relay).
+          wiki: new PersonalWikis(new StoreWiki(personal, control), { control, teams: new TeamLink(config.origin, config.signingKeys[0]!, teamFetch()) }),
           ...(viaKey ? { updater: new AnthropicUpdater(key!, model, "personal"), overview: new AnthropicOverviewWriter(key!, model) } : {}),
           ...(computers
             ? {

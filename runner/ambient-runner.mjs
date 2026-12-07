@@ -32,7 +32,7 @@ import { dirname, join, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
-const VERSION = "0.20.0";
+const VERSION = "0.21.0";
 const DEFAULT_SERVER = "https://mcp.ambientartifacts.si";
 
 // Tests point it elsewhere, so a runner installed on the same machine never leaks into them.
@@ -220,7 +220,7 @@ function info(cfg, state) {
   // A sign-in from Ambient counts at once (claude.env changes with sync); Claude Code's own login as last checked.
   const env = runEnv(cfg);
   const claudeSignedIn = Boolean(env.CLAUDE_CODE_OAUTH_TOKEN || env.ANTHROPIC_API_KEY) || state.claude.login === true;
-  return { hostname: hostname().slice(0, 120), os: `${type()} ${release()}`.slice(0, 120), runner: VERSION, claude: state.claude.version, claudeSignedIn, ...codexInfo(cfg, state), ...(state.teamBrain ? { teamBrain: { version: String(state.teamBrain.version).slice(0, 40), ok: state.teamBrain.ok === true } } : {}) };
+  return { hostname: hostname().slice(0, 120), os: `${type()} ${release()}`.slice(0, 120), runner: VERSION, claude: state.claude.version, claudeSignedIn, ...codexInfo(cfg, state), ...(state.teamBrain ? { teamBrain: { version: String(state.teamBrain.version).slice(0, 40), ok: state.teamBrain.ok === true } } : {}), ...(state.personalBrain ? { personalBrain: { version: String(state.personalBrain.version).slice(0, 40), ok: state.personalBrain.ok === true } } : {}) };
 }
 
 // ---- Codex (docs/bots.md, "Codex next to Claude Code") ----
@@ -481,6 +481,7 @@ async function sync() {
   await claudeSync(cfg, state, out.claude ?? null);
   await openaiSync(cfg, state, out.openai ?? null);
   await teamBrainSync(cfg, state, out.teamBrain ?? null);
+  await brainSync(cfg, state, out.personalBrain ?? null, BRAIN_SLOTS.personal);
   const model = out.model ?? null;
   if (JSON.stringify(state.model ?? null) !== JSON.stringify(model)) {
     state.model = model;
@@ -507,36 +508,64 @@ const TEAM_BUNDLE = join(INSTALL_DIR, "ambient-team.mjs");
 const TEAM_ENV = join(CONFIG_DIR, "team.env");
 const TEAM_DATA = process.env.AMBIENT_TEAM_DATA || "/var/lib/ambient-team";
 
+// Its person's own brain (docs/design/personal-brain.md): the same file as a team's, next to it,
+// with its own unit, port, data and secret, as a system user of its own (`ambient-me`) whose data
+// only it reads: the routine user, and so every bot on this computer, can't. No nightly upkeep
+// here: the gateway's personal worker keeps it current, with this computer's Claude.
+const PERSONAL_PORT = Number(process.env.AMBIENT_PERSONAL_PORT || 18791);
+const PERSONAL_USER = process.env.AMBIENT_PERSONAL_USER || "ambient-me";
+
+/** The brains a computer can run, each in its own slot. */
+const BRAIN_SLOTS = {
+  team: { key: "teamBrain", unit: TEAM_UNIT, upkeep: TEAM_UPKEEP, port: TEAM_PORT, envFile: TEAM_ENV, data: TEAM_DATA, what: "the team's brain", user: null },
+  personal: { key: "personalBrain", unit: "ambient-brain-personal.service", upkeep: null, port: PERSONAL_PORT, envFile: join(CONFIG_DIR, "personal.env"), data: process.env.AMBIENT_PERSONAL_DATA || "/var/lib/ambient-brain-personal", what: "your own brain", user: PERSONAL_USER },
+};
+
+/** The system user a personal brain runs as: made once, no login, no home of its own. */
+function brainUser(name) {
+  if (process.getuid?.() !== 0) return null;
+  if (spawnSync(sys("id"), ["-u", name]).status !== 0) {
+    const r = spawnSync(sys("useradd"), ["--system", "--no-create-home", "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", name], { encoding: "utf8" });
+    if (r.status !== 0) throw new Error(`couldn't make the user ${name}: ${(r.stderr || "").trim()}`);
+  }
+  return asUser(name);
+}
+
 /** Node's own SQLite (the team brain's search index) needs Node 22.13 or newer. */
 function nodeForTeamBrain() {
   const [major, minor] = process.versions.node.split(".").map(Number);
   return major > 22 || (major === 22 && minor >= 13);
 }
 
-async function teamBrainHealthy() {
+async function teamBrainHealthy(port = TEAM_PORT) {
   try {
-    return (await fetch(`http://127.0.0.1:${TEAM_PORT}/health`, { signal: AbortSignal.timeout(3000) })).ok;
+    return (await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(3000) })).ok;
   } catch {
     return false;
   }
 }
 
 async function teamBrainSync(cfg, state, spec) {
-  const units = [TEAM_UNIT, `${TEAM_UPKEEP}.service`, `${TEAM_UPKEEP}.timer`];
+  return brainSync(cfg, state, spec, BRAIN_SLOTS.team);
+}
+
+/** Install, update or stop one brain on this computer (a slot of BRAIN_SLOTS), from sync's spec. */
+async function brainSync(cfg, state, spec, slot) {
+  const units = [slot.unit, ...(slot.upkeep ? [`${slot.upkeep}.service`, `${slot.upkeep}.timer`] : [])];
   if (!spec) {
-    if (existsSync(join(UNIT_DIR, TEAM_UNIT))) {
-      systemctl("disable", "--now", `${TEAM_UPKEEP}.timer`);
-      systemctl("disable", "--now", TEAM_UNIT);
+    if (existsSync(join(UNIT_DIR, slot.unit))) {
+      if (slot.upkeep) systemctl("disable", "--now", `${slot.upkeep}.timer`);
+      systemctl("disable", "--now", slot.unit);
       for (const u of units) rmSync(join(UNIT_DIR, u), { force: true });
       systemctl("daemon-reload");
-      log(`Stopped the team's brain here (its data stays in ${TEAM_DATA})`);
+      log(`Stopped ${slot.what} here (its data stays in ${slot.data})`);
     }
-    delete state.teamBrain;
+    delete state[slot.key];
     return;
   }
   if (!nodeForTeamBrain()) {
-    if (state.teamBrain?.error !== "node") log(`The team's brain needs Node 22.13 or newer here (this is ${process.versions.node}). Install a newer Node, then run setup again.`);
-    state.teamBrain = { version: spec.version, ok: false, error: "node" };
+    if (state[slot.key]?.error !== "node") log(`${slot.what === "your own brain" ? "Your own brain" : "The team's brain"} needs Node 22.13 or newer here (this is ${process.versions.node}). Install a newer Node, then run setup again.`);
+    state[slot.key] = { version: spec.version, ok: false, error: "node" };
     return;
   }
   let changed = false;
@@ -548,55 +577,60 @@ async function teamBrainSync(cfg, state, spec) {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       buf = Buffer.from(await res.arrayBuffer());
     } catch (err) {
-      log(`Couldn't fetch the team's brain: ${err.message}`);
-      state.teamBrain = { version: spec.version, ok: await teamBrainHealthy() };
+      log(`Couldn't fetch ${slot.what}: ${err.message}`);
+      state[slot.key] = { version: spec.version, ok: await teamBrainHealthy(slot.port) };
       return;
     }
     if (createHash("sha256").update(buf).digest("hex") !== spec.sha256) {
-      log("The team's brain from the gateway didn't match its checksum; not installed.");
-      state.teamBrain = { version: spec.version, ok: await teamBrainHealthy() };
+      log(`${slot.what} from the gateway didn't match its checksum; not installed.`);
+      state[slot.key] = { version: spec.version, ok: await teamBrainHealthy(slot.port) };
       return;
     }
     mkdirSync(INSTALL_DIR, { recursive: true });
     writeFileSync(`${TEAM_BUNDLE}.new`, buf, { mode: 0o644 });
     renameSync(`${TEAM_BUNDLE}.new`, TEAM_BUNDLE);
     changed = true;
-    log(`Installed the team's brain ${spec.version} for ${spec.teamName}`);
+    log(`Installed ${slot.what} ${spec.version} for ${spec.teamName}`);
   }
   const clean = (v) => String(v).replace(/[\r\n]/g, " ").slice(0, 200);
-  const secret = readEnvFile(TEAM_ENV).BRAIN_TEAM_SECRET || randomBytes(32).toString("base64url");
+  const secret = readEnvFile(slot.envFile).BRAIN_TEAM_SECRET || randomBytes(32).toString("base64url");
   const env = {
     BRAIN_TEAM_ID: clean(spec.teamId),
     BRAIN_TEAM_NAME: clean(spec.teamName),
-    BRAIN_DATA_DIR: TEAM_DATA,
+    BRAIN_DATA_DIR: slot.data,
     BRAIN_GATEWAY_ISSUER: cfg.server,
     BRAIN_LISTEN_HOST: "127.0.0.1",
-    PORT: String(TEAM_PORT),
+    PORT: String(slot.port),
     BRAIN_TEAM_SECRET: secret,
     BRAIN_VERSION: clean(spec.version),
+    // A person's own brain answers only the gateway on that person's behalf.
+    ...(spec.owner ? { BRAIN_PERSONAL_OWNER: clean(spec.owner) } : {}),
   };
   mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
-  if (writeIfChanged(TEAM_ENV, Object.entries(env).map(([k, v]) => `${k}=${v}`).join("\n") + "\n")) {
-    chmodSync(TEAM_ENV, 0o600);
+  if (writeIfChanged(slot.envFile, Object.entries(env).map(([k, v]) => `${k}=${v}`).join("\n") + "\n")) {
+    chmodSync(slot.envFile, 0o600);
     changed = true;
   }
-  const as = cfg.user && cfg.user !== "root" ? asUser(cfg.user) : null;
-  mkdirSync(TEAM_DATA, { recursive: true, mode: 0o750 });
-  if (as) chownSync(TEAM_DATA, as.uid, as.gid);
-  const runAs = as ? `User=${cfg.user}\nGroup=${as.gid}\n` : "";
+  // A team's brain runs as the routine user; a person's own as its own user, data only it reads.
+  const runUser = slot.user ?? cfg.user;
+  const as = slot.user ? brainUser(slot.user) : cfg.user && cfg.user !== "root" ? asUser(cfg.user) : null;
+  mkdirSync(slot.data, { recursive: true, mode: slot.user ? 0o700 : 0o750 });
+  if (slot.user) chmodSync(slot.data, 0o700);
+  if (as) chownSync(slot.data, as.uid, as.gid);
+  const runAs = as ? `User=${runUser}\nGroup=${as.gid}\n` : "";
   const path = process.env.PATH || SYSTEM_PATH.join(":");
   const claudeConfig = runEnv(cfg).CLAUDE_CONFIG_DIR;
   const serve = `# Written by ambient-runner; changes here are overwritten.
 [Unit]
-Description=Ambient: the team's brain for ${env.BRAIN_TEAM_NAME} (127.0.0.1:${TEAM_PORT} only)
+Description=Ambient: ${slot.what} for ${env.BRAIN_TEAM_NAME} (127.0.0.1:${slot.port} only)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-${runAs}EnvironmentFile=${TEAM_ENV}
+${runAs}EnvironmentFile=${slot.envFile}
 Environment=PATH=${path}
-ExecStart=${cfg.node} ${TEAM_BUNDLE} serve
+${slot.user ? `Environment=HOME=${slot.data}\n` : ""}ExecStart=${cfg.node} ${TEAM_BUNDLE} serve
 Restart=always
 RestartSec=5
 
@@ -609,7 +643,7 @@ Description=Ambient: the team's nightly upkeep, with this computer's Claude
 
 [Service]
 Type=oneshot
-${runAs}EnvironmentFile=${TEAM_ENV}
+${runAs}EnvironmentFile=${slot.envFile}
 EnvironmentFile=-${CLAUDE_ENV}
 Environment=PATH=${path}
 Environment=HOME=${as ? home(cfg.user) : "/root"}
@@ -629,22 +663,22 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 `;
-  const unitsChanged = [writeIfChanged(join(UNIT_DIR, TEAM_UNIT), serve), writeIfChanged(join(UNIT_DIR, `${TEAM_UPKEEP}.service`), upkeep), writeIfChanged(join(UNIT_DIR, `${TEAM_UPKEEP}.timer`), timer)].some(Boolean);
+  const unitsChanged = [writeIfChanged(join(UNIT_DIR, slot.unit), serve), ...(slot.upkeep ? [writeIfChanged(join(UNIT_DIR, `${slot.upkeep}.service`), upkeep), writeIfChanged(join(UNIT_DIR, `${slot.upkeep}.timer`), timer)] : [])].some(Boolean);
   if (unitsChanged) systemctl("daemon-reload");
   if (unitsChanged || changed) {
-    systemctl("enable", TEAM_UNIT);
-    systemctl("restart", TEAM_UNIT);
-    systemctl("enable", "--now", `${TEAM_UPKEEP}.timer`);
-  } else if (systemctl("is-active", TEAM_UNIT).stdout.trim() !== "active") {
-    systemctl("start", TEAM_UNIT);
+    systemctl("enable", slot.unit);
+    systemctl("restart", slot.unit);
+    if (slot.upkeep) systemctl("enable", "--now", `${slot.upkeep}.timer`);
+  } else if (systemctl("is-active", slot.unit).stdout.trim() !== "active") {
+    systemctl("start", slot.unit);
   }
-  let ok = await teamBrainHealthy();
+  let ok = await teamBrainHealthy(slot.port);
   for (let i = 0; !ok && (unitsChanged || changed) && i < 10; i++) {
     await new Promise((r) => setTimeout(r, 1000));
-    ok = await teamBrainHealthy();
+    ok = await teamBrainHealthy(slot.port);
   }
-  if (ok && !state.teamBrain?.ok) log(`The team's brain for ${spec.teamName} answers here`);
-  state.teamBrain = { version: spec.version, ok };
+  if (ok && !state[slot.key]?.ok) log(`${slot.what === "your own brain" ? "Your own brain" : "The team's brain"} for ${spec.teamName} answers here`);
+  state[slot.key] = { version: spec.version, ok };
 }
 
 /** A request for the team's brain from the gateway (relay.ts): passed to 127.0.0.1, answered as is. */
@@ -657,7 +691,9 @@ async function relayJob(cfg, job) {
     const path = String(job.path ?? "");
     if (!path.startsWith("/") || path.startsWith("//")) throw new Error("not a path on the team's brain");
     const method = String(job.method ?? "GET").toUpperCase();
-    const res = await fetch(`http://127.0.0.1:${TEAM_PORT}${path}`, {
+    // Which brain on this computer: its person's own, or the team's (the default, as before).
+    const port = job.brain === "personal" ? PERSONAL_PORT : TEAM_PORT;
+    const res = await fetch(`http://127.0.0.1:${port}${path}`, {
       method,
       headers: job.headers && typeof job.headers === "object" ? job.headers : {},
       body: job.body && method !== "GET" && method !== "HEAD" ? Buffer.from(String(job.body), "base64") : undefined,
@@ -2937,6 +2973,8 @@ function uninstall() {
   if (process.getuid?.() !== 0) die("Run uninstall with sudo.");
   // A team's brain here stops too; its data stays in TEAM_DATA (the team's wiki, until it has a new home).
   for (const u of [`${TEAM_UPKEEP}.timer`, TEAM_UNIT]) systemctl("disable", "--now", u);
+  // Its person's own brain stops too; its data stays (their wiki, until it moves).
+  systemctl("disable", "--now", BRAIN_SLOTS.personal.unit);
   for (const f of existsSync(UNIT_DIR) ? readdirSync(UNIT_DIR) : []) {
     if (f.startsWith(PREFIX) && f.endsWith(".timer")) systemctl("disable", "--now", f);
   }
@@ -2944,13 +2982,13 @@ function uninstall() {
   // Ambient's chat service too (its unit is ambient-runner-ambient.service).
   systemctl("disable", "--now", AMBIENT_UNIT);
   for (const f of readdirSync(UNIT_DIR)) {
-    if (f.startsWith(PREFIX) || f.startsWith("ambient-runner.") || f === AMBIENT_UNIT || f.startsWith("ambient-team")) rmSync(join(UNIT_DIR, f), { force: true });
+    if (f.startsWith(PREFIX) || f.startsWith("ambient-runner.") || f === AMBIENT_UNIT || f.startsWith("ambient-team") || f === BRAIN_SLOTS.personal.unit) rmSync(join(UNIT_DIR, f), { force: true });
   }
   systemctl("daemon-reload");
   rmSync(CONFIG_DIR, { recursive: true, force: true });
   rmSync(STATE_DIR, { recursive: true, force: true });
   rmSync(INSTALL_DIR, { recursive: true, force: true });
-  log(`Removed. Remove the computer in the Ambient app too. The user it ran as stays (an "ambient" user made by install.sh: sudo userdel -r ambient)${existsSync(TEAM_DATA) ? `, and so does the team brain's data in ${TEAM_DATA}` : ""}.`);
+  log(`Removed. Remove the computer in the Ambient app too. The user it ran as stays (an "ambient" user made by install.sh: sudo userdel -r ambient)${existsSync(TEAM_DATA) ? `, and so does the team brain's data in ${TEAM_DATA}` : ""}${existsSync(BRAIN_SLOTS.personal.data) ? `, and your own brain's in ${BRAIN_SLOTS.personal.data}` : ""}.`);
 }
 
 const [cmd, ...rest] = process.argv.slice(2);

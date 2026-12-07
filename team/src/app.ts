@@ -44,6 +44,10 @@ type Purpose = "query" | "inbox" | "repo" | "settings" | "graph" | "health" | "b
 
 const WriteRequest = z.object({ pages: z.array(z.object({ path: z.string().max(400), content: z.string().max(600_000) })).max(500), skipRefused: z.boolean().optional() });
 const PathsRequest = z.object({ paths: z.array(z.string().max(400)).max(500) });
+const ImportRequest = z.object({
+  seq: z.number().int().nonnegative(),
+  pages: z.array(z.object({ path: z.string().max(400), hash: z.string().regex(/^[a-f0-9]{64}$/), content: z.string().max(600_000), updated: z.string().max(40), origin: z.string().max(120) })).max(2000),
+});
 
 export function createTeamApp(wiki: TeamWiki, cfg: TeamAppConfig): Express {
   const keys = typeof cfg.gatewayJwks === "string" ? createRemoteJWKSet(new URL(cfg.gatewayJwks)) : createLocalJWKSet(cfg.gatewayJwks);
@@ -162,6 +166,15 @@ export function createTeamApp(wiki: TeamWiki, cfg: TeamAppConfig): Express {
       } catch (err) {
         res.status(400).json({ error: "refused", message: (err as Error).message });
       }
+    });
+    // A move from the encrypted store: pages as they were, with their writers, and the store's seq.
+    app.post("/v1/personal/import", express.json({ limit: "8mb" }), auth("personal"), async (req, res) => {
+      const body = ImportRequest.safeParse(req.body);
+      if (!body.success) {
+        res.status(400).json({ error: "bad_request" });
+        return;
+      }
+      res.json(await brain.import(body.data.pages, body.data.seq));
     });
     app.post("/v1/personal/delete", express.json({ limit: "256kb" }), auth("personal"), async (req, res) => {
       const body = PathsRequest.safeParse(req.body);

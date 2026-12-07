@@ -193,6 +193,28 @@ export class PersonalBrain implements PagePort {
     return { seq: this.currentSeq(), applied };
   }
 
+  /**
+   * Take over pages from the encrypted store when a person moves here: as they were, with who
+   * wrote each, and the store's seq, so their devices, already up to that seq, pull nothing again.
+   */
+  async import(pages: { path: string; hash: string; content: string; updated: string; origin: string }[], storeSeq: number): Promise<{ seq: number; imported: number }> {
+    await this.reconcile();
+    let imported = 0;
+    await this.wiki.write(async (put) => {
+      for (const p of pages) {
+        if (!isPersonalPath(p.path) || sha256(p.content) !== p.hash) continue;
+        await put(gitPath(p.path), p.content, { index: !p.path.startsWith("raw/") });
+        this.db.prepare("INSERT INTO pages (path, hash, updated, origin, seq) VALUES (?, ?, ?, ?, 0) ON CONFLICT(path) DO UPDATE SET hash = excluded.hash, updated = excluded.updated, origin = excluded.origin").run(p.path, p.hash, p.updated, p.origin);
+        imported++;
+      }
+      return { message: `move: ${imported} pages from the encrypted store`, result: {} };
+    });
+    this.startAt(storeSeq);
+    // What the commit brought is in the table already; reading the checkout again finds nothing new.
+    await this.reconcile();
+    return { seq: this.currentSeq(), imported };
+  }
+
   async changedSince(since: number, device: string | undefined) {
     await this.reconcile();
     const pages = this.db.prepare("SELECT path, hash, origin, seq FROM pages WHERE seq > ? ORDER BY seq LIMIT ?").all(since, BATCH) as { path: string; hash: string; origin: string; seq: number }[];

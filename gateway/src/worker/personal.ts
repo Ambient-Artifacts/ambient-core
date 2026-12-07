@@ -1,17 +1,15 @@
-// The encrypted store's own (personal-wiki.ts): for a person whose wiki is in the store. A wiki
-// that is a brain on the person's computer does this itself (docs/design/personal-brain.md).
 // The personal worker: Claude upkeep for personal wikis, on the core VM (it needs the
 // master key to decrypt). For each user with upkeep on, new pages, and no phone write
 // for a while: rewrite the head of every living page the new notes touch, refresh the
 // overview page, lint, and record the run. The phone pulls the server's writes on its
-// next sync (see PersonalStore.sync).
+// next sync (see wiki/src/personal-sync.ts).
 import { randomUUID } from "node:crypto";
 import type { JobResult } from "@brain/spec";
 import { consolidatePages, jobResult, normalizeUpdate, overviewInput, renderOverview, type ConsolidateOutcome, type OverviewWriter, type PageUpdater } from "@brain/team";
 import { WikiStore } from "@brain/wiki";
 import { api, type Control } from "../control.ts";
 import { composeMe, ME_PATH, ME_REF } from "../me.ts";
-import type { PersonalStore } from "../personal.ts";
+import type { PersonalWiki } from "../personal-wiki.ts";
 import { lastOk, type UpkeepComputer, type WaitingResult } from "../upkeep.ts";
 
 /** One person's writers: their page updater and overview writer. */
@@ -22,7 +20,8 @@ export interface Writers {
 
 export interface WorkerDeps {
   control: Control;
-  personal: PersonalStore;
+  /** Each person's wiki, wherever it is (the store, or a brain on their computer): personal-wiki.ts. */
+  wiki: PersonalWiki;
   /** The same writers for everyone (an API key: self-hosting, tests). */
   updater?: PageUpdater;
   overview?: OverviewWriter | null;
@@ -89,7 +88,7 @@ async function runUser(d: WorkerDeps, w: Writers, uid: string, now: number): Pro
 
   const store = new WikiStore("personal");
   const texts = new Map<string, string>();
-  for (const p of (await d.personal.pages(uid)).pages) {
+  for (const p of (await d.wiki.pages(uid)).pages) {
     if (!p.path.startsWith("wiki/")) continue;
     store.upsert(p.path, p.content);
     texts.set(p.path, p.content);
@@ -102,7 +101,7 @@ async function runUser(d: WorkerDeps, w: Writers, uid: string, now: number): Pro
     mode: "personal",
     raw: (path) => texts.get(path),
     write: async (pages) => {
-      await d.personal.serverWrite(uid, pages.map((p) => ({ path: p.path, content: p.text })));
+      await d.wiki.serverWrite(uid, pages.map((p) => ({ path: p.path, content: p.text })));
       for (const p of pages) {
         store.upsert(p.path, p.text);
         texts.set(p.path, p.text);
@@ -125,7 +124,7 @@ async function runUser(d: WorkerDeps, w: Writers, uid: string, now: number): Pro
       outcome.usage.output_tokens += usage.output_tokens;
       outcome.usage.cache_read_tokens += usage.cache_read_tokens;
       const text = renderOverview(raw, store, { today, title: "Overview" });
-      await d.personal.serverWrite(uid, [{ path: "wiki/overview.md", content: text }]);
+      await d.wiki.serverWrite(uid, [{ path: "wiki/overview.md", content: text }]);
       store.upsert("wiki/overview.md", text);
       overview = true;
     } catch (err) {
@@ -137,7 +136,7 @@ async function runUser(d: WorkerDeps, w: Writers, uid: string, now: number): Pro
   outcome.checks.push({ name: "lint", ok: lint.counts.broken_link === 0, detail: JSON.stringify(lint.counts) });
   const result = jobResult(outcome, w.updater.model, { runId: `${started.replace(/[:.]/g, "-")}-${randomUUID().slice(0, 6)}`, version: d.version, started });
   // The seq after our own writes, so they don't make the user due again.
-  const lastSeq = await d.control.q(api.personal.seq, { uid: uid as never });
+  const lastSeq = await d.wiki.seq(uid);
   await d.control.m(api.work.save, { uid: uid as never, done: [...done], lastSeq, status: result.status, result: JSON.stringify(result), lint: lint.counts, now });
   return {
     uid,
@@ -178,7 +177,7 @@ async function updateMe(w: Writers, d: WorkerDeps, uid: string, store: WikiStore
     outcome.usage.output_tokens += usage.output_tokens;
     outcome.usage.cache_read_tokens += usage.cache_read_tokens;
     const text = composeMe(me, normalizeUpdate(update, "person", true), notes.length ? String(notes[notes.length - 1]!.frontmatter.id ?? "") || null : null, today);
-    await d.personal.serverWrite(uid, [{ path: ME_PATH, content: text }]);
+    await d.wiki.serverWrite(uid, [{ path: ME_PATH, content: text }]);
     store.upsert(ME_PATH, text);
   } catch (err) {
     outcome.checks.push({ name: "page:me", ok: false, detail: (err as Error).message.slice(0, 200) });
@@ -200,7 +199,7 @@ async function wait(d: WorkerDeps, u: { uid: string; seq: number }, c: UpkeepCom
   }
   const done = new Set(prev?.done ?? []);
   const store = new WikiStore("personal");
-  for (const p of (await d.personal.pages(u.uid)).pages) if (p.path.startsWith("wiki/")) store.upsert(p.path, p.content);
+  for (const p of (await d.wiki.pages(u.uid)).pages) if (p.path.startsWith("wiki/")) store.upsert(p.path, p.content);
   const pending = store.ofType("note").filter((n) => typeof n.frontmatter.id === "string" && !done.has(n.frontmatter.id)).length;
   const result: WaitingResult = { waiting: reason, computer: c?.name ?? null, pending, seq: u.seq, lastOkAt: lastOk(prev) };
   await d.control.m(api.work.save, { uid: u.uid as never, done: [...done], lastSeq: prev?.lastSeq ?? 0, status: "waiting", result: JSON.stringify(result), now });

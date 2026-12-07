@@ -141,8 +141,6 @@ export function createApp(deps: AppDeps) {
   const signInNonces = new SignInNonces(config.masterKey, async (key, expiresAt) => (await control.m(api.oauth.useOnce, { model: "SignInNonce", key, expiresAt })).first);
   const pairing = new Pairing(control, codeHasher);
   const personal = new PersonalStore(control, config.masterKey);
-  // Each person's wiki, wherever it is: every page read and write goes through here (personal-wiki.ts).
-  const wiki = new PersonalWikis(new StoreWiki(personal, control));
   // A person's bots go into their repo with each sync (docs/bots.md, "A bot's folder in git").
   let botMirror: BotMirror | undefined;
   const repos = new PersonalRepos(control, personal, { allowFile: config.allowFileRepos }, { files: (uid) => botMirror?.personalFiles(uid) ?? Promise.resolve(new Map()) });
@@ -152,6 +150,9 @@ export function createApp(deps: AppDeps) {
   let relay: Relay = () => Promise.reject(new Error("the gateway is still starting"));
   const teamFetch = relayingFetch((host, req, ms) => relay(host, req, ms), deps.fetchImpl ?? fetch);
   const teams = new TeamLink(config.origin, config.signingKeys[0]!, teamFetch, (team) => revisions.teamChanged(team.id));
+  // Each person's wiki, wherever it is (the store, or a brain on their computer): every page read
+  // and write goes through here (personal-wiki.ts).
+  const wiki = new PersonalWikis(new StoreWiki(personal, control), { control, teams });
   const events = new EventHub(deps.revisionSource ?? new PollingRevisionSource(revisions, deps.revisionPollMs ?? 5_000));
   const microsoft = deps.microsoft ?? (config.microsoftClientIds?.length ? microsoftVerifier(config.microsoftClientIds) : undefined);
   const google = deps.google ?? (config.googleClientIds?.length ? googleVerifier(config.googleClientIds) : undefined);

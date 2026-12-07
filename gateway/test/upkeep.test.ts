@@ -86,7 +86,7 @@ describe("the worker", () => {
     runPersonalWorker(
       {
         control: s.control,
-        personal: s.personal,
+        wiki: s.wiki,
         version: "test",
         quietMs: 0,
         computers: {

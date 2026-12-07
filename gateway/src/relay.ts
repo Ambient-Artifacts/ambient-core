@@ -18,6 +18,16 @@ export interface RelayRequest {
   headers: Record<string, string>;
   /** Base64, or null for none. */
   body: string | null;
+  /**
+   * Which brain on the computer: its person's own ("personal"), or the team's (absent). Addressed as
+   * `computer://<host>/@personal/…` (personalBrainUrl); the runner sends it to that brain's port.
+   */
+  brain?: "personal";
+}
+
+/** Where a person's own brain is reached: on their computer, next to any team's brain there. */
+export function personalBrainUrl(hostId: string): string {
+  return `${COMPUTER_SCHEME}${hostId}/@personal`;
 }
 
 export interface RelayResponse {
@@ -69,10 +79,13 @@ export function relayingFetch(relay: Relay, base: typeof fetch = fetch): typeof 
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     const host = computerHost(url);
     if (!host) return base(input, init);
-    const path = url.slice(COMPUTER_SCHEME.length + host.length) || "/";
+    let path = url.slice(COMPUTER_SCHEME.length + host.length) || "/";
+    const personal = path === "/@personal" || path.startsWith("/@personal/");
+    if (personal) path = path.slice("/@personal".length) || "/";
     const req: RelayRequest = {
       method: (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase(),
       path: path.startsWith("/") ? path : `/${path}`,
+      ...(personal ? { brain: "personal" as const } : {}),
       headers: passHeaders((init?.headers as Headers | Record<string, string> | undefined) ?? (input instanceof Request ? input.headers : undefined)),
       body: await bodyOf(init?.body),
     };

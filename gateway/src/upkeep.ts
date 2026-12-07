@@ -148,7 +148,7 @@ export function internalRouter(d: { secret: string; upkeep: UpkeepComputers; rel
     }
     const timeoutMs = Math.min(Math.max(Number(req.body?.timeoutMs) || 60_000, 1000), 300_000);
     try {
-      const out = await d.relay(hostId, { method: rq.method, path: rq.path, headers: rq.headers ?? {}, body: rq.body ?? null }, timeoutMs);
+      const out = await d.relay(hostId, { method: rq.method, path: rq.path, headers: rq.headers ?? {}, body: rq.body ?? null, ...(rq.brain === "personal" ? { brain: "personal" as const } : {}) }, timeoutMs);
       res.setHeader("x-ambient-status", String(out.status));
       res.setHeader("x-ambient-headers", Buffer.from(JSON.stringify(out.headers)).toString("base64"));
       res.status(200).end(out.body);
