@@ -12,7 +12,7 @@ const up = (path: string, content: string) => ({ op: "upsert", path, hash: sha(c
 
 const note = (title: string) => `---\ntype: "note"\ntitle: "${title}"\nscope: "personal"\nupdated: "2026-10-08"\n---\n\n# ${title}\n`;
 const anna = (lines: string[]) =>
-  `---\ntitle: "Anna Müller"\ntype: "person"\nupdated: "2026-10-08"\n---\n\n# Anna Müller\n\n- Owns pricing.\n\n## Timeline\n${lines.join("\n")}\n`;
+  `---\ntitle: "Anna Müller"\ntype: "person"\nupdate_mode: "compiled"\nupdated: "2026-10-08"\n---\n\n# Anna Müller\n\n- Owns pricing.\n\n## Timeline\n${lines.join("\n")}\n`;
 const lineA = "- 2026-10-07: Owns pricing ([note](../notes/2026/10/2026-10-07-pricing-aaaaaa.md))";
 const lineB = "- 2026-10-08: Sent the deck ([note](../notes/2026/10/2026-10-08-deck-bbbbbb.md))";
 

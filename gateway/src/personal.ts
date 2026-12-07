@@ -1,7 +1,7 @@
 // Personal wikis: encrypted at rest in Convex, decrypted only here, in memory,
 // to answer a search or restore a phone. One in-memory index per user, rebuilt
 // when the user's sequence number moves.
-import { forgetNotes, frontmatterOf, isPersonalPath, refusePersonalPage, tryMergeLiving } from "@brain/spec";
+import { forgetNotes, frontmatterOf, isPersonalPath, ownedByAmbient, parsePageLenient, refusePersonalPage, tryMergeLiving } from "@brain/spec";
 import { LocalReader, WikiStore, type WikiReader } from "@brain/wiki";
 import { api, type Control } from "./control.ts";
 import {
@@ -33,6 +33,11 @@ export type SyncOp = SyncUpsert | SyncDelete;
 /** Store paths (spec's isPersonalPath): pages under wiki/ named as the person's repo names them, transcripts under raw/. */
 export const PERSONAL_PATH = { test: isPersonalPath };
 const LIVING = /^wiki\/(people|orgs|projects|topics)\//;
+/** A page Ambient didn't write (adopted.ts). */
+const adopted = (text: string) => {
+  const p = parsePageLenient(text);
+  return !ownedByAmbient(p.frontmatter, p.body);
+};
 
 export interface PageChange {
   path: string;
@@ -134,10 +139,12 @@ export class PersonalStore {
         // Living pages keep that version's head and gain this device's new timeline lines, so
         // neither side's lines are lost; everyone pulls the merge. Other pages: the server's
         // own writes win over an older device copy; between devices the newest upload wins.
-        if (LIVING.test(o.path)) {
-          const content = tryMergeLiving(prev.content, o.content);
-          // Front matter that isn't YAML on either side: no merge would keep both, so this
-          // device's copy waits (it's sent again) and the server's stays.
+        // A page Ambient didn't write (adopted.ts) merges the same way: this device's text and the
+        // server's block, never one side's text dropped.
+        if (LIVING.test(o.path) || adopted(prev.content) || adopted(o.content)) {
+          const content = tryMergeLiving(prev.content, o.content, { ambient: "first" });
+          // No merge would keep both (front matter that isn't YAML, or both sides' text changed):
+          // this device's copy waits (it's sent again) and the server's stays.
           if (content === null) rejected.push({ path: o.path, reason: "unmergeable" });
           else if (content !== prev.content) merged.push({ path: o.path, content });
           continue;

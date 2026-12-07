@@ -6,7 +6,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, relative, dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { JobResult, LivingPageFrontmatter, appendTimeline, parsePage, renderPage, section, slugify, splitCompiled } from "@brain/spec";
+import { JobResult, LivingPageFrontmatter, appendTimeline, blockParts, keepsEverything, outsideBlock, ownedByAmbient, parsePage, parsePageLenient, renderBlock, renderPage, section, slugify, splitCompiled, withBlock, type BlockParts } from "@brain/spec";
 import { EntityIndex, type Page, type WikiStore } from "@brain/wiki";
 import type { TeamWiki } from "./wiki.ts";
 import { overviewInput, renderOverview, type OverviewWriter } from "./overview.ts";
@@ -236,6 +236,51 @@ function existingOf(page: Page | undefined): PageUpdateInput["existing"] {
 const hasTruth = (h: Head) => h.currentTruth.length > 0 || h.sections.length > 0;
 
 /**
+ * What the model sees of a page Ambient didn't write: Ambient's block as its current truth, and the
+ * page's own text after it, so the update knows what the page already says (and doesn't repeat it).
+ */
+function adoptedExisting(page: Page, raw: string): PageUpdateInput["existing"] {
+  const parts = blockParts(raw);
+  const ours = [...parts.currentTruth.map((b) => `- ${b}`), ...parts.sections.flatMap((s) => [`### ${s.heading}`, ...s.bullets.map((b) => `- ${b}`)])].join("\n");
+  const theirs = outsideBlock(parsePageLenient(raw).body).slice(0, 6000);
+  return {
+    title: page.title,
+    summary: page.summary,
+    aliases: Array.isArray(page.frontmatter.aliases) ? page.frontmatter.aliases.map(String) : [],
+    currentTruth: `${ours}${ours ? "\n\n" : ""}The page's own text, which stays as it is (sum up only what the evidence adds or changes):\n${theirs}`,
+    openQuestions: parts.openQuestions,
+    timelineTail: parts.timeline.slice(-10),
+  };
+}
+
+/**
+ * A page Ambient didn't write, with Ambient's block updated: its summary of the evidence and its
+ * timeline lines. In personal mode too: the apps add timeline lines only to Ambient's own pages
+ * (BrainCore's LivingPages), so on these Ambient's block holds the timeline. Nothing outside the
+ * block changes (the caller checks it). Null when there's nothing to say and no block yet.
+ */
+export function composeAdopted(
+  path: string,
+  raw: string,
+  upd: PageUpdate,
+  notePaths: Map<string, string>,
+  lastNoteId: string,
+): { path: string; text: string } | null {
+  const prev = blockParts(raw);
+  const had = prev.currentTruth.length > 0 || prev.sections.length > 0;
+  if (!hasTruth(upd) && !had && upd.timeline.length === 0) return null;
+  const lines = upd.timeline.flatMap((t) => {
+    const note = noteFor(t.note, notePaths);
+    return note ? [`- ${t.date}: ${t.fact.replace(/\s+/g, " ").trim()} ([note](${relative(dirname(path), notePaths.get(note)!)}))`] : [];
+  });
+  const timeline = [...new Set([...prev.timeline, ...lines])].sort((a, b) => a.slice(2, 12).localeCompare(b.slice(2, 12)));
+  const parts: BlockParts = hasTruth(upd)
+    ? { currentTruth: upd.currentTruth, sections: upd.sections, openQuestions: upd.openQuestions, timeline }
+    : { ...prev, timeline };
+  return { path, text: withBlock(raw, renderBlock(parts, today()), lastNoteId) };
+}
+
+/**
  * Which of this run's notes a timeline entry means. The model names notes the way it sees them:
  * the ref it was given (`notes/2026-10/2026-10-14-call-m1n2o3`), but often just the file name, the
  * relative link an existing timeline uses, or with ".md". Matching only the exact ref dropped those
@@ -320,6 +365,11 @@ export interface ConsolidateRun {
   write(pages: { path: string; text: string }[], message: string): Promise<string | null>;
   /** More pages a note is about than its front matter lists (EntityFinder), by note ref. */
   extraRefs?: Map<string, string[]>;
+  /**
+   * A page's text exactly as stored, for pages Ambient didn't write (adopted.ts): only its block
+   * is rewritten, every other byte stays. Without it, such pages aren't touched.
+   */
+  raw?(path: string): Promise<string | undefined> | string | undefined;
 }
 
 export interface ConsolidateOutcome {
@@ -372,12 +422,20 @@ export async function consolidatePages(run: ConsolidateRun): Promise<Consolidate
   for (const [ref, { notes, known }] of targets) {
     const type = FOLDER_TYPE[ref.split("/")[0]!]!;
     const prev = store.getByRef(ref);
+    // A page someone else wrote (their own wiki, connected to Ambient): Ambient keeps its block
+    // there current and leaves everything else as it is.
+    const adopted = prev && !ownedByAmbient(prev.frontmatter, prev.body);
+    const raw = adopted ? await run.raw?.(prev.path) : undefined;
+    if (adopted && raw === undefined) {
+      out.checks.push({ name: `adopted:${ref}`, ok: true, detail: "a page Ambient didn't write, and its text isn't at hand here: left as it is" });
+      continue;
+    }
     // Notes already in the timeline add no lines again.
     const notePaths = known ? new Map<string, string>() : new Map(notes.map((n) => [n.ref, n.path]));
     const input: PageUpdateInput = {
       ref,
       type,
-      existing: existingOf(prev),
+      existing: adopted ? adoptedExisting(prev, raw!) : existingOf(prev),
       evidence: notes.map((n) => ({
         note: n.ref,
         date: n.sortDate.slice(0, 10),
@@ -398,7 +456,12 @@ export async function consolidatePages(run: ConsolidateRun): Promise<Consolidate
       out.usage.output_tokens += u.output_tokens;
       out.usage.cache_read_tokens += u.cache_read_tokens;
       const lastId = String(known ? (prev?.frontmatter.compiled_through ?? notes[notes.length - 1]!.frontmatter.id) : notes[notes.length - 1]!.frontmatter.id);
-      pages.push(composePage(ref, type, prev, normalizeUpdate(update, type), notePaths, lastId, mode));
+      if (adopted) {
+        const page = composeAdopted(prev.path, raw!, normalizeUpdate(update, type), notePaths, lastId);
+        // The guarantee, checked on the text itself: nothing outside Ambient's block changed.
+        if (page && !keepsEverything(raw!, page.text)) throw new Error("the update would have changed the page's own text outside Ambient's part; not written");
+        if (page) pages.push(page);
+      } else pages.push(composePage(ref, type, prev, normalizeUpdate(update, type), notePaths, lastId, mode));
     } catch (err) {
       out.checks.push({ name: `page:${ref}`, ok: false, detail: (err as Error).message.slice(0, 200) });
       if (!known) for (const n of notes) out.failedNotes.add(String(n.frontmatter.id));
@@ -506,6 +569,7 @@ export async function consolidate(
   const found = opts.finder ? await findEntities(wiki.store, freshNotes, opts.finder) : null;
   const outcome = await consolidatePages({
     extraRefs: found?.refs,
+    raw: (path) => wiki.read(path),
     store: wiki.store,
     updater,
     done,
@@ -569,7 +633,10 @@ export async function consolidate(
     }
   }
   // The overview page, after new notes (or when there is none yet but there are pages).
-  if (opts.overview && (opts.forceOverview || outcome.pagesUpdated > 0 || merged.length > 0 || (outcome.fresh > 0 && outcome.failedNotes.size === 0) || (!wiki.store.getByRef("overview") && wiki.store.size > 0))) {
+  // A wiki's own overview.md (not one Ambient generated) is theirs: Ambient doesn't write over it.
+  const theirOverview = wiki.store.getByRef("overview") && wiki.store.getByRef("overview")!.frontmatter.generated_by !== "ambient";
+  if (theirOverview && (outcome.pagesUpdated > 0 || opts.forceOverview)) outcome.checks.push({ name: "overview", ok: true, detail: "the wiki has an overview.md of its own: left as it is" });
+  if (opts.overview && !theirOverview && (opts.forceOverview || outcome.pagesUpdated > 0 || merged.length > 0 || (outcome.fresh > 0 && outcome.failedNotes.size === 0) || (!wiki.store.getByRef("overview") && wiki.store.size > 0))) {
     try {
       const today = new Date().toISOString().slice(0, 10);
       const { overview, usage } = await opts.overview.write(overviewInput(wiki.store, { kind: "team", title: `${wiki.teamName} brain`, today }));

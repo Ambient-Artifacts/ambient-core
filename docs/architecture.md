@@ -80,6 +80,16 @@ Personal and that team, and Settings has one team's page. Creating a team or joi
 in another answers `409 one_team` with what to do (leave it first, on its page); joining one's own
 team again is fine. `admin team create` refuses it too. Checked in Convex (`teams.teamOfUser`).
 
+## A wiki someone already kept
+
+A wiki connected to Ambient that people or other tools wrote (a team's repo, a person's repo with its own layout) keeps its format, and nothing on it gets worse. Ambient keeps such a page current through **one marked block** on it (`<!-- ambient:start … -->` to `<!-- ambient:end -->`, after the page's title): its summary of what the notes say, open questions and its timeline. Every other byte stays as written, front matter included; only a `compiled_through` line is added (`spec/src/adopted.ts`).
+
+- **Whose page it is.** Ambient's own pages say so in their front matter (`update_mode: compiled`, a note's `type: note` and `id`, `type: decision`, `generated_by: ambient`) and are rewritten as before. Any other page is adopted.
+- **Checked on the text.** Before an adopted page is written, the page without the block must equal the page before it (`keepsEverything`, blank lines aside); if not, it isn't written and the run reports it.
+- **Merges** of such a page changed on two sides take the people's text from one side and Ambient's block from the store, and only when one side's text holds every line of the other's (or is known unchanged since the last sync); else both stay and the sync says so.
+- **Duplicates** among such pages are never merged away; a link to one of Ambient's own pages that was merged is re-pointed in place. A wiki's own `overview.md` is never overwritten.
+- Dry run on 612 hand-written pages (miora-wiki, each also placed in `people/`), with a stub model that changes everything it can: all text, links and front matter kept, team and personal. The same run before this rule lost text on all 612.
+
 ## A team on its own computer
 
 Ambient's own servers don't host new teams: a team runs on a computer of its own, a Linux server its owner or an admin connects with the same one-line command as a personal computer (`POST /v1/app/computers` with `team`). Creating a team never waits for a server: it starts with none (`server: "none"` in the apps), its people can join, and its brain switches on once the computer is there.

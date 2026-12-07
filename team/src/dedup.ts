@@ -3,7 +3,7 @@
 // a merged page, or to a page named after a description, is pointed at the page that stays.
 // Plain code, no LLM: consolidation then rewrites the merged page's head from its latest notes.
 import { posix } from "node:path";
-import { appendTimeline, parsePageLenient, renderPage, splitCompiled } from "@brain/spec";
+import { appendTimeline, ownedByAmbient, parsePageLenient, renderPage, splitCompiled } from "@brain/spec";
 import { EntityIndex, nameKey, type Page } from "@brain/wiki";
 import { headParts, renderHead, type Head } from "./head.ts";
 import type { TeamWiki } from "./wiki.ts";
@@ -35,7 +35,12 @@ const uniq = <T>(xs: T[], key: (x: T) => string = String): T[] => {
 export function dedupPlan(store: TeamWiki["store"]): { groups: string[][]; map: Map<string, string | null>; titles: Map<string, string> } {
   const index = new EntityIndex(store);
   const recorders = new Set(store.ofType("note").map((n) => n.frontmatter.recorded_by).filter((r): r is string => typeof r === "string"));
-  const groups = index.duplicates({ recorders, backlinks: (ref) => store.backlinks(ref).length });
+  // Pages Ambient didn't write (a wiki of their own) are never merged away: only Ambient's own duplicates are.
+  const adopted = (ref: string) => {
+    const p = store.getByRef(ref);
+    return p !== undefined && !ownedByAmbient(p.frontmatter, p.body);
+  };
+  const groups = index.duplicates({ recorders, backlinks: (ref) => store.backlinks(ref).length }).filter((g) => !g.some(adopted));
   const map = new Map<string, string | null>();
   const titles = new Map<string, string>();
   for (const [keep, ...rest] of groups) {
@@ -96,6 +101,9 @@ export function mergedPage(keep: Page, others: Page[], title: string, today: str
  * Returns null when nothing changed.
  */
 export function relinkPage(page: Page, text: string, map: Map<string, string | null>): string | null {
+  // A page Ambient didn't write: a link to a page that went is pointed at the one that stays, in
+  // place. Nothing else on it changes: no line goes, its front matter isn't rewritten.
+  if (!ownedByAmbient(page.frontmatter, page.body)) return repointInPlace(page, text, map);
   const parsed = parsePageLenient(text);
   // Front matter that isn't YAML (a hand-written page): rewriting it would drop that front matter.
   // It keeps its links as they are, and the rest of the merge goes on.
@@ -167,6 +175,21 @@ export function relinkPage(page: Page, text: string, map: Map<string, string | n
     return true;
   });
   return renderPage({ frontmatter: fm, body: `\n${lines.join("\n").replace(/^\n+/, "")}` });
+}
+
+/** Links in a page's text to a page that went, pointed at the one that stays; nothing else changes. */
+function repointInPlace(page: Page, text: string, map: Map<string, string | null>): string | null {
+  const dir = posix.dirname(page.path);
+  let changed = false;
+  const next = text.replace(/\]\(([^)\s]+\.md)\)/g, (whole, href: string) => {
+    if (/^[a-z]+:/i.test(href) || href.startsWith("/")) return whole;
+    const ref = posix.normalize(posix.join(dir, href)).replace(/\.md$/, "");
+    const to = map.get(ref);
+    if (!to) return whole;
+    changed = true;
+    return `](${posix.relative(dir, `${to}.md`)})`;
+  });
+  return changed ? next : null;
 }
 
 /** Merge the duplicates and repoint links, in one commit. */

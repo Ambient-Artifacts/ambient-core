@@ -381,7 +381,7 @@ describe("personal repo", () => {
     const res = await appCall(s, token, "POST", "/v1/app/repo/sync");
     expect(res.status, JSON.stringify(res.json)).toBe(200);
     const examples = (res.json.repo as { lastSync: { examples: { path: string; reason: string }[] } }).lastSync.examples;
-    expect(examples).toContainEqual({ path: annaPath, reason: expect.stringContaining("front matter isn't valid YAML") });
+    expect(examples).toContainEqual({ path: annaPath, reason: expect.stringContaining("can't both be kept") });
     expect(examples).toContainEqual({ path: "wiki/topics/long.md", reason: "larger than 200 KB" });
     // Neither side lost anything: the repo keeps its text, Ambient its own; the ordinary page came in.
     const after = clone(url, "check-yaml");
@@ -390,12 +390,6 @@ describe("personal repo", () => {
     expect(now.find((c) => c.path === annaPath)!.content).toBe(ambients);
     expect(now.map((c) => c.path)).toContain("wiki/topics/short.md");
     expect(now.map((c) => c.path)).not.toContain("wiki/topics/long.md");
-
-    // A phone sending a living page with such front matter over the server's copy: it's turned
-    // away (the phone keeps it and sends it again), never merged into a loss.
-    const broken = ambients.replace(/^---\n/, "---\ncompany: Acme Labs (brand: Acmeo)\n").replace(/\n*$/, "\n- 2026-12-08: Another call\n");
-    const up = await appCall(s, token, "POST", "/v1/app/personal/sync", { device_id: "ipad", ops: [{ op: "upsert", path: annaPath, hash: sha(broken), content: broken, updated: "2026-12-08" }] });
-    expect(up.json).toMatchObject({ applied: 0, rejected: [{ path: annaPath, reason: "unmergeable" }] });
 
     // Fixed in the repo: the next sync merges both sides.
     const fix = clone(url, "agent-yaml-fix");
@@ -407,6 +401,20 @@ describe("personal repo", () => {
     const merged = readFileSync(join(clone(url, "check-yaml-fix"), annaPath), "utf8");
     expect(merged).toContain("Edited in the repo.");
     expect(merged).toContain("- 2026-12-07: Called about the offer");
+
+    // A phone sending such a page that only adds to the server's copy: every line of both is kept,
+    // so it comes in. One missing a line of the server's changes nothing: the server keeps it all,
+    // and the phone gets that on its next pull.
+    const current = ((await appCall(s, token, "POST", "/v1/app/personal/sync", { device_id: "mac", ops: [], since_seq: 0 })).json.changes as { path: string; content: string }[]).find((c) => c.path === annaPath)!.content;
+    const broken = current.replace(/^---\n/, "---\ncompany: Acme Labs (brand: Acmeo)\n").replace(/\n*$/, "\n- 2026-12-08: Another call\n");
+    const up = await appCall(s, token, "POST", "/v1/app/personal/sync", { device_id: "ipad", ops: [{ op: "upsert", path: annaPath, hash: sha(broken), content: broken, updated: "2026-12-08" }] });
+    expect(up.json).toMatchObject({ rejected: [] });
+    const lossy = broken.replace("- 2026-12-07: Called about the offer\n", "");
+    const down = await appCall(s, token, "POST", "/v1/app/personal/sync", { device_id: "ipad", ops: [{ op: "upsert", path: annaPath, hash: sha(lossy), content: lossy, updated: "2026-12-08" }] });
+    expect(down.json).toMatchObject({ applied: 0, rejected: [] });
+    const kept = ((await appCall(s, token, "POST", "/v1/app/personal/sync", { device_id: "mac", ops: [], since_seq: 0 })).json.changes as { path: string; content: string }[]).find((c) => c.path === annaPath)!.content;
+    expect(kept).toContain("Edited in the repo.");
+    expect(kept).toContain("- 2026-12-08: Another call");
   });
 
   it("disconnects", async () => {

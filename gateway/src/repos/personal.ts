@@ -18,7 +18,7 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
-import { refusalText, refusePersonalPage, tryMergeLiving } from "@brain/spec";
+import { blockOf, outsideBlock, ownedByAmbient, parsePageLenient, refusalText, refusePersonalPage, tryMergeLiving } from "@brain/spec";
 import { agentsDoc, attention, checkRepoUrl, checkout, commitAndPush, git, GitError, HasContent, remoteInfo, indexFilesIn, renderIndexFiles, WikiStore, type GitOptions, type RemoteRepo } from "@brain/wiki";
 import { api, type Control } from "../control.ts";
 import type { PersonalStore } from "../personal.ts";
@@ -43,7 +43,19 @@ interface SyncState {
   moveFrom?: "wiki";
   /** What the last sync brought in and what it left out. */
   report?: SyncReport;
+  /**
+   * For pages Ambient keeps a block on (adopted.ts): a hash of their text outside the block, as
+   * both sides last agreed. Tells "Ambient changed only its block" from an edit of theirs.
+   */
+  outside?: Record<string, string>;
 }
+
+/** A page Ambient didn't write (adopted.ts). */
+const adoptedText = (text: string) => {
+  const p = parsePageLenient(text);
+  return !ownedByAmbient(p.frontmatter, p.body);
+};
+const outsideHash = (text: string) => sha(outsideBlock(text)).slice(0, 16);
 
 /** What a sync brought in from the repo and what it left out, with why. */
 export interface SyncReport {
@@ -237,19 +249,25 @@ export class PersonalRepos {
         }
         const repoChanged = rh !== b;
         const storeChanged = shash !== b;
-        // A living page both sides changed (or first met, in a repo with its own wiki) whose front
-        // matter isn't YAML can't be merged without losing one side's text: both stay as they
-        // are, and it's said, until the front matter is fixed.
+        // Merging a page both sides changed (or first met, in a repo with its own wiki): a living
+        // page Ambient keeps, or any page Ambient didn't write, merges without dropping a line of
+        // either side (tryMergeLiving; for a page Ambient didn't write, its text from the repo and
+        // Ambient's block from the store). When that can't be done, both stay as they are, and
+        // it's said, until it's fixed in the repo.
         const bothSides = r !== undefined && s !== undefined && ((layout.top && b === undefined) || (repoChanged && storeChanged));
-        if (bothSides && LIVING.test(path) && tryMergeLiving(r, s) === null) {
-          if (b !== undefined) base[path] = b;
-          skipped.push({ path: layout.toRepo(path), reason: "changed in the repo and in Ambient, and its front matter isn't valid YAML: fix it in the repo" });
-          continue;
+        let m: string | null | undefined;
+        if (bothSides && (LIVING.test(path) || adoptedText(r) || adoptedText(s))) {
+          m = tryMergeLiving(r, s, { ambient: "second", ...(state.outside?.[path] === outsideHash(s) ? { unchangedOutside: "second" as const } : {}) });
+          if (m === null) {
+            if (b !== undefined) base[path] = b;
+            skipped.push({ path: layout.toRepo(path), reason: "changed in the repo and in Ambient in ways that can't both be kept: change it in the repo" });
+            continue;
+          }
         }
         if (layout.top && b === undefined && r !== undefined && s !== undefined) {
           // First meeting of a page both sides have, in a repo with its own wiki: the repo's
-          // text wins (its head and both timelines, for a living page), nothing is lost from it.
-          const m = LIVING.test(path) ? tryMergeLiving(r, s)! : r;
+          // text wins (merged as above where it needs to be), nothing is lost from it.
+          m ??= r;
           if (m !== r) writes.set(path, m);
           if (m !== s) imports.push({ path, content: m });
           base[path] = sha(m);
@@ -271,8 +289,8 @@ export class PersonalRepos {
             base[path] = rh!;
           }
         } else if (r !== undefined && s !== undefined) {
-          // Both changed. Living pages: the repo's head plus both timelines; otherwise Ambient wins.
-          const m = LIVING.test(path) ? tryMergeLiving(r, s)! : s;
+          // Both changed: merged above; another page of Ambient's own: Ambient wins.
+          m ??= s;
           writes.set(path, m);
           if (m !== s) imports.push({ path, content: m });
           base[path] = sha(m);
@@ -318,7 +336,14 @@ export class PersonalRepos {
         skipped: skipped.length,
         examples: skipped.slice(0, 20),
       };
-      const next: SyncState = { base, commit: commit ?? state.commit, ...(state.keep?.length ? { keep: state.keep } : {}), ...(layout.top ? { layout: "top" as const } : {}), report };
+      // The text outside Ambient's block on each page that has one, as agreed now.
+      const outside: Record<string, string> = {};
+      const imported = new Map(imports.map((i) => [i.path, i.content]));
+      for (const path of Object.keys(base)) {
+        const t = writes.get(path) ?? imported.get(path) ?? store.get(path);
+        if (t !== undefined && sha(t) === base[path] && blockOf(t) !== null) outside[path] = outsideHash(t);
+      }
+      const next: SyncState = { base, commit: commit ?? state.commit, ...(Object.keys(outside).length ? { outside } : {}), ...(state.keep?.length ? { keep: state.keep } : {}), ...(layout.top ? { layout: "top" as const } : {}), report };
       const sealed = await this.personal.seal(uid, "repo:state", JSON.stringify(next));
       await this.control.m(api.repos.record, { uid: uid as never, ok: true, stateIv: sealed.iv, stateCt: sealed.ciphertext, now: Date.now() });
       return { exported: writes.size + deletes.size, imported: imports.length, merged, commit, skipped: skipped.length };
