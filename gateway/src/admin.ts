@@ -18,6 +18,8 @@ import { Revisions } from "./revisions.ts";
 import { RoutineKeys } from "./routines/keys.ts";
 import { RoutineService } from "./routines/service.ts";
 import { TeamLink } from "./teams.ts";
+import { gatewayRelay, relayingFetch, type Relay } from "./relay.ts";
+import { moveBack, MoveError, moveStatus, moveToBrain } from "./personal-move.ts";
 import { CodeHasher } from "./auth/codes.ts";
 
 export const ADMIN_USAGE = `Usage: admin <command>
@@ -65,6 +67,9 @@ Wikis in your own git repo (https; the access token comes on stdin, e.g. < token
       with a wiki of its own outside wiki/ is read from its top level.
   repo layout <email> top
       Read an already connected personal repo from its top level; Ambient's files move to .ambient/.
+  personal brain <user> [--computer <id>] [--wait <seconds>]
+      Move the user's personal wiki to a brain on their own computer (docs/design/personal-brain.md);
+      run again to carry on. --status: where it is; --back: back to the encrypted store.
   team repo <slug> <url> [--existing] [--read-only]
       Keep the team wiki in step with the team's repo (pushed after every change), or with
       --read-only follow a repo another tool keeps (never written).
@@ -94,11 +99,13 @@ export interface AdminDeps {
   now?: () => number;
   /** A secret piped in (a repo's access token), so it stays out of argv and shell history. */
   readSecret?: () => Promise<string>;
+  /** How a person's computer is reached (relay.ts); default: the gateway's internal relay route. */
+  relay?: Relay;
 }
 
 type Flags = Record<string, string | true>;
 /** Flags that stand alone; every other flag takes a value. */
-const SWITCHES = ["upkeep", "claude-code", "help", "existing", "read-only", "clear", "dry-run"];
+const SWITCHES = ["upkeep", "claude-code", "help", "existing", "read-only", "clear", "dry-run", "back", "status"];
 
 /** A face and colour for a loop that becomes a bot, picked from its id: the same every run. */
 export function adoptedLook(id: string): { face: (typeof BOT_SHAPES)[number]; color: (typeof BOT_COLORS)[number] } {
@@ -329,6 +336,28 @@ export async function runAdmin(args: string[], d: AdminDeps): Promise<string> {
     const out = await d.control.m(api.admin.removeMember, { slug, uid: u.uid });
     if (!out.ok) throw new AdminError(out.error === "no_team" ? `No team "${slug}".` : `${u.name} is the team's only owner. Make someone else owner first: admin team add ${slug} <email> --role owner`);
     return out.removed ? `${u.name} is out of ${slug}.` : `${u.name} wasn't in ${slug}.`;
+  }
+
+  if (cmd === "personal" && sub === "brain") {
+    // A person's wiki to a brain on their own computer, or back (personal-move.ts).
+    const u = await findUser(words[2]);
+    const relay = d.relay ?? gatewayRelay(process.env.BRAIN_HEALTH_GATEWAY_URL || `http://127.0.0.1:${process.env.PORT ?? 8080}`, d.config.serviceSecret);
+    const teams = new TeamLink(origin, d.config.signingKeys[0]!, relayingFetch(relay, d.fetchImpl ?? fetch));
+    const md = { control: d.control, personal: new PersonalStore(d.control, d.config.masterKey), teams, now };
+    const lines: string[] = [];
+    const log = (l: string) => lines.push(l);
+    try {
+      if (flags.status === true) {
+        const st = await moveStatus(md, u.uid);
+        const where = st.brain ? `a brain on ${st.hosts.find((h) => String(h.id) === String(st.brain!.hostId))?.name ?? st.brain.hostId} (${st.brain.state})` : "the encrypted store";
+        return [`${st.name}'s wiki is in ${where}.`, ...st.hosts.map((h) => `- ${h.name} (${h.id}): runner ${h.runner ?? "?"}${h.personalBrain ? `, brain ${h.personalBrain.ok ? "answers" : "doesn't answer"}` : ""}`)].join("\n");
+      }
+      if (flags.back === true) await moveBack(md, u.uid, { log });
+      else await moveToBrain(md, u.uid, { ...(typeof flags.computer === "string" ? { hostId: flags.computer } : {}), ...(typeof flags.wait === "string" ? { waitMs: Number(flags.wait) * 1000 } : {}), log });
+    } catch (err) {
+      throw new AdminError(err instanceof MoveError ? err.message : `The move stopped: ${(err as Error).message}`);
+    }
+    return lines.join("\n");
   }
 
   if (cmd === "repo" && sub === "layout") {

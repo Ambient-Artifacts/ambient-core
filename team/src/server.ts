@@ -9,6 +9,7 @@ import { graphFor, GraphTokens } from "./graph.ts";
 import { TeamRemote } from "./remote.ts";
 import { TeamSettingsStore } from "./settings.ts";
 import { TeamWiki } from "./wiki.ts";
+import { PersonalBrain } from "./personal-brain.ts";
 
 const cfg = loadTeamConfig();
 
@@ -55,6 +56,8 @@ if (!cfg.teamId) {
     deliverer,
     graphTokens,
     graphFor: makeGraph,
+    // A person's own brain: their sync and pages, for them only (docs/design/personal-brain.md).
+    ...(cfg.personalOwner ? { personal: { owner: cfg.personalOwner, brain: new PersonalBrain(wiki, join(cfg.dataDir, "personal.db")) } } : {}),
   });
   app.listen(cfg.port, cfg.host, () => {
     console.log(`[team] ${cfg.teamName} (${cfg.teamId}) on ${cfg.host}:${cfg.port}, ${wiki.store.size} pages`);

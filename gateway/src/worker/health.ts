@@ -110,7 +110,10 @@ export async function checkHealth(d: HealthDeps): Promise<{ problems: Problem[];
 
   const runs = await d.control.q(api.work.recent, { limit: 200 });
   const failed = runs.filter((r) => r.lastStatus === "failed" && now - r.lastRunAt < 24 * HOUR);
-  if (failed.length) problems.push({ key: "personal:failed", text: `Personal upkeep failed for ${failed.length} user(s) in the last 24h.` });
+  if (failed.length) {
+    const each = await Promise.all(failed.map(async (r) => `${await who(d.control, r.uid)} (${firstLine(errorOf(r.lastResult)) || "no reason recorded"})`));
+    problems.push({ key: "personal:failed", text: `Personal upkeep failed for ${failed.length} user(s) in the last 24h: ${listed(each)}` });
+  }
   // Notes waiting for their person's own computer (upkeep.ts) aren't a backlog of ours.
   const onTheirComputer = new Set(runs.filter((r) => r.lastStatus === "waiting").map((r) => String(r.uid)));
   const waiting = (await d.control.q(api.work.due, { now, quietMs: 2 * HOUR, limit: 1000 })).filter((u) => !onTheirComputer.has(String(u.uid)));
@@ -120,9 +123,19 @@ export async function checkHealth(d: HealthDeps): Promise<{ problems: Problem[];
   const repos = await d.control.q(api.repos.connected, {});
   const broken = repos.filter((r) => r.status === "error");
   const stale = repos.filter((r) => r.status === "ok" && (r.lastSyncAt === null || now - r.lastSyncAt > 2 * HOUR));
-  if (broken.length) problems.push({ key: "repos:error", text: `Repo sync failing for ${broken.length} user(s): ${broken[0]!.lastError ?? "unknown error"}` });
+  if (broken.length) {
+    const each = await Promise.all(broken.map(async (r) => `${await who(d.control, r.uid)} (${firstLine(r.lastError) || "unknown error"})`));
+    problems.push({ key: "repos:error", text: `Repo sync failing for ${broken.length} user(s): ${listed(each)}` });
+  }
   if (stale.length) problems.push({ key: "repos:stale", text: `${stale.length} connected repo(s) not synced for 2h.` });
   if (repos.length) summary.push(`repos: ${repos.length} connected, ${broken.length} failing`);
+
+  // Brains on people's computers: their backup in the encrypted store (personal-move.ts) a day old
+  // means the computer has been off, or the backup fails.
+  const brains = (await d.control.q(api.users.brains, {})).filter((b) => b.brain.state === "live");
+  const oldBackup = brains.filter((b) => now - (b.brain.backupAt ?? b.brain.since) > 24 * HOUR);
+  if (oldBackup.length) problems.push({ key: "brains:backup", text: `The backup behind ${oldBackup.length} brain(s) is more than a day old: ${oldBackup.slice(0, 3).map((b) => `${b.name} (${b.uid})`).join("; ")}` });
+  if (brains.length) summary.push(`brains: ${brains.length} live, ${oldBackup.length} with an old backup`);
 
   const unit = d.unit ? await d.unit("brain-personal.service") : null;
   if (unit) {
@@ -132,6 +145,34 @@ export async function checkHealth(d: HealthDeps): Promise<{ problems: Problem[];
     }
   }
   return { problems, summary };
+}
+
+/**
+ * Who a problem is about, for the alert: their name, or their id. Nothing they wrote: an error's
+ * first line only (a YAML error's later lines quote the page), see firstLine.
+ */
+async function who(control: Control, uid: string): Promise<string> {
+  const u = await control.q(api.users.get, { uid: String(uid) }).catch(() => null);
+  return u?.name ? `${u.name} (${uid})` : String(uid);
+}
+
+/** An error's first line, short: later lines can quote the page it was about. */
+export function firstLine(text: string | null | undefined): string {
+  return (text ?? "").split("\n")[0]!.trim().slice(0, 160);
+}
+
+function errorOf(result: string | null): string {
+  try {
+    const e = (JSON.parse(result ?? "{}") as { error?: unknown }).error;
+    return typeof e === "string" ? e : "";
+  } catch {
+    return "";
+  }
+}
+
+/** The first three, and how many more. */
+function listed(items: string[]): string {
+  return items.slice(0, 3).join("; ") + (items.length > 3 ? `; and ${items.length - 3} more` : "");
 }
 
 /** systemd's view of a unit: last result and when it last ran. */

@@ -24,6 +24,7 @@ const hostInfo = v.object({
   claude: v.string(),
   codex: v.optional(v.string()),
   codexLogin: v.optional(v.union(v.literal("chatgpt"), v.literal("api_key"), v.literal("none"))),
+  personalBrain: v.optional(v.object({ version: v.string(), ok: v.boolean() })),
 });
 
 function routineShape(r: Doc<"routines">) {
@@ -179,6 +180,18 @@ async function teamRoutines(ctx: { db: QueryCtx["db"] }, teamId: Id<"teams">) {
 // ---- the user's side (app and MCP, through the gateway) ----
 
 /** The user's routines and computers, and those of the given teams. */
+/** A person's own computers, newest seen first: where their brain can run (docs/design/personal-brain.md). */
+export const personalHosts = query({
+  args: { ...secretArg, uid: v.id("users") },
+  handler: async (ctx, { secret, uid }) => {
+    assertService(secret);
+    const hosts = await ctx.db.query("routineHosts").withIndex("by_user", (q) => q.eq("userId", uid)).take(MAX_HOSTS * 2);
+    return hosts
+      .sort((a, b) => (b.lastSeenAt ?? 0) - (a.lastSeenAt ?? 0))
+      .map((h) => ({ id: h._id, name: h.name, lastSeenAt: h.lastSeenAt ?? null, runner: h.info?.runner ?? null, personalBrain: h.info?.personalBrain ?? null }));
+  },
+});
+
 export const list = query({
   args: { ...secretArg, ...access },
   handler: async (ctx, { secret, uid, teamIds }) => {

@@ -255,6 +255,13 @@ describe("server writes, two-way sync and the personal worker", () => {
     expect(state).toMatchObject({ done: ["n1"], lastSeq: 1, lastStatus: "ok" });
     expect(state!.lintHistory).toEqual([{ at: now + 130_000, counts: { orphan: 2 } }]);
 
+    // A failed run is tried again after an hour, new notes or not (a fix on the person's side,
+    // like signing Claude in again, shouldn't wait for their next note).
+    await t.mutation(api.work.save, { secret, uid, done: ["n1"], lastSeq: 1, status: "failed", result: JSON.stringify({ error: "x" }), now: now + 210_000 });
+    expect(await t.query(api.work.due, { secret, now: now + 210_000 + 59 * 60_000, quietMs: 60_000 })).toEqual([]);
+    expect(await t.query(api.work.due, { secret, now: now + 210_000 + 60 * 60_000, quietMs: 60_000 })).toEqual([{ uid, seq: 1 }]);
+    await t.mutation(api.work.save, { secret, uid, done: ["n1"], lastSeq: 1, status: "ok", now: now + 220_000 });
+
     // Server writes alone don't make a user due again (no phone input).
     await t.mutation(api.personal.apply, { secret, uid, ops: [page("wiki/overview.md", "s1")], origin: "server" });
     await t.mutation(api.work.save, { secret, uid, done: ["n1"], lastSeq: 2, status: "ok", now: now + 140_000 });

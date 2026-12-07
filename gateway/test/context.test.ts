@@ -91,7 +91,7 @@ describe("about you", () => {
         };
       },
     };
-    const runs = await runPersonalWorker({ control: s.control, personal: s.personal, updater, overview: null, version: "test", quietMs: 0 }, Date.now() + 1000);
+    const runs = await runPersonalWorker({ control: s.control, wiki: s.wiki, updater, overview: null, version: "test", quietMs: 0 }, Date.now() + 1000);
     expect(runs[0]!.status).toBe("ok");
     const me = seen.find((i) => i.self)!;
     expect(me.ref).toBe("me");
@@ -107,7 +107,7 @@ describe("about you", () => {
 
     // Not again until it changes, or a day with new notes.
     seen.length = 0;
-    await runPersonalWorker({ control: s.control, personal: s.personal, updater, overview: null, version: "test", quietMs: 0 }, Date.now() + 2000);
+    await runPersonalWorker({ control: s.control, wiki: s.wiki, updater, overview: null, version: "test", quietMs: 0 }, Date.now() + 2000);
     expect(seen.some((i) => i.self)).toBe(false);
   });
 });

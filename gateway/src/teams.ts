@@ -74,7 +74,7 @@ export class TeamLink {
     this.keyPromise = importJWK(signingKey, "ES256");
   }
 
-  async token(team: Pick<Team, "id" | "slug">, purpose: "query" | "inbox" | "repo" | "settings" | "graph" | "health" | "bots", subject?: string, extra: Record<string, string> = {}): Promise<string> {
+  async token(team: Pick<Team, "id" | "slug">, purpose: "query" | "inbox" | "repo" | "settings" | "graph" | "health" | "bots" | "personal", subject?: string, extra: Record<string, string> = {}): Promise<string> {
     return new SignJWT({ ...extra, purpose, team_slug: team.slug })
       .setProtectedHeader({ alg: "ES256", kid: this.kid, typ: TEAM_TOKEN_TYP })
       .setIssuer(this.issuer)
@@ -199,6 +199,28 @@ export class TeamLink {
     }
     if (res.status >= 500) throw new TeamServerError(503, `team server answered ${res.status}`);
     return { status: res.status, json: await readJson(res) };
+  }
+
+  /**
+   * A call to a person's own brain (/v1/personal/*, docs/design/personal-brain.md), on their behalf:
+   * the brain answers no one else. Its answer's JSON; a refusal or an unreachable computer throws.
+   */
+  async personal(brain: Pick<Team, "id" | "slug" | "serverUrl">, uid: string, method: "GET" | "POST", path: string, body?: unknown, timeoutMs = 60_000): Promise<unknown> {
+    if (!brain.serverUrl) throw new TeamServerError(503, "this person's brain has no address");
+    let res: Response;
+    try {
+      res = await this.fetchImpl(`${brain.serverUrl}${path}`, {
+        method,
+        headers: { ...(body !== undefined ? { "content-type": "application/json" } : {}), authorization: `Bearer ${await this.token(brain, "personal", uid)}` },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (err) {
+      throw new TeamServerError(503, `your computer isn't reachable: ${(err as Error).message}`);
+    }
+    const json = await readJson(res);
+    if (!res.ok) throw new TeamServerError(res.status >= 500 ? 503 : res.status, String((json as { message?: string } | null)?.message ?? `your brain answered ${res.status}`));
+    return json;
   }
 
   /**

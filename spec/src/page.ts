@@ -2,6 +2,7 @@
 // Swift) BrainCore. Keep behaviour identical across implementations; the golden
 // fixtures in spec/fixtures pin it.
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import { mergeAdopted, outsideBlock, ownedByAmbient } from "./adopted.ts";
 
 export interface ParsedPage {
   frontmatter: Record<string, unknown>;
@@ -103,6 +104,54 @@ export function mergeLiving(serverText: string, phoneText: string): string {
   frontmatter.updated = dates[1] || dates[0];
   frontmatter.pending_rewrite = extra.length;
   return renderPage({ frontmatter, body: `\n${appendTimeline(server.body, extra)}` });
+}
+
+/**
+ * mergeLiving, or null when either side's front matter isn't YAML: then neither side can be
+ * merged into the other without losing text, and the caller keeps both as they are.
+ */
+export function tryMergeLiving(
+  serverText: string,
+  phoneText: string,
+  o: {
+    /** Which side Ambient writes its block on, for a page Ambient didn't write (adopted.ts). */
+    ambient?: "first" | "second";
+    /** The side whose text outside Ambient's block is known not to have changed since both last agreed. */
+    unchangedOutside?: "first" | "second";
+  } = {},
+): string | null {
+  const a = parsePageLenient(serverText);
+  const b = parsePageLenient(phoneText);
+  if (!ownedByAmbient(a.frontmatter, a.body) || !ownedByAmbient(b.frontmatter, b.body)) return mergeAdoptedSides(serverText, phoneText, o);
+  if (a.error !== undefined || b.error !== undefined) return null;
+  return mergeLiving(serverText, phoneText);
+}
+
+/**
+ * A page Ambient didn't write, changed on both sides: the people's text from one side, Ambient's
+ * block from the side Ambient writes. Without a common base, one side's text must hold every line
+ * of the other's (one only added to it) or be known unchanged; else null, and both stay as they are.
+ */
+export function mergeAdoptedSides(first: string, second: string, o: { ambient?: "first" | "second"; unchangedOutside?: "first" | "second" } = {}): string | null {
+  const lines = (t: string) => outsideBlock(t).split("\n");
+  const holds = (big: string[], small: string[]) => {
+    const left = new Map<string, number>();
+    for (const l of big) left.set(l, (left.get(l) ?? 0) + 1);
+    return small.every((l) => {
+      const n = left.get(l) ?? 0;
+      if (!n) return false;
+      left.set(l, n - 1);
+      return true;
+    });
+  };
+  let theirs: string;
+  if (outsideBlock(first) === outsideBlock(second)) theirs = first;
+  else if (o.unchangedOutside === "first") theirs = second;
+  else if (o.unchangedOutside === "second") theirs = first;
+  else if (holds(lines(second), lines(first))) theirs = second;
+  else if (holds(lines(first), lines(second))) theirs = first;
+  else return null;
+  return mergeAdopted(theirs, (o.ambient ?? "first") === "first" ? first : second);
 }
 
 /**

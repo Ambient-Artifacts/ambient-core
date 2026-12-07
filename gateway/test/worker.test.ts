@@ -42,7 +42,7 @@ const overview: OverviewWriter = {
 };
 
 const run = (updater: PageUpdater) =>
-  runPersonalWorker({ control: s.control, personal: s.personal, updater, overview, version: "test", quietMs: 0 }, Date.now() + 1000);
+  runPersonalWorker({ control: s.control, wiki: s.wiki, updater, overview, version: "test", quietMs: 0 }, Date.now() + 1000);
 
 beforeAll(async () => {
   s = await startStack();
@@ -123,6 +123,22 @@ describe("personal worker", () => {
     expect(after).not.toContain("/x.md");
     expect(after).toContain("Current truth for people/anna-mueller");  // Claude's head stays
     expect(Number(parsePage(after).frontmatter.pending_rewrite)).toBeGreaterThanOrEqual(1);
+  });
+
+  it("never writes over a wiki's own overview.md", async () => {
+    const own = await signIn(s, "apple-own-overview", "Olga Own");
+    await appCall(s, own.access_token, "POST", "/v1/app/me/prefs", { consolidate: true });
+    const theirs = "---\ntitle: Our overview\n---\n# Our overview\n\nWhat we keep here ourselves.\n";
+    const sha = (t: string) => createHash("sha256").update(t).digest("hex");
+    await appCall(s, own.access_token, "POST", "/v1/app/personal/sync", {
+      device_id: "iphone",
+      ops: [...fixturePersonalOps(), { op: "upsert", path: "wiki/overview.md", hash: sha(theirs), content: theirs, updated: "2026-12-01" }],
+      since_seq: 0,
+    });
+    const runs = await run(new FakeUpdater());
+    expect(runs.find((r) => r.uid === own.user.uid)).toMatchObject({ status: "ok", overview: false });
+    const pulled = await appCall(s, own.access_token, "POST", "/v1/app/personal/sync", { device_id: "mac", ops: [], since_seq: 0 });
+    expect((pulled.json.changes as { path: string; content: string }[]).find((c) => c.path === "wiki/overview.md")!.content).toBe(theirs);
   });
 
   it("stores and serves transcripts, keeps them out of search, and stops when the user opts out", async () => {

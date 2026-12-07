@@ -11,11 +11,13 @@ import { ConvexHttpClient } from "convex/browser";
 import { AnthropicOverviewWriter, AnthropicSessionSummarizer, AnthropicUpdater, DEFAULT_MODEL } from "@brain/team";
 import { VERSION } from "../app.ts";
 import { loadConfig } from "../config.ts";
-import { Control } from "../control.ts";
+import { api, Control } from "../control.ts";
 import { Directory } from "../directory.ts";
 import { SessionService } from "../sessions/service.ts";
 import { TeamLink } from "../teams.ts";
 import { PersonalStore } from "../personal.ts";
+import { PersonalWikis, StoreWiki } from "../personal-wiki.ts";
+import { backupBrain } from "../personal-move.ts";
 import { Revisions } from "../revisions.ts";
 import { PersonalRepos } from "../repos/personal.ts";
 import { RoutineKeys } from "../routines/keys.ts";
@@ -64,7 +66,8 @@ if (cmd === "personal") {
       ? []
       : await runPersonalWorker({
           control,
-          personal,
+          // Each person's wiki, wherever it is: the store, or a brain on their computer (through the gateway's relay).
+          wiki: new PersonalWikis(new StoreWiki(personal, control), { control, teams: new TeamLink(config.origin, config.signingKeys[0]!, teamFetch()) }),
           ...(viaKey ? { updater: new AnthropicUpdater(key!, model, "personal"), overview: new AnthropicOverviewWriter(key!, model) } : {}),
           ...(computers
             ? {
@@ -82,6 +85,19 @@ if (cmd === "personal") {
   const keys = new RoutineKeys({ control, personal, master: config.masterKey });
   const mirror = new BotMirror({ control, keys, folder: new BotFolder({ control, keys }) });
   const repos = await new PersonalRepos(control, personal, {}, { files: (uid) => mirror.personalFiles(uid) }).syncAll();
+  // 3. The encrypted store as the backup behind each brain on a person's computer (personal-move.ts):
+  //    what changed there since the last pass. A computer that's off waits for the next one (the
+  //    health check says when a backup is a day old).
+  const brainTeams = new TeamLink(config.origin, config.signingKeys[0]!, teamFetch());
+  const backups = [];
+  for (const b of await control.q(api.users.brains, {})) {
+    if (b.brain.state !== "live") continue;
+    try {
+      backups.push({ uid: b.uid, ok: true, ...(await backupBrain({ control, personal, teams: brainTeams }, String(b.uid))) });
+    } catch (err) {
+      backups.push({ uid: b.uid, ok: false, error: (err as Error).message.slice(0, 200) });
+    }
+  }
   console.log(
     JSON.stringify({
       at: new Date().toISOString(),
@@ -89,6 +105,7 @@ if (cmd === "personal") {
       users: runs.length,
       runs,
       repos: repos.map((r) => ({ uid: r.uid, ok: r.ok, error: r.error ?? null, ...(r.result ?? {}) })),
+      ...(backups.length ? { backups } : {}),
     }),
   );
   process.exit(runs.some((r) => r.status === "failed") ? 1 : 0);
@@ -97,7 +114,7 @@ if (cmd === "personal") {
   const directory = new Directory(control, 60_000);
   const revisions = new Revisions(control);
   const teams = new TeamLink(config.origin, config.signingKeys[0]!, teamFetch(), (team) => revisions.teamChanged(team.id));
-  const sessions = new SessionService({ control, personal, directory, teams });
+  const sessions = new SessionService({ control, personal, wiki: new PersonalWikis(new StoreWiki(personal, control)), directory, teams });
   // Each session's note is written on its person's computer (upkeep.ts); BRAIN_USE_SERVER_KEY=true: on the key.
   const key = process.env.ANTHROPIC_API_KEY;
   const model = process.env.BRAIN_SESSION_MODEL ?? DEFAULT_MODEL;
@@ -122,7 +139,7 @@ if (cmd === "personal") {
   const directory = new Directory(control, 60_000);
   const teams = new TeamLink(config.origin, config.signingKeys[0]!, teamFetch());
   const notifier = new Notifier({ control, send: apnsSender(config.apns) });
-  const runs = await runDigest({ control, personal, teams, directory, notifier });
+  const runs = await runDigest({ control, wiki: new PersonalWikis(new StoreWiki(personal, control)), teams, directory, notifier });
   const sent = runs.filter((r) => r.status === "sent").length;
   if (sent || runs.some((r) => r.status === "failed")) console.log(JSON.stringify({ at: new Date().toISOString(), sent, failed: runs.filter((r) => r.status === "failed") }));
   process.exit(0);

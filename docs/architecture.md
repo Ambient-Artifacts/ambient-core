@@ -35,6 +35,8 @@ A wiki is a folder of markdown files with YAML front matter: the same format for
 
 **Upkeep on your computer.** Those model calls run on the person's own computer (or their team's, once they said yes: docs/bots.md, "Every computer has a person"), with that computer's Claude sign-in, never on a key of Ambient's. The gateway keeps the prompts, the merging and the writing; each call goes to the computer through the runner's long poll (the connection Ambient's chat uses) as a `complete` job, and the runner answers it with `claude -p --json-schema …` in an empty folder: no tools, no MCP servers, no settings (so no hooks or plugins of whoever's machine it is), no saved session, and, with a Claude plan or key from Ambient, a Claude config folder of its own (`~/ambient/.upkeep/claude-config`), so the machine's `~/.claude` is never read or written. The answer is checked against its shape at the gateway's end (`team/src/llm.ts`). Work-session notes are written the same way. Without a connected computer nothing is lost: notes wait, the worker records once how many (`personalWork.lastStatus` "waiting"), the app shows it (`GET /v1/app/me/upkeep`), and the next run with the computer connected catches up; work sessions wait without using up their attempts. The worker reaches computers through the gateway's internal routes (`/v1/internal/upkeep/*`, service secret only). Self-hosting with a key instead: `BRAIN_USE_SERVER_KEY=true` and `ANTHROPIC_API_KEY` on the core (also Ambient's chat without a computer, and a Teams bot without a key of its own). `admin sessions retry` gives work sessions that ran out of attempts another go.
 
+**Links** between pages, for the graph and backlinks, are read in every form a wiki uses: Ambient's own front-matter fields (`people`, `orgs`, `links`, …), Markdown links in the text, a wiki's own fields (`related: [../companies/ouros.md]`, `companies: [ouros]`: a path, a file name next to the page, or a slug in the folder named like the field) and `[[wikilinks]]` (`wiki/src/body-links.ts`). Only links to pages that exist reach the graph; the apps add the personal wiki's (`GET /v1/app/personal/links`) to the one they build on the device.
+
 ## How notes get in
 
 - **The apps** record and transcribe on the device and compile the note there: with Apple's model on the device, or with Apple's Private Cloud Compute where the person (personal recordings, on unless turned off) or the team's admin (team recordings, off unless turned on) allows it. The transcript goes to Apple's servers for that and nothing is kept there; the note records which wrote it (`compile.engine`: `fm-ondevice` or `fm-pcc`). A personal note syncs to the gateway; a team note goes to the team server's inbox through the gateway. Raw transcripts are stored encrypted for the owner; for teams, the team server keeps a copy outside git and sends one to the team's destination: `raw/` in the team repo by default, or a OneDrive or SharePoint folder (product/sources.md).
@@ -80,6 +82,16 @@ Personal and that team, and Settings has one team's page. Creating a team or joi
 in another answers `409 one_team` with what to do (leave it first, on its page); joining one's own
 team again is fine. `admin team create` refuses it too. Checked in Convex (`teams.teamOfUser`).
 
+## A wiki someone already kept
+
+A wiki connected to Ambient that people or other tools wrote (a team's repo, a person's repo with its own layout) keeps its format, and nothing on it gets worse. Ambient keeps such a page current through **one marked block** on it (`<!-- ambient:start … -->` to `<!-- ambient:end -->`, after the page's title): its summary of what the notes say, open questions and its timeline. Every other byte stays as written, front matter included; only a `compiled_through` line is added (`spec/src/adopted.ts`).
+
+- **Whose page it is.** Ambient's own pages say so in their front matter (`update_mode: compiled`, a note's `type: note` and `id`, `type: decision`, `generated_by: ambient`) and are rewritten as before. Any other page is adopted.
+- **Checked on the text.** Before an adopted page is written, the page without the block must equal the page before it (`keepsEverything`, blank lines aside); if not, it isn't written and the run reports it.
+- **Merges** of such a page changed on two sides take the people's text from one side and Ambient's block from the store, and only when one side's text holds every line of the other's (or is known unchanged since the last sync); else both stay and the sync says so.
+- **Duplicates** among such pages are never merged away; a link to one of Ambient's own pages that was merged is re-pointed in place. A wiki's own `overview.md` is never overwritten.
+- Dry run on 612 hand-written pages (miora-wiki, each also placed in `people/`), with a stub model that changes everything it can: all text, links and front matter kept, team and personal. The same run before this rule lost text on all 612.
+
 ## A team on its own computer
 
 Ambient's own servers don't host new teams: a team runs on a computer of its own, a Linux server its owner or an admin connects with the same one-line command as a personal computer (`POST /v1/app/computers` with `team`). Creating a team never waits for a server: it starts with none (`server: "none"` in the apps), its people can join, and its brain switches on once the computer is there.
@@ -89,6 +101,15 @@ Ambient's own servers don't host new teams: a team runs on a computer of its own
 - **Never a hosted team's.** A team with a server of Ambient's keeps it; a computer only takes a team without one (`teams.setComputerServer`). Ambient's pool of hosted servers is still there for self-hosting (`BRAIN_TEAM_POOL=true`); without it, an empty pool isn't a problem.
 - **The owner's computer, by default.** A team whose owner already has a computer starts on it: that computer serves the team as well (its brain, its bots, and its people's own bots) until an owner or admin connects a different one for the team (docs/bots.md, "Personal bots on the team's computer").
 - **When the computer is off,** the team's brain is unreachable: reads fail with the team server unavailable, and notes queue on the phones as they do for a restarting server. The health check notes it without alerting; it's the team's to see in the app.
+
+## A personal wiki on your own computer
+
+A person's wiki can live in a brain on their own computer instead of the encrypted store (docs/design/personal-brain.md): the team server's code for one person (`BRAIN_PERSONAL_OWNER`), in a slot of the runner's own next to any team's brain (`ambient-brain-personal.service`, port 18791, `/var/lib/ambient-brain-personal`, a system user `ambient-me` that only it runs as, so bots can't read it). The gateway reaches it through the runner like a team's brain (`computer://<host>/@personal`), and only on its person's behalf.
+
+- **One sync.** The apps' sync is `wiki/src/personal-sync.ts` over a `PagePort`; the store and a brain each implement it (the brain: pages in its git checkout, seq, writers and deletions in SQLite). Pages changed in the checkout some other way reach the devices as the server's.
+- **Where a person's pages are** is decided in one place, `PersonalWikis.for(uid)` (`users.personalBrain`, looked up on every call). The apps' API is the same either way; the personal worker keeps a brain current like the store, with that computer's Claude.
+- **Moving** is an admin's command, one person at a time: `admin personal brain <user>` starts the brain on their computer, copies every page with its writer and the store's seq (so devices pull nothing again), checks every hash, switches, and catches up; `--back` copies what changed back to the store. Only to a computer that's on (seen in the last 10 minutes) with runner 0.21.0 or newer. A personal repo is disconnected first.
+- **The store stays as the backup.** After each pass of the personal worker, what changed in each brain (pages and deletions) is written into the encrypted store (`backupBrain`, `users.personalBrain.backupSeq`), so a computer that dies takes no page with it; a backup more than a day old is a health alert (`brains:backup`).
 
 ## Deployments
 

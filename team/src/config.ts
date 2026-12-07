@@ -25,6 +25,8 @@ export interface TeamConfig {
   teamSecret: string | null;
   model: string;
   version: string;
+  /** A person's own brain: their account id (BRAIN_PERSONAL_OWNER); null for a team's. */
+  personalOwner: string | null;
 }
 
 function need(env: NodeJS.ProcessEnv, key: string): string {
@@ -68,5 +70,6 @@ export function loadTeamConfig(env: NodeJS.ProcessEnv = process.env): TeamConfig
     teamSecret: env.BRAIN_TEAM_SECRET || null,
     model: env.BRAIN_CONSOLIDATE_MODEL ?? "claude-haiku-4-5",
     version: env.BRAIN_VERSION ?? "0.1.0",
+    personalOwner: env.BRAIN_PERSONAL_OWNER || null,
   };
 }

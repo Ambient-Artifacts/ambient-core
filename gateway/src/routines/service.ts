@@ -159,6 +159,8 @@ export const HostInfo = z.object({
   claudeSignedIn: z.boolean().optional(),
   /** A team's computer: its team brain's version, and whether it answers there (runner 0.11.0 on). */
   teamBrain: z.object({ version: z.string().max(40), ok: z.boolean() }).optional(),
+  /** Its person's own brain: its version, and whether it answers there (runner 0.21.0 on). Kept, so a move can wait for it. */
+  personalBrain: z.object({ version: z.string().max(40), ok: z.boolean() }).optional(),
 });
 export type HostInfo = z.infer<typeof HostInfo>;
 
@@ -417,6 +419,12 @@ export interface TeamBrainSpec {
   slug: string;
   version: string;
   sha256: string;
+}
+
+/** A person's own brain on their computer (docs/design/personal-brain.md): the same bundle, for them only. */
+export interface PersonalBrainSpec extends TeamBrainSpec {
+  /** Their account: the brain answers only the gateway on their behalf. */
+  owner: string;
 }
 
 /** What a computer's sync gets: enough to write the systemd units. */
@@ -1190,7 +1198,7 @@ export class RoutineService {
   async sync(
     host: Host,
     info?: HostInfo,
-  ): Promise<{ computer: { id: string; name: string }; routines: HostRoutine[]; runner?: { version: string; sha256: string; signature?: string }; ambient: boolean; claude: string | null; openai: string | null; model: StoredModel | null; teamBrain: TeamBrainSpec | null }> {
+  ): Promise<{ computer: { id: string; name: string }; routines: HostRoutine[]; runner?: { version: string; sha256: string; signature?: string }; ambient: boolean; claude: string | null; openai: string | null; model: StoredModel | null; teamBrain: TeamBrainSpec | null; personalBrain: PersonalBrainSpec | null }> {
     const out = await this.d.control.m(api.routines.hostSync, { hostId: host.id as never, info: storedInfo(info), now: this.now() });
     if (!out) throw new RoutineError("unauthorized", "This computer was removed.", 401);
     if (info?.claudeSignedIn !== undefined) this.signedIn.set(host.id, info.claudeSignedIn);
@@ -1215,7 +1223,19 @@ export class RoutineService {
       model: (out as unknown as { model?: StoredModel | null }).model ?? null,
       // A team's computer runs the team's brain when the team has no server of its own.
       teamBrain: await this.teamBrain(host, info),
+      // Its person's own wiki, when they keep it on this computer (docs/design/personal-brain.md).
+      personalBrain: await this.personalBrain(host),
     };
+  }
+
+  /** The brain a person's computer runs for them: when their wiki lives (or is moving) there. */
+  private async personalBrain(host: Host): Promise<PersonalBrainSpec | null> {
+    if (!host.uid || !this.d.teamBundle) return null;
+    const user = await this.d.control.q(api.users.get, { uid: host.uid });
+    const pb = user?.personalBrain;
+    if (!pb || String(pb.hostId) !== host.id) return null;
+    const bundle = await this.d.teamBundle();
+    return { teamId: pb.brainId, teamName: `${user!.name}'s brain`.slice(0, 80), slug: "personal", owner: host.uid, version: bundle.version, sha256: bundle.sha256 };
   }
 
   /**

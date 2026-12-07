@@ -25,6 +25,7 @@ import { Voices } from "./voices.ts";
 import { interactionRouter } from "./oauth/interactions.ts";
 import { createProvider } from "./oauth/provider.ts";
 import { PersonalStore } from "./personal.ts";
+import { PersonalWikis, StoreWiki } from "./personal-wiki.ts";
 import { apnsSender, Notifier, type PushSender } from "./push.ts";
 import { PersonalRepos } from "./repos/personal.ts";
 import { LiveText } from "./bots/live.ts";
@@ -149,6 +150,9 @@ export function createApp(deps: AppDeps) {
   let relay: Relay = () => Promise.reject(new Error("the gateway is still starting"));
   const teamFetch = relayingFetch((host, req, ms) => relay(host, req, ms), deps.fetchImpl ?? fetch);
   const teams = new TeamLink(config.origin, config.signingKeys[0]!, teamFetch, (team) => revisions.teamChanged(team.id));
+  // Each person's wiki, wherever it is (the store, or a brain on their computer): every page read
+  // and write goes through here (personal-wiki.ts).
+  const wiki = new PersonalWikis(new StoreWiki(personal, control), { control, teams });
   const events = new EventHub(deps.revisionSource ?? new PollingRevisionSource(revisions, deps.revisionPollMs ?? 5_000));
   const microsoft = deps.microsoft ?? (config.microsoftClientIds?.length ? microsoftVerifier(config.microsoftClientIds) : undefined);
   const google = deps.google ?? (config.googleClientIds?.length ? googleVerifier(config.googleClientIds) : undefined);
@@ -165,7 +169,7 @@ export function createApp(deps: AppDeps) {
     : undefined;
   const provider: Provider = createProvider(config, directory, control);
   const verify = createBearerVerifier({ issuer: config.origin, signingKeys: config.signingKeys, directory, pats });
-  const sessions = new SessionService({ control, personal, directory, teams });
+  const sessions = new SessionService({ control, personal, wiki, directory, teams });
   const notifier = new Notifier({ control, send: deps.push ?? apnsSender(config.apns) });
   const runnerDir = deps.runnerDir ?? fileURLToPath(new URL("../../runner/", import.meta.url));
   // The team's brain for teams on their own computer (team-bundle.ts), built when first asked for.
@@ -224,12 +228,12 @@ export function createApp(deps: AppDeps) {
   routines.wakesFor = (r) => wakes.forRun(r);
   const userName = async (uid: string) => (await directory.user(uid))?.name;
   const readers: ReaderSource = {
-    personal: (uid) => personal.reader(uid),
-    personalTranscript: (uid, rawPath) => personal.transcript(uid, rawPath),
+    personal: (uid) => wiki.reader(uid),
+    personalTranscript: (uid, rawPath) => wiki.transcript(uid, rawPath),
     savePersonal: async (uid, path, content) => {
-      await personal.serverWrite(uid, [{ path, content }]);
+      await wiki.serverWrite(uid, [{ path, content }]);
     },
-    personalPage: (uid, path) => personal.readPage(uid, path),
+    personalPage: (uid, path) => wiki.readPage(uid, path),
     team: (team, uid) => (team.serverUrl ? teams.reader(team, uid) : undefined),
     logWork: (uid, spec) => sessions.writeNote(uid, spec),
     userName,
@@ -306,7 +310,7 @@ export function createApp(deps: AppDeps) {
   // The brain's upkeep and work-session notes, written by Claude on the person's own computer.
   const upkeep = new Upkeep({ routines, computers });
   // Teams and the person's own profile (people.ts): the app's routes and the AI apps' tools share it.
-  const people = new PeopleService({ control, directory, teams, codes: codeHasher, personal, microsoftConnect });
+  const people = new PeopleService({ control, directory, teams, codes: codeHasher, wiki, microsoftConnect });
   const upkeepFor = (uid: string) => upkeepOf({ control, upkeep }, uid);
   // Root commands Ambient asks for, run by the computer's runner after an approval (or at once on full access).
   const admin = new AdminService({ control, keys: routines.keys, routines, computers, notifier });
@@ -602,6 +606,7 @@ export function createApp(deps: AppDeps) {
       },
       origin: config.origin,
       personal,
+      wiki,
       teams,
       pats,
       repos,
@@ -651,5 +656,5 @@ export function createApp(deps: AppDeps) {
     if (!res.headersSent) res.status(500).json({ error: "server_error" });
   });
 
-  return { app, provider, control, directory, pairing, personal, pats, repos, sessions, routines, bots, ambient, decisions, heartbeat, folders, automations, revisions, events, live, notifier, teams, microsoftConnect, msteamsBots, turns: turnQueue };
+  return { app, provider, control, directory, pairing, personal, wiki, pats, repos, sessions, routines, bots, ambient, decisions, heartbeat, folders, automations, revisions, events, live, notifier, teams, microsoftConnect, msteamsBots, turns: turnQueue };
 }

@@ -131,4 +131,32 @@ describe("team repo", () => {
     // Connected again, to a repo that shares the wiki's history: still asked who keeps it.
     expect(await appCall(s, lena, "POST", "/v1/app/teams/acme/repo", { url, token: "t" })).toMatchObject({ status: 409, json: { error: "has_content" } });
   });
+
+  it("leaves a repo's own index files and log as they are, through every write", async () => {
+    const own = join(tmp, "own-index.git");
+    sh(["init", "-q", "--bare", "-b", "main", own]);
+    const work = clone(`file://${own}`, "own-index-work");
+    const files: Record<string, string> = {
+      "index.md": "# Our wiki\n\nStart with [people](people/_index.md).\n",
+      "log.md": "# Log\n\n## [2026-12-01] ingest | Something we did\n",
+      "people/_index.md": "# People\n\nEveryone we work with, and why they matter.\n\n- [Max](max.md): founder\n",
+      "people/max.md": "---\ntitle: Max\n---\n# Max\nFounder.\n",
+      "companies/ouros.md": "# Ouros\n",
+    };
+    for (const [p, t] of Object.entries(files)) {
+      execFileSync("mkdir", ["-p", join(work, p, "..")]);
+      writeFileSync(join(work, p), t);
+    }
+    sh(["add", "-A"], work);
+    sh(["commit", "-q", "-m", "our wiki"], work);
+    sh(["-c", "protocol.file.allow=always", "push", "-q", "origin", "HEAD:main"], work);
+    expect((await appCall(s, lena, "POST", "/v1/app/teams/acme/repo", { url: `file://${own}`, token: "t", existing: true })).json.repo).toMatchObject({ mode: "two-way", ownIndexes: true });
+    // A note goes in: committed and pushed, and the repo's index files, log and pages stay as written.
+    expect((await appCall(s, lena, "POST", "/v1/app/teams/acme/notes", note("N-OWNIDX-0001", "Kickoff"))).status).toBe(200);
+    const after = clone(`file://${own}`, "own-index-check");
+    for (const [p, t] of Object.entries(files)) expect(readFileSync(join(after, p), "utf8"), p).toBe(t);
+    expect(existsSync(join(after, "companies/_index.md"))).toBe(false);
+    expect(sh(["log", "--format=%s", "-1"], after)).toContain("Kickoff");
+    expect((await appCall(s, lena, "DELETE", "/v1/app/teams/acme/repo")).status).toBe(204);
+  });
 });

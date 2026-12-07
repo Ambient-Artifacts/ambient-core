@@ -11,7 +11,7 @@ import type { Directory, Team } from "./directory.ts";
 import { limiter } from "./limiter.ts";
 import { MAX_ABOUT, ME_PATH, writeAbout } from "./me.ts";
 import type { MicrosoftConnectFlow } from "./microsoft-connect.ts";
-import type { PersonalStore } from "./personal.ts";
+import type { PersonalWiki } from "./personal-wiki.ts";
 import { TeamServerError, type TeamLink } from "./teams.ts";
 import type { Reply } from "./team-admin.ts";
 
@@ -50,7 +50,7 @@ export class PeopleService {
       directory: Directory;
       teams: TeamLink;
       codes: CodeHasher;
-      personal: PersonalStore;
+      wiki: PersonalWiki;
       microsoftConnect?: Pick<MicrosoftConnectFlow, "start">;
       /** Whether new teams take a server from the pool (BRAIN_TEAM_POOL=true); read each time. */
       pool?: () => boolean;
@@ -223,7 +223,7 @@ export class PeopleService {
 
   /** What they wrote about themselves, and the page Claude's upkeep keeps from it. */
   async about(uid: string): Promise<{ about: string | null; page: { title: string; summary: string; updated: string; body: string } | null }> {
-    const text = await this.d.personal.readPage(uid, ME_PATH);
+    const text = await this.d.wiki.readPage(uid, ME_PATH);
     if (!text) return { about: null, page: null };
     const page = parsePage(text);
     return {
@@ -236,9 +236,9 @@ export class PeopleService {
   async setAbout(uid: string, raw: unknown): Promise<Reply> {
     const about = typeof raw === "string" ? raw.trim() : "";
     if (!about || about.length > MAX_ABOUT) return { status: 400, json: { error: "bad_request", message: `Write a few sentences, at most ${MAX_ABOUT} characters.` } };
-    const [user, prev] = await Promise.all([this.d.directory.user(uid), this.d.personal.readPage(uid, ME_PATH)]);
+    const [user, prev] = await Promise.all([this.d.directory.user(uid), this.d.wiki.readPage(uid, ME_PATH)]);
     const text = writeAbout(prev, about, user?.name ?? "", new Date().toISOString().slice(0, 10));
-    await this.d.personal.serverWrite(uid, [{ path: ME_PATH, content: text }]);
+    await this.d.wiki.serverWrite(uid, [{ path: ME_PATH, content: text }]);
     return { status: 200, json: { about, path: ME_PATH } };
   }
 

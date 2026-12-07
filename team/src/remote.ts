@@ -49,6 +49,12 @@ interface RemoteConfig {
   folder?: string;
   /** Files the repo had of its own when it was connected, which Ambient never writes. */
   keep?: string[];
+  /**
+   * The repo came with folder indexes of its own (`_index.md`) when it was connected two-way:
+   * they're its own, and Ambient writes and removes none (TeamWiki.write). Absent: the folder
+   * indexes are Ambient's, as before. (Its own index.md and log.md are in `keep`.)
+   */
+  ownIndexes?: boolean;
 }
 
 export type RemoteStatus = Omit<RemoteConfig, "token">;
@@ -114,9 +120,14 @@ export class TeamRemote {
     return this.config?.mode === "folder" ? (this.config.folder ?? DEFAULT_FOLDER) : null;
   }
 
-  /** Paths Ambient doesn't write in this wiki (the repo's own AGENTS.md or index.md). */
+  /** Paths Ambient doesn't write in this wiki (the repo's own AGENTS.md, index.md or log.md). */
   get keep(): string[] {
     return this.config?.keep ?? [];
+  }
+
+  /** The repo keeps its own folder indexes (see RemoteConfig.ownIndexes). */
+  get ownIndexes(): boolean {
+    return this.config?.ownIndexes === true;
   }
 
   status(): RemoteStatus | null {
@@ -169,6 +180,7 @@ export class TeamRemote {
     await forget();
     await g(["remote", "add", "origin", url]);
     let keep: string[] = [];
+    let ownIndexes = false;
     if (!info.empty) {
       await g(["fetch", "-q", "origin", info.branch], true);
       const shared = await g(["merge-base", "HEAD", "FETCH_HEAD"]).then(() => true, () => false);
@@ -187,7 +199,8 @@ export class TeamRemote {
             throw new GitError("This team's brain already has notes, which the repo would replace. Connect a repo another tool keeps to a new team.", "not_empty");
           }
         } else {
-          keep = ["AGENTS.md", "index.md"].filter((f) => files.includes(f));
+          keep = ["AGENTS.md", "index.md", "log.md"].filter((f) => files.includes(f));
+          ownIndexes = files.some((f) => f === "_index.md" || f.endsWith("/_index.md"));
           await g(["merge", "-q", "--allow-unrelated-histories", "-X", "theirs", "-m", "connect: the team's repo", "FETCH_HEAD"]).catch(async (err) => {
             await g(["merge", "--abort"]).catch(() => undefined);
             await forget();
@@ -207,7 +220,7 @@ export class TeamRemote {
     }
     if (mode === "two-way") await g(["push", "-q", "origin", `HEAD:refs/heads/${info.branch}`], true);
     const now = new Date().toISOString();
-    this.config = { url, token: remote.token, branch: info.branch, status: "ok", lastPushAt: mode === "two-way" ? now : null, lastPullAt: now, lastError: null, mode, keep, ...(folder ? { folder } : {}) };
+    this.config = { url, token: remote.token, branch: info.branch, status: "ok", lastPushAt: mode === "two-way" ? now : null, lastPullAt: now, lastError: null, mode, keep, ...(ownIndexes ? { ownIndexes } : {}), ...(folder ? { folder } : {}) };
     await this.save();
     return this.status()!;
   }

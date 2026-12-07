@@ -2,7 +2,16 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  blockParts,
+  frontmatterOf,
+  keepsEverything,
+  mergeAdoptedSides,
+  ownedByAmbient,
+  renderBlock,
+  withBlock,
   isPersonalPath,
+  refusePersonalPage,
+  tryMergeLiving,
   forgetNote,
   forgetNotes,
   mergeLiving,
@@ -329,5 +338,88 @@ describe("personal store paths", () => {
       expect(isPersonalPath(ok), ok).toBe(true);
     for (const bad of ["wiki/.md", "wiki/../x.md", "wiki/./x.md", "wiki//x.md", "wiki/.obsidian/x.md", "wiki/a\\b.md", "wiki/a\u0001.md", "wiki/x.txt", "raw/x.md", "raw/2026/10/a b.md", "other/x.md", "/wiki/x.md", "wiki.md", `wiki/${"a".repeat(400)}.md`])
       expect(isPersonalPath(bad), bad).toBe(false);
+  });
+});
+
+describe("tryMergeLiving with front matter that isn't YAML", () => {
+  const good = "---\ntitle: A\nupdate_mode: compiled\n---\n# A\n\n## Timeline\n- 2026-12-02: two\n";
+  const bad = "---\ntitle: A\nupdate_mode: compiled\ncompany: Acme (brand: X)\n---\n# A\n\n## Timeline\n- 2026-12-01: one\n";
+  it("merges nothing, on either side, so neither side's text is lost", () => {
+    expect(tryMergeLiving(bad, good)).toBeNull();
+    expect(tryMergeLiving(good, bad)).toBeNull();
+    expect(() => mergeLiving(good, bad)).toThrow();
+  });
+  it("merges as mergeLiving does when both sides parse", () => {
+    const other = "---\ntitle: A\nupdate_mode: compiled\n---\n# A\n\n## Timeline\n- 2026-12-03: three\n";
+    expect(tryMergeLiving(good, other)).toBe(mergeLiving(good, other));
+  });
+});
+
+describe("pages coming into a personal wiki", () => {
+  it("are refused for their path or size, and never for their front matter", () => {
+    expect(refusePersonalPage("wiki/People/Vera.md", "---\ncompany: Acme (brand: X)\n---\n# Vera\n")).toBeNull();
+    expect(frontmatterOf("---\ncompany: Acme (brand: X)\n---\n# Vera\n")).toEqual({});
+    expect(refusePersonalPage("wiki/.obsidian/x.md", "x")).toBe("bad_path");
+    expect(refusePersonalPage("wiki/big.md", "x".repeat(200_001))).toBe("too_large");
+    expect(refusePersonalPage("raw/2026/10/01JBRAW.md", "x".repeat(500_000))).toBeNull();
+  });
+});
+
+describe("pages Ambient didn't write (adopted.ts)", () => {
+  const theirs = "---\ntitle: Max\ncompany: vesalius-labs\nrelated: [../companies/ouros.md]\n# their comment\n---\n# Max Guerois\nFounder of [Ouros](../companies/ouros.md).\n\n## Background\n| a | b |\n|---|---|\n| 1 | 2 |\n\n## Timeline\nSome prose they keep here.\n- 2026-01-02: Met\n";
+  const block = renderBlock({ currentTruth: ["Runs Ouros."], sections: [{ heading: "Working on", bullets: ["The scan"] }], openQuestions: [], timeline: ["- 2026-12-05: Said hi ([note](../notes/x.md))"] }, "2026-12-07");
+
+  it("tells Ambient's own pages from someone else's", () => {
+    expect(ownedByAmbient({ update_mode: "compiled" }, "# A\n")).toBe(true);
+    expect(ownedByAmbient({ type: "note", id: "01JBRAWTRANSCRIPT0000000001" }, "")).toBe(true);
+    expect(ownedByAmbient({ generated_by: "ambient" }, "")).toBe(true);
+    expect(ownedByAmbient({ title: "Max" }, "# Max\n")).toBe(false);
+    expect(ownedByAmbient({ update_mode: "compiled" }, `# A\n${block}\n`)).toBe(false);
+  });
+
+  it("puts Ambient's block after the title and leaves every other byte, front matter included", () => {
+    const next = withBlock(theirs, block, "N1");
+    expect(next.startsWith("---\ntitle: Max\ncompany: vesalius-labs\nrelated: [../companies/ouros.md]\n# their comment\ncompiled_through: \"N1\"\n---\n# Max Guerois\n\n<!-- ambient:start")).toBe(true);
+    expect(next).toContain("<!-- ambient:end -->\nFounder of [Ouros](../companies/ouros.md).");
+    expect(keepsEverything(theirs, next)).toBe(true);
+    expect(blockParts(next)).toMatchObject({ currentTruth: ["Runs Ouros."], sections: [{ heading: "Working on", bullets: ["The scan"] }], timeline: ["- 2026-12-05: Said hi ([note](../notes/x.md))"] });
+    // Again: the block is replaced in place, compiled_through updated, nothing else moves.
+    const again = withBlock(next, renderBlock({ currentTruth: ["Runs Ouros, Paris."], sections: [], openQuestions: [], timeline: [] }, "2026-12-08"), "N2");
+    expect(again.match(/ambient:start/g)).toHaveLength(1);
+    expect(again).toContain('compiled_through: "N2"');
+    expect(again).not.toContain("N1");
+    expect(keepsEverything(theirs, again)).toBe(true);
+  });
+
+  it("catches any change outside the block", () => {
+    const next = withBlock(theirs, block, "N1");
+    expect(keepsEverything(theirs, next.replace("| 1 | 2 |", "| 1 | 3 |"))).toBe(false);
+    expect(keepsEverything(theirs, next.replace("[Ouros](../companies/ouros.md).", "Ouros."))).toBe(false);
+    expect(keepsEverything(theirs, next.replace("# their comment\n", ""))).toBe(false);
+    expect(keepsEverything(theirs, next.replace("Some prose they keep here.\n", ""))).toBe(false);
+  });
+
+  it("puts the block at the top of a page without a title, and keeps a page without front matter as it is", () => {
+    const plain = "Just text, [a link](x.md).\n";
+    const next = withBlock(plain, block, "N1");
+    expect(next.startsWith("<!-- ambient:start")).toBe(true);
+    expect(keepsEverything(plain, next)).toBe(true);
+  });
+
+  it("merges two sides of such a page without dropping a line, or not at all", () => {
+    const ambients = withBlock(theirs, block, "N1");
+    // They added a line in the repo; Ambient changed its block: their text, Ambient's block.
+    const edited = theirs.replace("## Background", "Lives in Paris.\n\n## Background");
+    const m = mergeAdoptedSides(edited, ambients, { ambient: "second" })!;
+    expect(m).toContain("Lives in Paris.");
+    expect(m).toContain("Runs Ouros.");
+    expect(keepsEverything(edited, m)).toBe(true);
+    // They changed a line and Ambient's side has the old one: unknown which is newer, unless
+    // Ambient's text is known unchanged since both last agreed.
+    const changed = theirs.replace("Founder of", "Co-founder of");
+    expect(mergeAdoptedSides(changed, ambients, { ambient: "second" })).toBeNull();
+    expect(mergeAdoptedSides(changed, ambients, { ambient: "second", unchangedOutside: "second" })).toContain("Co-founder of");
+    // Through tryMergeLiving too, for a page in people/ that Ambient didn't write.
+    expect(tryMergeLiving(edited, ambients, { ambient: "second" })).toBe(m);
   });
 });

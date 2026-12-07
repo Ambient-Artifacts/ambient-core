@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { bodyLinks, LocalReader, WikiStore } from "../src/index.ts";
+import { bodyLinks, fieldLinks, LocalReader, WikiStore } from "../src/index.ts";
 
 describe("bodyLinks", () => {
   it("resolves relative and root links to refs, and skips everything that isn't a page", () => {
@@ -42,5 +42,37 @@ describe("the store", () => {
     ]);
     expect((await reader.backlinks("people/anna")).map((b) => b.ref)).toEqual(["meetings/kickoff"]);
     expect(store.lint().issues.filter((i) => i.kind === "broken_link")).toEqual([]);
+  });
+});
+
+describe("fieldLinks and wikilinks", () => {
+  it("reads pages a wiki's own front-matter fields point to, however they name them", () => {
+    const fm = {
+      title: "Max",
+      tags: ["growth"],
+      related: ["../companies/ouros.md", "jonathan-kuo.md", "/strategy/vision.md"],
+      companies: ["vesalius-labs"],
+      sources: ["Talked to them in May", "https://example.com/x", "[[Call notes]]", "../meetings/2026-05-01-call.md"],
+      sources_nested: [["Board Deck"]],
+    };
+    const refs = fieldLinks("people/max.md", fm);
+    for (const r of ["companies/ouros", "people/jonathan-kuo", "strategy/vision", "companies/vesalius-labs", "people/Call notes", "meetings/2026-05-01-call", "people/Board Deck"]) expect(refs).toContain(r);
+    expect(refs.some((r) => r.includes("Talked"))).toBe(false);
+    expect(refs.some((r) => r.includes("example.com"))).toBe(false);
+    expect(fieldLinks("people/max.md", { related: ["../../outside.md", ".hidden/x.md"] })).toEqual([]);
+    // A personal store's refs drop its "wiki/" prefix.
+    expect(fieldLinks("wiki/people/max.md", { companies: ["ouros"] }, "wiki/")).toContain("companies/ouros");
+  });
+
+  it("reads [[wikilinks]] in the text", () => {
+    expect(bodyLinks("people/max.md", "Met at [[Board Meeting|the board]], see [[strategy/vision#goals]].")).toEqual(expect.arrayContaining(["people/Board Meeting", "Board Meeting", "strategy/vision"]));
+  });
+
+  it("puts them in the graph, only where the page exists, and lint doesn't call the rest broken", async () => {
+    const s = new WikiStore("team", "t1");
+    s.upsert("companies/ouros.md", "---\ntitle: Ouros\n---\n# Ouros\n");
+    s.upsert("people/max.md", "---\ntitle: Max\ncompanies: [ouros, nowhere]\nrelated: [../people/ghost.md]\n---\n# Max\n");
+    expect(await new LocalReader(s).links()).toEqual([{ src: "people/max", dst: "companies/ouros" }]);
+    expect(s.lint().counts.broken_link).toBe(0);
   });
 });

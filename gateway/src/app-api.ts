@@ -16,6 +16,7 @@ import { addressKey, inFlight, limiter } from "./limiter.ts";
 import { appStores, meetingBrief, waitingOn } from "./briefs.ts";
 import { localDay, validZone } from "./digest.ts";
 import type { PersonalStore } from "./personal.ts";
+import { BrainWiki, brainRepoStatus, type PersonalWikis } from "./personal-wiki.ts";
 import type { PersonalRepos } from "./repos/personal.ts";
 import { routineAppRoutes } from "./routines/route.ts";
 import { botAppRoutes } from "./bots/route.ts";
@@ -55,6 +56,8 @@ export interface AppApiDeps {
   access: AppAccess;
   pairing: Pairing;
   personal: PersonalStore;
+  /** Each person's wiki, wherever it is (personal-wiki.ts): every page read and write goes here. */
+  wiki: PersonalWikis;
   teams: TeamLink;
   pats: PatService;
   repos: PersonalRepos;
@@ -117,7 +120,7 @@ export function appApiRouter(d: AppApiDeps): Router {
   const r = express.Router();
   const settings = new SettingsService(d);
   // Teams and the person's own profile (people.ts), shared with the AI apps' tools.
-  const people = d.people ?? new PeopleService({ control: d.control, directory: d.directory, teams: d.teams, codes: d.codes, personal: d.personal, microsoftConnect: d.microsoftConnect });
+  const people = d.people ?? new PeopleService({ control: d.control, directory: d.directory, teams: d.teams, codes: d.codes, wiki: d.wiki, microsoftConnect: d.microsoftConnect });
   /** A service's answer as the route's response (204: no body). */
   const send = (res: Response, out: Reply) => {
     if (out.status === 204) res.status(204).end();
@@ -693,7 +696,7 @@ export function appApiRouter(d: AppApiDeps): Router {
       return;
     }
     const uid = uidOf(res);
-    const out = await d.personal.sync(uid, body.data.ops, body.data.since_seq, body.data.device_id);
+    const out = await d.wiki.sync(uid, body.data.ops, body.data.since_seq, body.data.device_id);
     // A recorded meeting's note arriving in the personal brain (a new note under wiki/notes/).
     if (d.onMeetingNote) {
       const rejected = new Set(out.rejected.map((r) => r.path));
@@ -711,7 +714,7 @@ export function appApiRouter(d: AppApiDeps): Router {
   // What the server holds (paths and hashes only): a device removes pages it synced before
   // that are gone here, e.g. deleted on another device before deletions were recorded.
   r.get("/v1/app/personal/paths", auth, async (_req, res) => {
-    res.json(await d.control.q(api.personal.paths, { uid: uidOf(res) as never }));
+    res.json(await d.wiki.paths(uidOf(res)));
   });
 
   // A wiki's index.md or a folder's _index.md, exactly as in its git repo (they're generated
@@ -735,7 +738,7 @@ export function appApiRouter(d: AppApiDeps): Router {
       reader = d.teams.reader(team, uid);
       title = `${team.name} wiki`;
     } else {
-      reader = await d.personal.reader(uid);
+      reader = await d.wiki.reader(uid);
       title = "Ambient wiki";
     }
     try {
@@ -754,8 +757,16 @@ export function appApiRouter(d: AppApiDeps): Router {
     }
   });
 
+  // The personal wiki's links as the server reads them (front matter, text, a wiki's own fields and
+  // [[wikilinks]]), to pages that exist: the apps add them to the graph they build on the device,
+  // so one set of link rules serves every wiki.
+  r.get("/v1/app/personal/links", auth, async (_req, res) => {
+    const reader = await d.wiki.reader(uidOf(res));
+    res.json({ links: reader.links ? await reader.links() : [] });
+  });
+
   r.get("/v1/app/personal/pages", auth, async (_req, res) => {
-    res.json(await d.personal.pages(uidOf(res)));
+    res.json(await d.wiki.pages(uidOf(res)));
   });
 
   // The personal wiki's own git repo (optional). Errors carry a sentence for the user.
@@ -772,13 +783,35 @@ export function appApiRouter(d: AppApiDeps): Router {
     throw err;
   };
 
+  // A person whose wiki is a brain on their computer connects the brain's own repo (like a team's);
+  // everyone else the store's mirror (repos/personal.ts).
+  const brainOf = async (uid: string) => {
+    const w = await d.wiki.for(uid);
+    return w instanceof BrainWiki ? w : null;
+  };
+  const brainRepo = async (res: Response, brain: BrainWiki, method: "GET" | "POST" | "DELETE", body?: { url: string; token: string; existing?: boolean }, wrap?: (repo: unknown) => unknown) => {
+    try {
+      const out = await brain.repo(uidOf(res), method, body);
+      if (out.status === 204) res.status(204).end();
+      else if (out.status === 200) res.json(wrap ? wrap(brainRepoStatus((out.json as { repo?: unknown }).repo)) : { repo: brainRepoStatus((out.json as { repo?: unknown }).repo) });
+      else res.status(out.status).json(out.json);
+    } catch (err) {
+      if (err instanceof TeamServerError) res.status(503).json({ error: "computer_unavailable", message: "Your computer, where your wiki is, isn't reachable right now." });
+      else throw err;
+    }
+  };
+
   r.get("/v1/app/repo", auth, async (_req, res) => {
+    const brain = await brainOf(uidOf(res));
+    if (brain) return brainRepo(res, brain, "GET");
     res.json({ repo: await d.repos.status(uidOf(res)) });
   });
 
   r.post("/v1/app/repo", auth, json, async (req, res) => {
     const url = typeof req.body?.url === "string" ? req.body.url : "";
     const token = typeof req.body?.token === "string" ? req.body.token : "";
+    const brain = await brainOf(uidOf(res));
+    if (brain) return brainRepo(res, brain, "POST", { url, token, existing: req.body?.existing === true });
     try {
       res.json({ repo: await d.repos.connect(uidOf(res), url, token, { existing: req.body?.existing === true }) });
     } catch (err) {
@@ -787,6 +820,9 @@ export function appApiRouter(d: AppApiDeps): Router {
   });
 
   r.post("/v1/app/repo/sync", auth, async (_req, res) => {
+    // A brain pulls its repo before every write and pushes after it; "sync now" shows where it stands.
+    const brain = await brainOf(uidOf(res));
+    if (brain) return brainRepo(res, brain, "GET", undefined, (repo) => ({ result: { exported: 0, imported: 0, merged: 0, commit: null, skipped: 0 }, repo }));
     try {
       res.json({ result: await d.repos.sync(uidOf(res)), repo: await d.repos.status(uidOf(res)) });
     } catch (err) {
@@ -795,6 +831,8 @@ export function appApiRouter(d: AppApiDeps): Router {
   });
 
   r.delete("/v1/app/repo", auth, async (_req, res) => {
+    const brain = await brainOf(uidOf(res));
+    if (brain) return brainRepo(res, brain, "DELETE");
     await d.repos.disconnect(uidOf(res));
     res.status(204).end();
   });
