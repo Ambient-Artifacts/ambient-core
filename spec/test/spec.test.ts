@@ -331,3 +331,11 @@ describe("personal store paths", () => {
       expect(isPersonalPath(bad), bad).toBe(false);
   });
 });
+
+describe("mergeLiving with front matter that isn't YAML", () => {
+  it("keeps the server's copy, never throws", () => {
+    const server = "---\ntitle: A\ncompany: Acme (brand: X)\n---\n# A\n\n## Timeline\n- 2026-12-01: one\n";
+    const phone = "---\ntitle: A\n---\n# A\n\n## Timeline\n- 2026-12-02: two\n";
+    expect(mergeLiving(server, phone)).toBe(server);
+  });
+});

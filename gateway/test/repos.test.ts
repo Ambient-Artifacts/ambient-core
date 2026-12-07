@@ -101,6 +101,8 @@ describe("personal repo", () => {
       "People/Max Guerois.md": page("Max Guerois", "Founder of Ouros."),
       "companies/ouros.md": page("Ouros", "GLP-1 telemedicine."),
       "Über uns.md": page("Über uns", "Wer wir sind."),
+      // Hand-written front matter that isn't YAML (a colon inside a value): it comes in all the same.
+      "People/Vera Vesal.md": "---\ntitle: Vera Vesal\ncompany: Acme Longevity Labs (brand: Acmeo)\n---\n# Vera Vesal\n",
       "notes/2026-12-01 Kickoff.md": page("Kickoff", "We started."),
       "index.md": "# Index\n- [Ouros](companies/ouros.md)\n",
       "companies/_index.md": "# Companies\n",
@@ -125,7 +127,7 @@ describe("personal repo", () => {
     });
     const r = await appCall(s, max.access_token, "POST", "/v1/app/repo", { url: own, token: "t", existing: true });
     expect(r.status, JSON.stringify(r.json)).toBe(200);
-    expect(r.json.repo).toMatchObject({ status: "ok", layout: "top", lastSync: { imported: 6, skipped: 3 } });
+    expect(r.json.repo).toMatchObject({ status: "ok", layout: "top", lastSync: { imported: 7, skipped: 3 } });
     const reasons = Object.fromEntries(((r.json.repo as { lastSync: { examples: { path: string; reason: string }[] } }).lastSync.examples).map((e) => [e.path, e.reason]));
     expect(reasons["index.md"]).toMatch(/own index/);
     expect(reasons["companies/_index.md"]).toMatch(/starting with _/);
@@ -134,7 +136,7 @@ describe("personal repo", () => {
     // The phone gets the repo's pages under wiki/, named as the repo names them.
     const pulled = await appCall(s, max.access_token, "POST", "/v1/app/personal/sync", { device_id: "mac", ops: [], since_seq: 0 });
     const paths = (pulled.json.changes as { path: string }[]).map((c) => c.path);
-    for (const p of ["wiki/People/Max Guerois.md", "wiki/companies/ouros.md", "wiki/Über uns.md", "wiki/notes/2026-12-01 Kickoff.md", "wiki/README.md", "wiki/AGENTS.md"]) expect(paths).toContain(p);
+    for (const p of ["wiki/People/Vera Vesal.md", "wiki/People/Max Guerois.md", "wiki/companies/ouros.md", "wiki/Über uns.md", "wiki/notes/2026-12-01 Kickoff.md", "wiki/README.md", "wiki/AGENTS.md"]) expect(paths).toContain(p);
     expect(paths).not.toContain("wiki/.obsidian/workspace.md");
 
     // Ambient's pages sit next to theirs, its own files under .ambient/; theirs are untouched.
@@ -152,9 +154,12 @@ describe("personal repo", () => {
     sh(["commit", "-qam", "edit"], edit);
     sh(["-c", "protocol.file.allow=always", "push", "-q", "origin", "HEAD:main"], edit);
     expect((await appCall(s, max.access_token, "POST", "/v1/app/repo/sync")).json.result).toMatchObject({ imported: 1 });
+    const bad = "---\ntitle: Notiz\nfirma: Acme (Marke: X)\n---\n# Notiz\n";
+    const up = await appCall(s, max.access_token, "POST", "/v1/app/personal/sync", { device_id: "mac", ops: [{ op: "upsert", path: "wiki/Ideen/Notiz.md", hash: sha(bad), content: bad, updated: "2026-12-07" }] });
+    expect(up.json).toMatchObject({ applied: 1, rejected: [] });
     const phone = page("Neue Idee", "Aus der App.");
     await appCall(s, max.access_token, "POST", "/v1/app/personal/sync", { device_id: "mac", ops: [{ op: "upsert", path: "wiki/Ideen/Neue Idee.md", hash: sha(phone), content: phone, updated: "2026-12-07" }] });
-    expect((await appCall(s, max.access_token, "POST", "/v1/app/repo/sync")).json.result).toMatchObject({ exported: 1, imported: 0 });
+    expect((await appCall(s, max.access_token, "POST", "/v1/app/repo/sync")).json.result).toMatchObject({ exported: 2, imported: 0 });
     expect(readFileSync(join(clone(own, "own-check2"), "Ideen/Neue Idee.md"), "utf8")).toBe(phone);
     // And then it's quiet.
     expect((await appCall(s, max.access_token, "POST", "/v1/app/repo/sync")).json.result).toMatchObject({ exported: 0, imported: 0, commit: null });

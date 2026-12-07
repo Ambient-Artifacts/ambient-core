@@ -92,8 +92,14 @@ const SERVER_OWNED = ["title", "summary", "aliases", "status", "compiled_through
  * `serverText` unchanged when the phone added nothing the server lacks.
  */
 export function mergeLiving(serverText: string, phoneText: string): string {
-  const server = parsePage(serverText);
-  const phone = parsePage(phoneText);
+  let server: ReturnType<typeof parsePage>, phone: ReturnType<typeof parsePage>;
+  try {
+    server = parsePage(serverText);
+    phone = parsePage(phoneText);
+  } catch {
+    // Front matter that isn't YAML (people write "company: Acme (brand: X)"): no merge, the server's copy stays.
+    return serverText;
+  }
   const have = new Set(splitCompiled(server.body).timeline);
   const extra = splitCompiled(phone.body).timeline.filter((l) => !have.has(l));
   if (extra.length === 0) return serverText;

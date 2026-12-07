@@ -1,7 +1,7 @@
 // Personal wikis: encrypted at rest in Convex, decrypted only here, in memory,
 // to answer a search or restore a phone. One in-memory index per user, rebuilt
 // when the user's sequence number moves.
-import { forgetNotes, isPersonalPath, mergeLiving, parsePage } from "@brain/spec";
+import { forgetNotes, isPersonalPath, mergeLiving, parsePageLenient } from "@brain/spec";
 import { LocalReader, WikiStore, type WikiReader } from "@brain/wiki";
 import { api, type Control } from "./control.ts";
 import {
@@ -126,7 +126,7 @@ export class PersonalStore {
         rejected.push({ path: o.path, reason: "hash_mismatch" });
         continue;
       }
-      const fm = parsePage(o.content).frontmatter;
+      const fm = parsePageLenient(o.content).frontmatter;
       if (fm.scope === "team") {
         // Team notes travel through the team inbox, never into the personal store.
         rejected.push({ path: o.path, reason: "team_scope" });
@@ -218,7 +218,7 @@ export class PersonalStore {
     const ops = pages.map((p) => {
       if (!PERSONAL_PATH.test(p.path) || p.path.includes("..")) throw new Error(`bad path ${p.path}`);
       const { iv, ciphertext } = encryptPage(dek, uid, p.path, p.content);
-      const updated = String(parsePage(p.content).frontmatter.updated ?? today).slice(0, 10);
+      const updated = String(parsePageLenient(p.content).frontmatter.updated ?? today).slice(0, 10);
       return { op: "upsert" as const, path: p.path, hash: sha256Hex(p.content), iv, ciphertext, updated };
     });
     let seq = 0;
