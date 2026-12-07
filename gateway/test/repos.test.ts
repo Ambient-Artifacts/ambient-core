@@ -359,6 +359,56 @@ describe("personal repo", () => {
     rmSync(into, { recursive: true, force: true });
   });
 
+  it("keeps both sides of a living page it can't merge, and one odd file never keeps the others out", async () => {
+    const annaPath = "wiki/people/anna-mueller.md";
+    // In the repo: Anna's front matter gets a line that isn't YAML, and her head is edited; a
+    // page too large for the wiki and an ordinary new page come along.
+    const dir = clone(url, "agent-yaml");
+    const theirs = readFileSync(join(dir, annaPath), "utf8").replace(/^---\n/, "---\ncompany: Acme Labs (brand: Acmeo)\n").replace(/^(# .+)$/m, "$1\n\nEdited in the repo.");
+    writeFileSync(join(dir, annaPath), theirs);
+    writeFileSync(join(dir, "wiki/topics/long.md"), `---\ntitle: Long\n---\n${"x".repeat(250_000)}\n`);
+    writeFileSync(join(dir, "wiki/topics/short.md"), "---\ntitle: Short\n---\n# Short\n");
+    sh(["add", "-A"], dir);
+    sh(["commit", "-q", "-m", "hand edits"], dir);
+    sh(["-c", "protocol.file.allow=always", "push", "-q", "origin", "HEAD:main"], dir);
+    // Meanwhile the phone adds a timeline line to Anna.
+    const pulled = await appCall(s, token, "POST", "/v1/app/personal/sync", { device_id: "iphone", ops: [], since_seq: 0 });
+    const stored = (pulled.json.changes as { path: string; content: string }[]).find((c) => c.path === annaPath)!.content;
+    const ours = stored.replace(/\n*$/, "\n- 2026-12-07: Called about the offer\n");
+    await appCall(s, token, "POST", "/v1/app/personal/sync", { device_id: "iphone", ops: [{ op: "upsert", path: annaPath, hash: sha(ours), content: ours, updated: "2026-12-07" }] });
+    const ambients = ((await appCall(s, token, "POST", "/v1/app/personal/sync", { device_id: "mac", ops: [], since_seq: 0 })).json.changes as { path: string; content: string }[]).find((c) => c.path === annaPath)!.content;
+
+    const res = await appCall(s, token, "POST", "/v1/app/repo/sync");
+    expect(res.status, JSON.stringify(res.json)).toBe(200);
+    const examples = (res.json.repo as { lastSync: { examples: { path: string; reason: string }[] } }).lastSync.examples;
+    expect(examples).toContainEqual({ path: annaPath, reason: expect.stringContaining("front matter isn't valid YAML") });
+    expect(examples).toContainEqual({ path: "wiki/topics/long.md", reason: "larger than 200 KB" });
+    // Neither side lost anything: the repo keeps its text, Ambient its own; the ordinary page came in.
+    const after = clone(url, "check-yaml");
+    expect(readFileSync(join(after, annaPath), "utf8")).toBe(theirs);
+    const now = (await appCall(s, token, "POST", "/v1/app/personal/sync", { device_id: "mac", ops: [], since_seq: 0 })).json.changes as { path: string; content: string }[];
+    expect(now.find((c) => c.path === annaPath)!.content).toBe(ambients);
+    expect(now.map((c) => c.path)).toContain("wiki/topics/short.md");
+    expect(now.map((c) => c.path)).not.toContain("wiki/topics/long.md");
+
+    // A phone sending a living page with such front matter over the server's copy: it's turned
+    // away (the phone keeps it and sends it again), never merged into a loss.
+    const broken = ambients.replace(/^---\n/, "---\ncompany: Acme Labs (brand: Acmeo)\n").replace(/\n*$/, "\n- 2026-12-08: Another call\n");
+    const up = await appCall(s, token, "POST", "/v1/app/personal/sync", { device_id: "ipad", ops: [{ op: "upsert", path: annaPath, hash: sha(broken), content: broken, updated: "2026-12-08" }] });
+    expect(up.json).toMatchObject({ applied: 0, rejected: [{ path: annaPath, reason: "unmergeable" }] });
+
+    // Fixed in the repo: the next sync merges both sides.
+    const fix = clone(url, "agent-yaml-fix");
+    writeFileSync(join(fix, annaPath), theirs.replace("company: Acme Labs (brand: Acmeo)\n", 'company: "Acme Labs (brand: Acmeo)"\n'));
+    sh(["commit", "-qam", "fix yaml"], fix);
+    sh(["-c", "protocol.file.allow=always", "push", "-q", "origin", "HEAD:main"], fix);
+    const fixed = await appCall(s, token, "POST", "/v1/app/repo/sync");
+    expect(fixed.json.result).toMatchObject({ merged: 1 });
+    const merged = readFileSync(join(clone(url, "check-yaml-fix"), annaPath), "utf8");
+    expect(merged).toContain("Edited in the repo.");
+    expect(merged).toContain("- 2026-12-07: Called about the offer");
+  });
+
   it("disconnects", async () => {
     expect((await appCall(s, token, "DELETE", "/v1/app/repo")).status).toBe(204);
     expect((await appCall(s, token, "GET", "/v1/app/repo")).json.repo).toBeNull();

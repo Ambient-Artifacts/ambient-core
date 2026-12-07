@@ -2,7 +2,10 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  frontmatterOf,
   isPersonalPath,
+  refusePersonalPage,
+  tryMergeLiving,
   forgetNote,
   forgetNotes,
   mergeLiving,
@@ -332,10 +335,26 @@ describe("personal store paths", () => {
   });
 });
 
-describe("mergeLiving with front matter that isn't YAML", () => {
-  it("keeps the server's copy, never throws", () => {
-    const server = "---\ntitle: A\ncompany: Acme (brand: X)\n---\n# A\n\n## Timeline\n- 2026-12-01: one\n";
-    const phone = "---\ntitle: A\n---\n# A\n\n## Timeline\n- 2026-12-02: two\n";
-    expect(mergeLiving(server, phone)).toBe(server);
+describe("tryMergeLiving with front matter that isn't YAML", () => {
+  const good = "---\ntitle: A\n---\n# A\n\n## Timeline\n- 2026-12-02: two\n";
+  const bad = "---\ntitle: A\ncompany: Acme (brand: X)\n---\n# A\n\n## Timeline\n- 2026-12-01: one\n";
+  it("merges nothing, on either side, so neither side's text is lost", () => {
+    expect(tryMergeLiving(bad, good)).toBeNull();
+    expect(tryMergeLiving(good, bad)).toBeNull();
+    expect(() => mergeLiving(good, bad)).toThrow();
+  });
+  it("merges as mergeLiving does when both sides parse", () => {
+    const other = "---\ntitle: A\n---\n# A\n\n## Timeline\n- 2026-12-03: three\n";
+    expect(tryMergeLiving(good, other)).toBe(mergeLiving(good, other));
+  });
+});
+
+describe("pages coming into a personal wiki", () => {
+  it("are refused for their path or size, and never for their front matter", () => {
+    expect(refusePersonalPage("wiki/People/Vera.md", "---\ncompany: Acme (brand: X)\n---\n# Vera\n")).toBeNull();
+    expect(frontmatterOf("---\ncompany: Acme (brand: X)\n---\n# Vera\n")).toEqual({});
+    expect(refusePersonalPage("wiki/.obsidian/x.md", "x")).toBe("bad_path");
+    expect(refusePersonalPage("wiki/big.md", "x".repeat(200_001))).toBe("too_large");
+    expect(refusePersonalPage("raw/2026/10/01JBRAW.md", "x".repeat(500_000))).toBeNull();
   });
 });

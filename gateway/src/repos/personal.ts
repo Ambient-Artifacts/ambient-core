@@ -18,7 +18,7 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
-import { isPersonalPath, mergeLiving } from "@brain/spec";
+import { refusalText, refusePersonalPage, tryMergeLiving } from "@brain/spec";
 import { agentsDoc, attention, checkRepoUrl, checkout, commitAndPush, git, GitError, HasContent, remoteInfo, indexFilesIn, renderIndexFiles, WikiStore, type GitOptions, type RemoteRepo } from "@brain/wiki";
 import { api, type Control } from "../control.ts";
 import type { PersonalStore } from "../personal.ts";
@@ -228,16 +228,28 @@ export class PersonalRepos {
           if (rh !== undefined) base[path] = rh;
           continue;
         }
-        if (r !== undefined && !isPersonalPath(path)) {
-          skipped.push({ path: layout.toRepo(path), reason: "a file name Ambient can't keep (hidden, or too long)" });
+        const refused = r !== undefined ? refusePersonalPage(path, r) : null;
+        if (refused) {
+          // Left out of the wiki, and never written over in the repo.
+          if (b !== undefined) base[path] = b;
+          skipped.push({ path: layout.toRepo(path), reason: refusalText(refused) });
           continue;
         }
         const repoChanged = rh !== b;
         const storeChanged = shash !== b;
+        // A living page both sides changed (or first met, in a repo with its own wiki) whose front
+        // matter isn't YAML can't be merged without losing one side's text: both stay as they
+        // are, and it's said, until the front matter is fixed.
+        const bothSides = r !== undefined && s !== undefined && ((layout.top && b === undefined) || (repoChanged && storeChanged));
+        if (bothSides && LIVING.test(path) && tryMergeLiving(r, s) === null) {
+          if (b !== undefined) base[path] = b;
+          skipped.push({ path: layout.toRepo(path), reason: "changed in the repo and in Ambient, and its front matter isn't valid YAML: fix it in the repo" });
+          continue;
+        }
         if (layout.top && b === undefined && r !== undefined && s !== undefined) {
           // First meeting of a page both sides have, in a repo with its own wiki: the repo's
           // text wins (its head and both timelines, for a living page), nothing is lost from it.
-          const m = LIVING.test(path) ? mergeLiving(r, s) : r;
+          const m = LIVING.test(path) ? tryMergeLiving(r, s)! : r;
           if (m !== r) writes.set(path, m);
           if (m !== s) imports.push({ path, content: m });
           base[path] = sha(m);
@@ -260,7 +272,7 @@ export class PersonalRepos {
           }
         } else if (r !== undefined && s !== undefined) {
           // Both changed. Living pages: the repo's head plus both timelines; otherwise Ambient wins.
-          const m = LIVING.test(path) ? mergeLiving(r, s) : s;
+          const m = LIVING.test(path) ? tryMergeLiving(r, s)! : s;
           writes.set(path, m);
           if (m !== s) imports.push({ path, content: m });
           base[path] = sha(m);
@@ -295,8 +307,9 @@ export class PersonalRepos {
       if (!layout.top) for (const p of await indexFilesIn(join(dir, "wiki"))) if (!generated.has(`wiki/${p}`)) await rm(join(dir, "wiki", p), { force: true });
       // The person's bots, as Ambient has them (one-way: an edit made in the repo is overwritten).
       const bots = this.bots ? await writeMirror(layout.top ? join(dir, OWN_DIR) : dir, await this.bots.files(uid)) : 0;
+      // The store first: if it fails, nothing has been pushed, and the next sync starts over.
+      if (imports.length) await this.personal.serverWrite(uid, imports, { skipRefused: true });
       const commit = await commitAndPush(dir, remote, branch, `Ambient: sync (${writes.size + deletes.size} out, ${imports.length} in${bots ? `, ${bots} bot files` : ""})`, this.opts);
-      if (imports.length) await this.personal.serverWrite(uid, imports);
 
       const report: SyncReport = {
         at: Date.now(),

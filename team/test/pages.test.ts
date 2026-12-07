@@ -280,6 +280,13 @@ describe("one page per person", () => {
     s.upsert("notes/x.md", text);
     expect(relinkPage(s.getByRef("notes/x")!, text, new Map([["people/ben", "people/ben-koch"]]))).toBeNull();
   });
+
+  it("leaves a hand-written page alone whose front matter isn't YAML, never throws", () => {
+    const s = new WikiStore("team", "t1");
+    const text = "---\ntitle: Vera\ncompany: Acme Labs (brand: Acmeo)\n---\n# Vera\n\n- Works with [Ben](ben.md)\n";
+    s.upsert("people/vera.md", text);
+    expect(relinkPage(s.getByRef("people/vera")!, text, new Map([["people/ben", "people/ben-koch"]]))).toBeNull();
+  });
 });
 
 describe("ingest", () => {

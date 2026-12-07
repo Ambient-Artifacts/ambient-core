@@ -92,14 +92,8 @@ const SERVER_OWNED = ["title", "summary", "aliases", "status", "compiled_through
  * `serverText` unchanged when the phone added nothing the server lacks.
  */
 export function mergeLiving(serverText: string, phoneText: string): string {
-  let server: ReturnType<typeof parsePage>, phone: ReturnType<typeof parsePage>;
-  try {
-    server = parsePage(serverText);
-    phone = parsePage(phoneText);
-  } catch {
-    // Front matter that isn't YAML (people write "company: Acme (brand: X)"): no merge, the server's copy stays.
-    return serverText;
-  }
+  const server = parsePage(serverText);
+  const phone = parsePage(phoneText);
   const have = new Set(splitCompiled(server.body).timeline);
   const extra = splitCompiled(phone.body).timeline.filter((l) => !have.has(l));
   if (extra.length === 0) return serverText;
@@ -109,6 +103,15 @@ export function mergeLiving(serverText: string, phoneText: string): string {
   frontmatter.updated = dates[1] || dates[0];
   frontmatter.pending_rewrite = extra.length;
   return renderPage({ frontmatter, body: `\n${appendTimeline(server.body, extra)}` });
+}
+
+/**
+ * mergeLiving, or null when either side's front matter isn't YAML: then neither side can be
+ * merged into the other without losing text, and the caller keeps both as they are.
+ */
+export function tryMergeLiving(serverText: string, phoneText: string): string | null {
+  if (parsePageLenient(serverText).error !== undefined || parsePageLenient(phoneText).error !== undefined) return null;
+  return mergeLiving(serverText, phoneText);
 }
 
 /**
