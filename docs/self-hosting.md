@@ -184,7 +184,7 @@ docker compose exec -T gateway admin repo you@example.com https://github.com/you
 docker compose exec -T gateway admin team repo acme https://github.com/acme/wiki.git < ~/repo-token.txt
 ```
 
-The repo must be empty, or already an Ambient wiki. A personal wiki syncs every 15 minutes; a team wiki pushes after every change and pulls before every write.
+The repo must be empty, or already an Ambient wiki; a repo with files of its own needs `--existing`. A personal repo with a wiki of its own outside `wiki/` is read from its top level, and Ambient's own files go under `.ambient/`. A personal wiki syncs every 15 minutes; a team wiki pushes after every change and pulls before every write.
 
 ## Routines
 

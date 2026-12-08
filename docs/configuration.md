@@ -64,6 +64,7 @@ The gateway (`gateway/src/server.ts`) and its jobs (`gateway/src/worker/cli.ts`)
 |---|---|---|
 | `BRAIN_SERVER_ID` | | A pool server's id: it waits until the gateway assigns it a team (`admin team create`), saves that to `team.json` and restarts as that team's server. |
 | `BRAIN_TEAM_ID`, `BRAIN_TEAM_NAME` | | Instead of `BRAIN_SERVER_ID`: a server set up by hand for one team (its Convex id). |
+| `BRAIN_PERSONAL_OWNER` | | A person's account id: the server is that person's own brain (their personal wiki on their computer, `/v1/personal/*`, only on their behalf), not a team's. The runner sets it in its personal slot ([architecture.md](architecture.md#a-personal-wiki-on-your-own-computer)). |
 | `BRAIN_GATEWAY_ISSUER` | required | The gateway's `BRAIN_ORIGIN`. Only tokens it signed are accepted. |
 | `BRAIN_GATEWAY_JWKS` | `$BRAIN_GATEWAY_ISSUER/oauth/jwks` | Where to fetch the gateway's public keys. The compose file uses the internal `http://gateway:8080/oauth/jwks`. |
 | `BRAIN_DATA_DIR` | `/srv/brain` (`/data` in Docker) | `wiki/` (the git repo), `raw/` (the server's copy of transcripts, outside git), `out/` (job results), `outbox/` (files waiting for the team's destinations), `team.json`, `remote.json`, `settings.json` (destinations, Microsoft 365 connection). |
