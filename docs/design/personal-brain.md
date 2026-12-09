@@ -36,6 +36,7 @@ The team server (`team/`) gains what the personal store does that a team server 
 - **Transcripts** (`raw/`), served to their owner only.
 - **Personal upkeep** stays in the gateway's personal worker, which already sends every model call to the person's own computer. It reads and writes through `PersonalWiki`, so it serves a brain as it serves the store; no second upkeep is built. (The brain's own nightly `consolidate` is a team's.)
 - **The repo**: a personal brain connects its repo the way a team brain does (`/v1/repo`): its git checkout *is* the wiki, read as it is. The store's repo mirror (`gateway/src/repos/personal.ts`, the "top" layout from #138) stays for store users only.
+- **Another repo**: connecting a repo that shares no history with the wiki makes it the wiki, for a team or a person alike. The pages the old repo brought in leave (the old repo still has them). Ambient's own records (notes, sessions, transcripts, decisions, `me`) stay and go into the new one; the app's "this repo has files" question says how many leave (#150).
 - **Access**: only its owner's tokens (the gateway signs them for that person and that brain, `purpose` as for teams). No team member, admin or bot of a team reaches it.
 
 ## Several brains on one computer
