@@ -197,7 +197,7 @@ describe("tools", () => {
 
   it("a team-only token saves notes to the team wiki, right away", async () => {
     const client = await mcpClient(`${s.origin}/t/acme/mcp`, lenaTeam);
-    const r = await client.callTool({ name: "save_note", arguments: { title: "Hosting notes", content: "The website runs behind a CDN.", related: ["team:acme:orgs/bergmann-logistik"], project: "none" } });
+    const r = await client.callTool({ name: "save_note", arguments: { title: "Hosting notes", content: "The website runs behind a CDN.", related: ["team:acme:orgs/bergmann-logistik"], project: "none", about: "work" } });
     expect(r.isError).toBeFalsy();
     const saved = r.structuredContent as { id: string; path: string; team: string };
     expect(saved).toMatchObject({ team: "acme", path: expect.stringMatching(/notes\/.*hosting-notes.*\.md$/) });
@@ -249,13 +249,13 @@ describe("private projects and sharing a personal note later", () => {
       const shared = await client.callTool({ name: "share_with_team", arguments: { id: NOTE, team: "acme", project } });
       expect(shared.isError, project).toBe(true);
       expect(text(shared)).toContain("is a private project: nothing from it goes to a team");
-      const logged = await client.callTool({ name: "log_work", arguments: { title: "Payroll", summary: "Checked the payroll.", share_with_team: "acme", project } });
+      const logged = await client.callTool({ name: "log_work", arguments: { title: "Payroll", summary: "Checked the payroll.", share_with_team: "acme", project, about: "work" } });
       expect(logged.isError, project).toBe(true);
       const corrected = await client.callTool({ name: "suggest_correction", arguments: { wrong: "x", right: "y", team: "acme", project } });
       expect(corrected.isError, project).toBe(true);
     }
     // Personal work in a private project is fine.
-    const personal = await client.callTool({ name: "log_work", arguments: { title: "Payroll", summary: "Checked the payroll.", project: "HR - Privat" } });
+    const personal = await client.callTool({ name: "log_work", arguments: { title: "Payroll", summary: "Checked the payroll.", project: "HR - Privat", about: "work" } });
     expect(personal.isError).toBeFalsy();
     // Without saying which project, nothing goes to a team either.
     expect(text(await client.callTool({ name: "share_with_team", arguments: { id: NOTE, team: "acme" } }))).toContain("Say which Claude project");
@@ -264,7 +264,7 @@ describe("private projects and sharing a personal note later", () => {
 
   it("a team-only connection refuses a note from a private project too", async () => {
     const client = await mcpClient(`${s.origin}/t/acme/mcp`, lenaTeam);
-    const r = await client.callTool({ name: "save_note", arguments: { title: "Salaries", content: "x", project: "Privat" } });
+    const r = await client.callTool({ name: "save_note", arguments: { title: "Salaries", content: "x", project: "Privat", about: "work" } });
     expect(r.isError).toBe(true);
     await client.close();
   });
