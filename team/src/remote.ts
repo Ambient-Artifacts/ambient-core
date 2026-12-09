@@ -11,7 +11,9 @@
 //              in TeamWiki.write, not left to the writer.
 // A repo with files of its own is connected only once someone has seen what's in it
 // (`existing`). Then, two-way, Ambient never overwrites the repo's own AGENTS.md or index.md
-// (`keep`). The token lives only on this server, in a file only the service user can read, and
+// (`keep`). Connecting a different repo makes that repo the wiki: the pages the old one brought
+// in leave (`fromRepo`), and what Ambient keeps itself (notes, sessions, transcripts, decisions)
+// stays and goes into the new one. The token lives only on this server, in a file only the service user can read, and
 // sealed there with BRAIN_TEAM_SECRET (from the env file, not the data directory) when it's set,
 // so a backup or copy of the data alone doesn't hand out push access to the team's repo.
 import { readFile, rm, writeFile } from "node:fs/promises";
@@ -55,12 +57,45 @@ interface RemoteConfig {
    * indexes are Ambient's, as before. (Its own index.md and log.md are in `keep`.)
    */
   ownIndexes?: boolean;
+  /**
+   * Two-way: the files that came in from the repo (its files when it was connected, and the ones
+   * its commits added since), as opposed to what Ambient wrote. They leave when a different repo
+   * is connected. Absent: connected before this was kept (see `fromRepoFallback`).
+   */
+  fromRepo?: string[];
 }
 
-export type RemoteStatus = Omit<RemoteConfig, "token">;
+export type RemoteStatus = Omit<RemoteConfig, "token" | "fromRepo">;
+
+/** The repo the wiki was connected to before it was disconnected, kept for the next connect. */
+interface PreviousRepo {
+  url: string;
+  fromRepo?: string[];
+}
+
+/**
+ * What Ambient keeps itself in a brain, whichever repo it's connected to: the records it made
+ * (notes, work sessions, transcripts, decisions, a person's `me`) and its AGENTS.md. Everything
+ * else is the wiki's pages, which belong to the repo.
+ */
+export function ambientsOwn(path: string): boolean {
+  return /^(notes|sessions|raw|decisions)\//.test(path) || path === "me.md" || path === "AGENTS.md";
+}
+
+/** For a repo connected before `fromRepo` was kept: every file but Ambient's own came from it. */
+export function fromRepoFallback(tracked: string[]): string[] {
+  return tracked.filter((f) => !ambientsOwn(f) && !f.startsWith("."));
+}
+
+/** The pages that leave when a different repo is connected, as a sentence for the "connect it?" question. */
+function leavingText(n: number, from: string): string {
+  return ` The ${n} ${n === 1 ? "page" : "pages"} from ${from} leave the wiki; notes, work sessions and transcripts stay.`;
+}
 
 export class TeamRemote {
   private config: RemoteConfig | null = null;
+  /** While connecting: the head before the old repo's pages were taken out. */
+  private undo: string | null = null;
 
   private key: Sealer | null;
 
@@ -132,12 +167,24 @@ export class TeamRemote {
 
   status(): RemoteStatus | null {
     if (!this.config) return null;
-    const { token: _token, ...rest } = this.config;
+    const { token: _token, fromRepo: _fromRepo, ...rest } = this.config;
     return rest;
   }
 
   private get remote(): RemoteRepo {
     return { url: this.config!.url, token: this.config!.token };
+  }
+
+  private get previousFile(): string {
+    return `${this.file}.previous`;
+  }
+
+  private async previous(): Promise<PreviousRepo | null> {
+    try {
+      return JSON.parse(await readFile(this.previousFile, "utf8")) as PreviousRepo;
+    } catch {
+      return null;
+    }
   }
 
   private async save(): Promise<void> {
@@ -181,15 +228,36 @@ export class TeamRemote {
     await g(["remote", "add", "origin", url]);
     let keep: string[] = [];
     let ownIndexes = false;
+    // The repo the wiki was a copy of until now: connected (another url), or disconnected before.
+    const before = this.config ? { url: this.config.url, fromRepo: this.config.fromRepo } : await this.previous();
+    let fromRepo: string[] = [];
     if (!info.empty) {
       await g(["fetch", "-q", "origin", info.branch], true);
       const shared = await g(["merge-base", "HEAD", "FETCH_HEAD"]).then(() => true, () => false);
       const files = (await g(["ls-tree", "-r", "--name-only", "FETCH_HEAD"])).split("\n").filter(Boolean);
+      // Another repo than the one the wiki was: its pages give way to this one's (two-way; a repo
+      // another tool keeps replaces the wiki whole, below).
+      const leaving = !shared && !adopt && before ? await this.leaving(before) : [];
       // Shared history is a reconnect, but not a way to keep it: the repo may be one another tool
       // keeps. Until someone says how (a mode, or `existing`), ask, as for any repo with files.
       if (!opts.existing && (!shared || opts.mode === undefined)) {
         await forget();
-        throw HasContent.of(files);
+        throw HasContent.of(files, leaving.length ? leavingText(leaving.length, repoName(before!.url)) : "");
+      }
+      if (shared) fromRepo = before?.url === url ? (before.fromRepo ?? []) : [];
+      else fromRepo = files;
+      if (leaving.length) {
+        const head = (await g(["rev-parse", "HEAD"])).trim();
+        try {
+          for (let i = 0; i < leaving.length; i += 200) await g(["rm", "-q", "--ignore-unmatch", "--", ...leaving.slice(i, i + 200)]);
+          await g(["commit", "-q", "-m", `The wiki is now ${repoName(url)}: ${leaving.length} pages from ${repoName(before!.url)} leave`]);
+        } catch (err) {
+          await g(["reset", "-q", "--hard", head]).catch(() => undefined);
+          await forget();
+          throw err;
+        }
+        // If the merge below fails, the wiki is put back as it was.
+        this.undo = head;
       }
       if (!shared) {
         if (adopt) {
@@ -203,9 +271,12 @@ export class TeamRemote {
           ownIndexes = files.some((f) => f === "_index.md" || f.endsWith("/_index.md"));
           await g(["merge", "-q", "--allow-unrelated-histories", "-X", "theirs", "-m", "connect: the team's repo", "FETCH_HEAD"]).catch(async (err) => {
             await g(["merge", "--abort"]).catch(() => undefined);
+            if (this.undo) await g(["reset", "-q", "--hard", this.undo]).catch(() => undefined);
+            this.undo = null;
             await forget();
             throw err;
           });
+          this.undo = null;
         }
       }
       if (adopt) {
@@ -220,8 +291,9 @@ export class TeamRemote {
     }
     if (mode === "two-way") await g(["push", "-q", "origin", `HEAD:refs/heads/${info.branch}`], true);
     const now = new Date().toISOString();
-    this.config = { url, token: remote.token, branch: info.branch, status: "ok", lastPushAt: mode === "two-way" ? now : null, lastPullAt: now, lastError: null, mode, keep, ...(ownIndexes ? { ownIndexes } : {}), ...(folder ? { folder } : {}) };
+    this.config = { url, token: remote.token, branch: info.branch, status: "ok", lastPushAt: mode === "two-way" ? now : null, lastPullAt: now, lastError: null, mode, keep, ...(ownIndexes ? { ownIndexes } : {}), ...(folder ? { folder } : {}), ...(mode === "two-way" ? { fromRepo } : {}) };
     await this.save();
+    await rm(this.previousFile, { force: true });
     return this.status()!;
   }
 
@@ -246,8 +318,21 @@ export class TeamRemote {
 
   async disconnect(): Promise<void> {
     await git(["remote", "remove", "origin"], { cwd: this.wikiDir, ...this.opts }).catch(() => undefined);
+    // Remembered, so a different repo connected later replaces this one's pages (see connect).
+    if (this.config && this.mode === "two-way") {
+      const prev: PreviousRepo = { url: this.config.url, ...(this.config.fromRepo ? { fromRepo: this.config.fromRepo } : {}) };
+      await writeFile(this.previousFile, JSON.stringify(prev), { mode: 0o600 });
+    }
     await rm(this.file, { force: true });
     this.config = null;
+  }
+
+  /** The wiki's files that came from `from` (or, not known, everything but Ambient's own) and are still here. */
+  private async leaving(from: PreviousRepo): Promise<string[]> {
+    const tracked = (await git(["ls-files"], { cwd: this.wikiDir, ...this.opts })).split("\n").filter(Boolean);
+    if (!from.fromRepo) return fromRepoFallback(tracked);
+    const here = new Set(tracked);
+    return from.fromRepo.filter((f) => here.has(f) && !ambientsOwn(f));
   }
 
   /**
@@ -263,6 +348,11 @@ export class TeamRemote {
         await git(["reset", "-q", "--hard", "FETCH_HEAD"], { cwd: this.wikiDir, ...this.opts });
       } else {
         await git(["pull", "-q", "--rebase", "origin", this.config.branch], { cwd: this.wikiDir, remote: this.remote, ...this.opts });
+        // Files the repo's commits added are the repo's (Ambient's own commits were in `before`).
+        if (this.config.fromRepo) {
+          const added = (await git(["diff", "--name-only", "--diff-filter=A", before, "HEAD"], { cwd: this.wikiDir, ...this.opts })).split("\n").filter(Boolean);
+          if (added.length) this.config.fromRepo = [...new Set([...this.config.fromRepo, ...added])];
+        }
       }
       await this.record(true, "pull");
     } catch (err) {
@@ -288,4 +378,10 @@ export class TeamRemote {
       await this.record(false, "push", (err as Error).message);
     }
   }
+}
+
+/** A repo's name for people: "acme/wiki" from its URL. */
+function repoName(url: string): string {
+  const parts = url.replace(/\.git$/, "").split("/").filter(Boolean);
+  return parts.slice(-2).join("/") || url;
 }

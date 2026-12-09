@@ -77,13 +77,15 @@ export class HasContent extends GitError {
   constructor(
     readonly files: number,
     readonly sample: string[],
+    /** More to say before connecting it: what leaves the wiki (a different repo than before). */
+    more = "",
   ) {
-    super(`This repo already has ${files} ${files === 1 ? "file" : "files"} of its own.`, "has_content");
+    super(`This repo already has ${files} ${files === 1 ? "file" : "files"} of its own.${more}`, "has_content");
   }
 
   /** From the repo's file list, with a sample that shows what's in it (see sampleFiles). */
-  static of(files: string[]): HasContent {
-    return new HasContent(files.length, sampleFiles(files));
+  static of(files: string[], more = ""): HasContent {
+    return new HasContent(files.length, sampleFiles(files), more);
   }
 }
 
