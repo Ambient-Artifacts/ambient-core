@@ -80,7 +80,7 @@ export class PersonalStore {
         return out;
       },
       all: async () => {
-        const { seq, pages } = await this.control.q(api.personal.list, { uid: u });
+        const { seq, pages } = await this.rows(uid);
         return { seq, pages: pages.map((p) => ({ path: p.path, hash: p.hash, updated: p.updated, content: decryptPage(key, uid, p.path, p.iv, p.ciphertext) })) };
       },
       apply: async (ops, origin) => {
@@ -184,8 +184,27 @@ export class PersonalStore {
   /** Every page and transcript with who wrote it last: what a move to a brain takes over (personal-move.ts). */
   async export(uid: string): Promise<{ seq: number; pages: { path: string; hash: string; content: string; updated: string; origin: string }[] }> {
     const dek = await this.dataKey(uid);
-    const { seq, pages } = await this.control.q(api.personal.list, { uid: uid as never });
+    const { seq, pages } = await this.rows(uid);
     return { seq, pages: pages.map((p) => ({ path: p.path, hash: p.hash, updated: p.updated, origin: p.origin, content: decryptPage(dek, uid, p.path, p.iv, p.ciphertext) })) };
+  }
+
+  /**
+   * Every stored page (encrypted), read a part at a time (personal.listPart): one Convex call reads
+   * at most 16 MB, less than a wiki brought in from a repo can hold. `contents: false`: paths and
+   * hashes only. The seq is the one before the first part, so a change while reading is pulled again.
+   */
+  async rows(uid: string, opts: { contents?: boolean } = {}) {
+    const pages: { path: string; hash: string; iv: string; ciphertext: string; updated: string; origin: string }[] = [];
+    let seq: number | null = null;
+    let after: string | undefined;
+    for (let i = 0; i < 10_000; i++) {
+      const part = await this.control.q(api.personal.listPart, { uid: uid as never, ...(after !== undefined ? { after } : {}), contents: opts.contents ?? true });
+      seq ??= part.seq;
+      pages.push(...part.pages);
+      if (part.next === null) break;
+      after = part.next;
+    }
+    return { seq: seq ?? 0, pages };
   }
 
   /** All pages decrypted, for "restore from cloud" on a new phone. */
