@@ -49,8 +49,9 @@ export class StoreWiki implements PersonalWiki {
   pages(uid: string) {
     return this.store.pages(uid);
   }
-  paths(uid: string): Promise<unknown> {
-    return this.control.q(api.personal.paths, { uid: uid as never });
+  async paths(uid: string): Promise<unknown> {
+    const { seq, pages } = await this.store.rows(uid, { contents: false });
+    return { seq, paths: pages.map((p) => ({ path: p.path, hash: p.hash })) };
   }
   seq(uid: string): Promise<number> {
     return this.control.q(api.personal.seq, { uid: uid as never });

@@ -448,3 +448,32 @@ describe("voice fingerprints", () => {
     expect(await ofTeam(tom)).toBeNull();
   });
 });
+
+describe("a personal wiki bigger than one Convex call reads", () => {
+  it("is listed a part at a time, and pulled by a device a part at a time", async () => {
+    const { t, uid } = await setup();
+    // 15 transcripts of 600 KB (about 9 MB) and 3 small pages: more than one part holds.
+    const big = "x".repeat(600_000);
+    const ops = [
+      ...Array.from({ length: 15 }, (_, i) => ({ op: "upsert" as const, path: `raw/2026/12/T${String(i).padStart(4, "0")}.md`, hash: `h${i}`, iv: "iv", ciphertext: big, updated: "2026-12-08" })),
+      ...["a", "b", "c"].map((n) => ({ op: "upsert" as const, path: `wiki/topics/${n}.md`, hash: n, iv: "iv", ciphertext: "ct", updated: "2026-12-08" })),
+    ];
+    for (const o of ops) await t.mutation(api.personal.apply, { secret, uid, ops: [o], origin: "device:A" });
+    const first = await t.query(api.personal.listPart, { secret, uid });
+    expect(first.next).not.toBeNull();
+    expect(first.pages.length).toBeLessThan(18);
+    const second = await t.query(api.personal.listPart, { secret, uid, after: first.next! });
+    expect(second.next).toBeNull();
+    expect([...first.pages, ...second.pages].map((p) => p.path)).toEqual(ops.map((o) => o.path).sort());
+    // Paths only: nothing of the pages' contents comes back.
+    const bare = await t.query(api.personal.listPart, { secret, uid, contents: false });
+    expect(bare.pages.every((p) => p.ciphertext === "")).toBe(true);
+    // Another device pulling everything: a part, then the rest from where it stopped.
+    const pull = await t.query(api.personal.changedSince, { secret, uid, since: 0, device: "device:B" });
+    expect(pull.through).not.toBeNull();
+    expect(pull.pages.length).toBeLessThan(18);
+    const rest = await t.query(api.personal.changedSince, { secret, uid, since: pull.through!, device: "device:B" });
+    expect(rest.through).toBeNull();
+    expect(pull.pages.length + rest.pages.length).toBe(18);
+  });
+});

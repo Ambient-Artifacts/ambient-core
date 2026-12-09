@@ -49,6 +49,33 @@ export const list = query({
   },
 });
 
+/**
+ * A person's pages a part at a time, by path after `after`: a Convex function reads at most 16 MB,
+ * and a wiki brought in from someone's repo is bigger than that (thousands of pages). Stops after
+ * about BYTES_PER_CALL of pages; `next` is where the following call starts (null: that was all).
+ */
+const BYTES_PER_CALL = 8_000_000;
+export const listPart = query({
+  args: { ...secretArg, uid: v.id("users"), after: v.optional(v.string()), contents: v.optional(v.boolean()) },
+  handler: async (ctx, { secret, uid, after, contents = true }) => {
+    assertService(secret);
+    const user = await ctx.db.get(uid);
+    const pages = [];
+    let bytes = 0;
+    let next: string | null = null;
+    const rows = ctx.db.query("personalPages").withIndex("by_user_path", (q) => (after !== undefined ? q.eq("userId", uid).gt("path", after) : q.eq("userId", uid)));
+    for await (const p of rows) {
+      if (pages.length && (bytes > BYTES_PER_CALL || pages.length >= 2000)) {
+        next = pages[pages.length - 1]!.path;
+        break;
+      }
+      bytes += p.ciphertext.length + p.path.length;
+      pages.push(contents ? { path: p.path, hash: p.hash, iv: p.iv, ciphertext: p.ciphertext, updated: p.updated, origin: p.origin ?? "phone" } : { path: p.path, hash: p.hash, iv: "", ciphertext: "", updated: p.updated, origin: p.origin ?? "phone" });
+    }
+    return { seq: user?.personalSeq ?? 0, pages, next };
+  },
+});
+
 /** Every page's path and hash, no content: a device checks what it has against this. */
 export const paths = query({
   args: { ...secretArg, uid: v.id("users") },
@@ -145,10 +172,19 @@ export const changedSince = query({
   handler: async (ctx, { secret, uid, since, device }) => {
     assertService(secret);
     const LIMIT = 500;
-    const pages = await ctx.db
-      .query("personalPages")
-      .withIndex("by_user_seq", (q) => q.eq("userId", uid).gt("seq", since))
-      .take(LIMIT);
+    // At most LIMIT pages, and stopped once about BYTES_PER_CALL are read (big pages, a wiki just
+    // brought in from a repo): `through` then says where the device carries on.
+    const pages = [];
+    let bytes = 0;
+    let cut = false;
+    for await (const p of ctx.db.query("personalPages").withIndex("by_user_seq", (q) => q.eq("userId", uid).gt("seq", since))) {
+      if (pages.length >= LIMIT || (pages.length && bytes > BYTES_PER_CALL)) {
+        cut = true;
+        break;
+      }
+      bytes += p.ciphertext.length;
+      pages.push(p);
+    }
     const tombs = device
       ? await ctx.db
           .query("personalTombstones")
@@ -156,7 +192,7 @@ export const changedSince = query({
           .take(LIMIT)
       : [];
     const mine = (origin: string | undefined) => (device ? (origin ?? "phone") === device : (origin ?? "phone") !== "server");
-    const full = [pages.length === LIMIT ? pages[pages.length - 1]!.seq : Infinity, tombs.length === LIMIT ? tombs[tombs.length - 1]!.seq : Infinity];
+    const full = [cut ? pages[pages.length - 1]!.seq : Infinity, tombs.length === LIMIT ? tombs[tombs.length - 1]!.seq : Infinity];
     const through = Math.min(...full);
     const within = (seq: number) => seq <= through;
     return {
