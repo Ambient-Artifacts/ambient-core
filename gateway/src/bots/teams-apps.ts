@@ -773,6 +773,9 @@ export class TeamsApps {
       await this.put(owner, APP, routineId, app);
     }
     const kind = a.conversation.conversationType ?? (a.channelData?.channel ? "channel" : a.conversation.isGroup ? "groupChat" : "personal");
+    // What arrived, never what it says: enough to tell whether a message reached the app at all.
+    const thread = a.conversation.id.split(";messageid=")[1];
+    console.log(`[teams] ${app.name}: ${a.type} in a ${kind}${mentionsIt(a) ? ", mentioned" : ""}${a.value ? ", a card's button" : ""}${thread ? ` (thread ${thread})` : ""}`);
     const client = this.client(app);
     if (routineId === AMB) return this.onAmbActivity(owner, app, client, a, kind);
     if (a.type === "conversationUpdate") {
@@ -792,7 +795,7 @@ export class TeamsApps {
       await this.onCardAnswer(owner, routineId, app, a, submit);
       return;
     }
-    const mentioned = (a.entities ?? []).some((e) => e.type === "mention" && e.mentioned?.id === a.recipient.id);
+    const mentioned = mentionsIt(a);
     const [conv, root] = a.conversation.id.split(";messageid=") as [string, string | undefined];
     const underOwnPost = kind === "channel" && !mentioned && !!root && (app.posts ?? []).some((p) => p.conv === conv && p.id === root);
     // A reply where its question waits (the chat, or the card's thread) answers it.
@@ -945,7 +948,7 @@ export class TeamsApps {
       return;
     }
     if (a.type !== "message" || a.from.id === a.recipient.id) return;
-    const mentioned = (a.entities ?? []).some((e) => e.type === "mention" && e.mentioned?.id === a.recipient.id);
+    const mentioned = mentionsIt(a);
     const submit = decisionSubmit(a.value);
     const correction = correctionChoice(a.value);
     if (kind !== "personal" && !mentioned && !submit && !correction) return;
@@ -955,6 +958,7 @@ export class TeamsApps {
     const [conv, root] = a.conversation.id.split(";messageid=") as [string, string | undefined];
     const target = kind === "channel" ? `${conv};messageid=${root ?? a.id}` : a.conversation.id;
     if (!account) {
+      console.log(`[teams] ${app.name}: no Ambient account for this person (${email ? "Teams gave an email" : "Teams gave no email"})`);
       const warnKey = `amb:${a.from.aadObjectId ?? a.from.id}`;
       if (!this.warned.has(warnKey)) {
         this.warned.add(warnKey);
@@ -998,7 +1002,12 @@ export class TeamsApps {
       // Written down until its answer is posted: a restart in between answers it after all.
       const payload: TeamTurnPayload = { teamId: owner.teamId, asker: account, conversation: `teams:${target}`, text: `${text}${leftLine(all)}`, thread: before, to: { teams: { serviceUrl: a.serviceUrl, conv: target } } };
       const turn = (await amb.turns?.enqueue(owner, "team-amb", payload as unknown as Record<string, unknown>)) ?? null;
-      const answer = await amb.teamTurn(owner.teamId, account, payload.conversation, payload.text, files, before).catch((err: Error) => ({ text: t.failed(err.message) }));
+      const started = this.now();
+      const answer = await amb.teamTurn(owner.teamId, account, payload.conversation, payload.text, files, before).catch((err: Error) => {
+        console.warn(`[teams] ${app.name}: the team's answer failed: ${err.message}`);
+        return { text: t.failed(err.message) };
+      });
+      console.log(`[teams] ${app.name}: answered in the ${kind} after ${Math.round((this.now() - started) / 1000)} s`);
       if (answer?.text) for (const part of splitText(answer.text)) await client.send(a.serviceUrl, target, { text: part, textFormat: "markdown" });
       await amb.turns?.done(turn);
       return;
@@ -1310,6 +1319,11 @@ function decodeIdToken(jwt: string): { tid?: string; oid?: string; name?: string
 }
 
 /** What Teams sends as a message's text (HTML, <at> mentions), as plain text for the bot. */
+/** Whether an activity @mentions the app it came to. */
+function mentionsIt(a: Activity): boolean {
+  return (a.entities ?? []).some((e) => e.type === "mention" && e.mentioned?.id === a.recipient.id);
+}
+
 export function teamsToPlain(text: string): string {
   return text
     .replace(/<at>[^<]*<\/at>/gi, "")
