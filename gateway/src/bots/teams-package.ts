@@ -24,9 +24,11 @@ export function teamsManifest(m: TeamsManifestInput): Record<string, unknown> {
   const name = m.name.trim() || "Bot";
   const site = m.website.replace(/\/+$/, "");
   return {
-    $schema: "https://developer.microsoft.com/en-us/json-schemas/teams/v1.17/MicrosoftTeams.schema.json",
-    manifestVersion: "1.17",
+    $schema: "https://developer.microsoft.com/json-schemas/teams/v1.25/MicrosoftTeams.schema.json",
+    manifestVersion: "1.25",
     version: m.version,
+    // Shared and private channels too: Teams' app catalog refuses a bot without it (2026-12).
+    supportsChannelFeatures: "tier1",
     id: m.manifestId,
     developer: { name: "Ambient", websiteUrl: site, privacyUrl: `${site}/privacy`, termsOfUseUrl: `${site}/terms` },
     name: { short: name.slice(0, SHORT_NAME), full: `${name}, a bot in Ambient`.slice(0, FULL_NAME) },
