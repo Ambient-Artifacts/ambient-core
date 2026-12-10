@@ -10,11 +10,11 @@ import type { WikiReader } from "@brain/wiki";
 import { buildMcpServer } from "../src/mcp/tools.ts";
 import { TEAM_MCP_SCOPES } from "../src/mcp/route.ts";
 import { BOT_TOOLS } from "../src/msteams/ask.ts";
-import { MsTeamsBot, plainText, type BotDeps, type CorrectionInput } from "../src/msteams/bot.ts";
+import { MsTeamsBot, plainText, type BotDeps } from "../src/msteams/bot.ts";
 import { InboundVerifier, type Activity, type BotClient, type Member } from "../src/msteams/botframework.ts";
 import { parseMsTeamsBots } from "../src/msteams/config.ts";
 import { msteamsRouter } from "../src/msteams/route.ts";
-import { waitingOnPage } from "../src/msteams/waiting.ts";
+import { TeamCorrections, waitingOnPage, type CorrectionInput } from "../src/channels/teams-corrections.ts";
 
 const TENANT = "00000000-0000-4000-8000-0000000000aa";
 const APP = "00000000-0000-4000-8000-0000000000bb";
@@ -129,7 +129,14 @@ function setup(o: { reader?: WikiReader; apiKey?: string; teamTurn?: BotDeps["te
       { uid: "u-anna", name: "Anna Müller", email: "anna@example.com" },
       { uid: "u-ben", name: "Ben Weber", email: "ben.weber@example.com" },
     ],
-    reader: async () => reader,
+    teamId: async () => TEAM_OBJ.id,
+    corrections: new TeamCorrections({
+      reader: async () => reader,
+      correct: async (_teamId, c) => {
+        corrections.push(c);
+        return { path: "ambient/corrections/x.md" };
+      },
+    }),
     // The real MCP server, as /t/acme/mcp would build it for this person.
     mcp: async (uid) =>
       buildMcpServer({
@@ -137,10 +144,6 @@ function setup(o: { reader?: WikiReader; apiKey?: string; teamTurn?: BotDeps["te
         readers: { personal: async () => undefined, team: () => reader, deliverToTeam: async () => ({ status: "stored", path: "x" }) },
         version: "test",
       }),
-    correct: async (c) => {
-      corrections.push(c);
-      return { path: "ambient/corrections/x.md" };
-    },
     log: (m) => logs.push(m),
   });
   return { bot, corrections, anthropic, logs, ...teams };

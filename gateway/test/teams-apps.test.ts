@@ -6,7 +6,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { InboundError, type Activity } from "../src/msteams/botframework.ts";
 import { pngSize, teamsManifest, unzip, zip } from "../src/bots/teams-package.ts";
 import { teamsToPlain } from "../src/bots/teams-apps.ts";
-import { appCall, appHeaders, mcpClient, signIn, startStack, text, type AppSession, type Stack } from "./helpers.ts";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { appCall, appHeaders, INVITE, mcpClient, signIn, startStack, text, type AppSession, type Stack } from "./helpers.ts";
 
 const info = { hostname: "srv-teams", os: "Linux 6.8", runner: "0.14.0", claude: "2.1.326 (Claude Code)" };
 const TENANT = "aaaaaaaa-0000-0000-0000-000000000001";
@@ -106,6 +108,17 @@ const microsoft: typeof fetch = async (input, init) => {
   if (url.origin === new URL(SERVICE).origin && url.pathname.startsWith("/emea/v3/attachments/")) {
     if (auth !== "Bearer bot-token") return json(401, {});
     return new Response(new Uint8Array(PNG), { status: 200, headers: { "content-type": "image/png" } });
+  }
+  if (url.origin === new URL(SERVICE).origin && url.pathname === "/emea/v3/conversations" && method === "POST") {
+    // The one-to-one chat with a team member.
+    if (auth !== "Bearer bot-token") return json(401, {});
+    const b = JSON.parse(String(body)) as { members: { id: string }[] };
+    return json(201, { id: `a:dm-${b.members[0]!.id}` });
+  }
+  if (url.origin === new URL(SERVICE).origin && url.pathname.endsWith("/pagedmembers")) {
+    // Who's in the Teams team, with their emails.
+    if (auth !== "Bearer bot-token") return json(401, {});
+    return json(200, { members: [{ id: "29:max", name: "Max", email: "max@other.example" }, { id: "29:lena", name: "Lena Vogel", email: "Apple-Lena-Teams@example.com", aadObjectId: LENA }] });
   }
   if (url.origin + "/" === new URL(SERVICE).origin + "/" && url.pathname.startsWith("/emea/v3/conversations/")) {
     if (auth !== "Bearer bot-token") return json(401, {});
@@ -511,5 +524,80 @@ describe("Ambient itself in Teams", () => {
     await send(activity({ value: { ambient: "decision", d: "nope", o: "Yes" }, replyToId: "card-1", conversation: { id: "a:amb-lena", conversationType: "personal", tenantId: TENANT } }), undefined, ambHook);
     expect(updated.length + sent.length).toBeGreaterThan(0);
     expect((await call("DELETE", "/v1/app/teams/ambient")).status).toBe(204);
+  });
+});
+
+describe("Ambient for a team in Teams", () => {
+  const PAGE = "projects/website-relaunch";
+  const mention = { type: "mention", mentioned: { id: `28:${BOT_APP}` } };
+  /** Every correction note the team server has, as text. */
+  const correctionNotes = () => {
+    const dir = join(s.dataDir, "wiki", "corrections");
+    try {
+      return readdirSync(dir, { recursive: true }).filter((f) => String(f).endsWith(".md")).map((f) => readFileSync(join(dir, String(f)), "utf8"));
+    } catch {
+      return [];
+    }
+  };
+
+  it("posts for the team in its channel, asks a page's owner with a card, and files the owner's click as their correction", async () => {
+    await call("POST", "/v1/app/teams/join", { code: INVITE });
+    await s.t.run(async (ctx) => {
+      for (const m of await ctx.db.query("members").collect()) await ctx.db.patch(m._id, { role: "admin" });
+    });
+    // The company is connected for the team, and Ambient gets its app there.
+    const state = new URL(String((await call("POST", "/v1/app/teams/connect?team=acme")).json.url)).searchParams.get("state")!;
+    expect((await fetch(`${s.origin}/v1/teams/connected?code=good-code&state=${encodeURIComponent(state)}`)).status).toBe(200);
+    const before = seen.length;
+    const made = await call("POST", "/v1/app/teams/ambient?team=acme", {});
+    expect(made.status, JSON.stringify(made.json)).toBe(200);
+    const botPut = seen.slice(before).filter((c) => c.method === "PUT" && /\/botServices\/[^/?]+\?/.test(c.url)).at(-1)!;
+    const hook = new URL((JSON.parse(String(botPut.body)) as { properties: { endpoint: string } }).properties.endpoint).pathname;
+
+    // The team's loop works on a token for the team, made by an admin.
+    const pat = String((await call("POST", "/v1/app/pats", { label: "Brain loops", team: "acme" })).json.token);
+    const mcp = await mcpClient(`${s.origin}/t/acme/mcp`, pat);
+    const status = await mcp.callTool({ name: "connect_teams", arguments: { team: "acme", ambient_language: "de" } });
+    expect(JSON.parse(text(status))).toMatchObject({ app: { name: "Ambient", language: "de", channel: null } });
+    // Not mentioned in any channel yet: nowhere to post, and no one to find.
+    expect(text(await mcp.callTool({ name: "teams_post", arguments: { team: "acme", text: "Morgenbericht" } }))).toContain("no channel to post in");
+
+    // Mentioned once in the brain's channel: it's kept, with its Teams team.
+    await send(activity({
+      text: "<at>Ambient</at> hallo",
+      conversation: { id: "19:brain@thread.tacv2;messageid=m1", conversationType: "channel", tenantId: TENANT },
+      channelData: { tenant: { id: TENANT }, team: { id: "19:team@thread.tacv2", name: "ALEAS nAIxt" }, channel: { id: "19:brain@thread.tacv2", name: "Brain Updates" } },
+      entities: [mention],
+    }), undefined, hook);
+    sent = [];
+    expect(text(await mcp.callTool({ name: "teams_post", arguments: { team: "acme", text: "**Morgenbericht**: alles ruhig." } }))).toBe("Posted in Brain Updates.");
+    expect(sent).toEqual([expect.objectContaining({ conv: "19:brain@thread.tacv2", body: expect.objectContaining({ text: "**Morgenbericht**: alles ruhig." }) })]);
+
+    // A correction waits for Lena on a page of the team wiki.
+    const file = join(s.dataDir, "wiki", `${PAGE}.md`);
+    writeFileSync(file, `${readFileSync(file, "utf8")}\n## Open questions\n- Ben Weber says the threshold is 25 seats (correction of 2026-12-01); pricing.pdf says 20 seats. Lena Vogel to decide.\n`);
+    s.teamWiki.reload();
+    sent = [];
+    const asked = await mcp.callTool({ name: "teams_ask_owner", arguments: { team: "acme", ref: PAGE, corrector: "Ben Weber", date: "2026-12-01", message: "Ben sagt 25 Plätze, das PDF sagt 20.", page_url: "https://dev.azure.com/acme/wiki?path=/projects/website-relaunch.md" } });
+    expect(text(asked)).toBe("Lena Vogel got the question in Teams.");
+    const card = sent.at(-1)!;
+    expect(card.conv).toBe("a:dm-29:lena");
+    const content = (card.body.attachments as { content: { body: { text: string }[]; actions: { title: string; data?: Record<string, string> }[] } }[])[0]!.content;
+    expect(content.body.map((b) => b.text)).toEqual(["Korrektur wartet auf dich: Website relaunch", "Ben sagt 25 Plätze, das PDF sagt 20."]);
+    expect(content.actions.map((a) => a.title)).toEqual(["Ben hat recht", "Das Dokument stimmt", "Seite öffnen"]);
+    // Only what the page says is asked: another date isn't a question there.
+    expect(text(await mcp.callTool({ name: "teams_ask_owner", arguments: { team: "acme", ref: PAGE, corrector: "Ben Weber", date: "2026-12-02" } }))).toContain("no open question");
+
+    // Lena clicks "Ben hat recht": her own correction, and the card says it's done.
+    updated = [];
+    await send(activity({ value: content.actions[0]!.data, replyToId: "card-9", conversation: { id: "a:dm-29:lena", conversationType: "personal", tenantId: TENANT } }), undefined, hook);
+    expect(String(updated.at(-1)?.body.text)).toContain("Erledigt: Du hast die Korrektur von Ben Weber bestätigt");
+    const notes = correctionNotes();
+    expect(notes.some((n) => n.includes("Lena Vogel decides for this page") && n.includes("Ben Weber is right"))).toBe(true);
+    // A second click on the same card: already answered, nothing filed again.
+    await send(activity({ value: content.actions[0]!.data, replyToId: "card-9", conversation: { id: "a:dm-29:lena", conversationType: "personal", tenantId: TENANT } }), undefined, hook);
+    expect(String(updated.at(-1)?.body.text)).toBe("Diese Frage ist schon beantwortet.");
+    expect(correctionNotes().length).toBe(notes.length);
+    await mcp.close();
   });
 });

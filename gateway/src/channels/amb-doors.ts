@@ -28,6 +28,10 @@ export interface AmbDoorDeps {
   answer?(uid: string, decisionId: string, answer: string, via: string): Promise<void>;
   /** A team's Amb in a channel (null: not available there yet; the reason is said). */
   teamTurn?(teamId: string, asker: { uid: string; name: string }, conversation: string, text: string, files: IncomingFile[], thread?: ThreadMessage[]): Promise<{ text: string } | null>;
+  /** A page owner's answer to a correction card, and the open question a card asks about (channels/teams-corrections.ts). */
+  corrections?: import("./teams-corrections.ts").TeamCorrections;
+  /** A member of the team by the name the wiki uses, with their sign-in email (whom a correction card goes to). */
+  memberByName?(teamId: string, name: string): Promise<{ uid: string; name: string; email: string | null } | null>;
   /** Turns in flight: a channel turn is written down until its answer is posted (bots/turn-queue.ts). */
   turns?: import("../bots/turn-queue.ts").TurnQueue;
 }

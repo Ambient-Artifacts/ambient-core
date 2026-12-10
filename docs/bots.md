@@ -1405,6 +1405,23 @@ serves depends on where it's written to, decided in code, never by the model:
   messages as "you", and where it is ("in #anomalies", "in Engineering › anomalies").
   Without a team computer, the server's key answers where the operator pays (read-only team tools),
   else it says how to connect one.
+- **Its language and its channel.** What Amb's app says on its own (greetings, notices, correction
+  cards) is in the language its owner chose (`connect_teams` `ambient_language`: `en`, `de`); its
+  answers follow whoever asks. Its channel is where it posts for the team: the first channel it
+  was mentioned in, or the one chosen with `ambient_channel` (`channels` in its status). Each
+  channel is kept with its Teams team's id, so Amb can find the people in it.
+- **The team's own loops speak through it.** A team that runs its loops elsewhere (a pipeline in
+  its own CI, with a token for the team made by an admin) doesn't hold Amb's app secret; it calls
+  the team's MCP server (`/t/<slug>/mcp`), as its admins can:
+  - `teams_post` posts in Amb's channel (a morning report, a notice).
+  - `teams_ask_owner` asks a page's owner about a correction that waits for them
+    (`gateway/src/channels/teams-corrections.ts`). The open question is read from the page itself
+    (`ref`, `corrector`, `date`), never taken from the caller; its owner is found by name among the
+    team's people, then by email in the Teams team of Amb's channel, and gets a card in a direct
+    chat with the loop's message and two answers ("<Name> is right" / "The document is right").
+  - A click is checked against the page again (still open? the clicker its owner?) and filed as
+    the owner's own correction (`suggest_correction`'s note), which the next sync applies; the
+    card then says so. A question already answered, or answered on this card before, is said once.
 
 ## MCP connections
 
