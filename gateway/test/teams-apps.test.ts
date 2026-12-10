@@ -557,7 +557,9 @@ describe("Ambient for a team in Teams", () => {
     // The team's loop works on a token for the team, made by an admin.
     const pat = String((await call("POST", "/v1/app/pats", { label: "Brain loops", team: "acme" })).json.token);
     const mcp = await mcpClient(`${s.origin}/t/acme/mcp`, pat);
-    const status = await mcp.callTool({ name: "connect_teams", arguments: { team: "acme", ambient_language: "de" } });
+    // Adding it and choosing its language in one call (adding again finds the app that's there).
+    expect(text(await mcp.callTool({ name: "connect_teams", arguments: { team: "acme", ambient: "add", ambient_language: "de" } }))).toContain("[Open Ambient in Teams]");
+    const status = await mcp.callTool({ name: "connect_teams", arguments: { team: "acme", ambient: "status" } });
     expect(JSON.parse(text(status))).toMatchObject({ app: { name: "Ambient", language: "de", channel: null } });
     // Not mentioned in any channel yet: nowhere to post, and no one to find.
     expect(text(await mcp.callTool({ name: "teams_post", arguments: { team: "acme", text: "Morgenbericht" } }))).toContain("no channel to post in");

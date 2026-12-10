@@ -1264,16 +1264,15 @@ function registerTeamsTools(
       guard(async () => {
         const team = typeof args.team === "string" ? args.team : null;
         const owner = routines.botOwner(actor, team);
+        if (args.ambient === "remove") return result((await teams.remove(owner, "amb")) ? "Ambient is out of Teams: its app, Azure Bot and app registration are deleted." : "Ambient isn't in Teams.");
+        // Made first, so one call can add Ambient and set its language and channel.
+        const added = args.ambient === "add" ? await teams.addAmb(owner, actor.uid, typeof args.ambient_name === "string" ? args.ambient_name : undefined) : null;
         if (args.ambient_language === "en" || args.ambient_language === "de") await teams.setAmbLanguage(owner, args.ambient_language);
         if (args.ambient_channel !== undefined) await teams.setNews(owner, AMB, typeof args.ambient_channel === "string" ? args.ambient_channel : null);
+        if (added) return result(`[Open Ambient in Teams](${added.url}): tap Add. Then chat with it directly, or add it to a team and mention it in a channel.`, added);
         if (args.ambient === "status" || args.ambient_language !== undefined || args.ambient_channel !== undefined) {
           const status = await teams.ambStatus(owner);
           return result(JSON.stringify(status), status);
-        }
-        if (args.ambient === "remove") return result((await teams.remove(owner, "amb")) ? "Ambient is out of Teams: its app, Azure Bot and app registration are deleted." : "Ambient isn't in Teams.");
-        if (args.ambient === "add") {
-          const out = await teams.addAmb(owner, actor.uid, typeof args.ambient_name === "string" ? args.ambient_name : undefined);
-          return result(`[Open Ambient in Teams](${out.url}): tap Add. Then chat with it directly, or add it to a team and mention it in a channel.`, out);
         }
         if (args.disconnect === true) {
           await teams.disconnect(owner);

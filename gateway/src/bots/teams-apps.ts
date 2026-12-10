@@ -216,7 +216,7 @@ const AMB_TEXT = {
   de: {
     hello: (name: string) => `Hallo, ich bin ${name}. Schreib mir hier wie in der Ambient-App: Es ist dieselbe Unterhaltung. In einem Channel erwähnst du mich, dann antworte ich aus dem Brain deines Teams.`,
     unknown: (email: string) => `Ich kenne dich noch nicht: Kein Ambient-Konto hier hat die E-Mail ${email}. Bitte den Admin deines Teams, dich zu Ambient einzuladen.`,
-    noEmail: "Ich sehe deine E-Mail in Teams nicht, darum weiß ich nicht, wer du in Ambient bist.",
+    noEmail: "Ich sehe deine E-Mail in Teams nicht, darum kann ich dich keinem Ambient-Konto zuordnen.",
     channelNeedsTeam: "In einem Channel antworte ich aus dem Brain eines Teams, und Teams ist hier für eine einzelne Person verbunden. Schreib mir stattdessen direkt.",
     failed: (why: string) => `Das hat gerade nicht geklappt (${why}).`,
   },
