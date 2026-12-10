@@ -508,8 +508,13 @@ export class TeamsApps {
     };
   }
 
+  /**
+   * The link that opens its app in Teams. An app in a company's own catalog has the id Teams gave
+   * it there (`catalogId`); its manifest's id is only its "externalId", and a link with that says
+   * "app not found". The tenant makes Teams open in the company's tenant (a guest has several).
+   */
   private openUrl(app: AppRecord): string {
-    return `https://teams.microsoft.com/l/app/${app.manifestId}`;
+    return `https://teams.microsoft.com/l/app/${encodeURIComponent(app.catalogId ?? app.manifestId)}?tenantId=${encodeURIComponent(app.tenantId)}`;
   }
 
   /**

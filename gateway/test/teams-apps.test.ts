@@ -241,7 +241,9 @@ describe("a bot's own Teams app", () => {
     const out = await call("POST", `/v1/app/routines/${bot}/teams`);
     expect(out.status, JSON.stringify(out.json)).toBe(200);
     expect(out.json).toMatchObject({ ready: true, installed: false, installer: "Lena Vogel", chatUrl: `https://teams.microsoft.com/l/chat/0/0?users=28:${BOT_APP}` });
-    expect(String(out.json.url)).toMatch(/^https:\/\/teams\.microsoft\.com\/l\/app\/[0-9a-f-]{36}$/);
+    // The id the company's catalog gave the app (Graph's teamsApp id), not its manifest's: that
+    // one opens "app not found" for an app in a company's own catalog.
+    expect(String(out.json.url)).toBe(`https://teams.microsoft.com/l/app/catalog-1?tenantId=${TENANT}`);
     expect(seen.filter((c) => c.method === "POST" && c.url.endsWith("/v1.0/applications"))).toHaveLength(1);
     expect(seen.filter((c) => c.url.includes("/addPassword"))).toHaveLength(1);
     // Azure didn't know the new app yet: asked again.
