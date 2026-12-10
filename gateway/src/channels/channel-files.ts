@@ -126,18 +126,37 @@ export async function download(fetchImpl: typeof fetch, url: string, headers: Re
   return buf;
 }
 
-/** At most this many earlier messages of a thread go with a message, each cut to this length. */
+/** At most this many earlier messages of a thread go with a message. */
 export const THREAD_MAX = 30;
-const THREAD_LINE_MAX = 600;
+/** A message of a thread is read whole up to this length: a long post (a morning report) too. */
+const MESSAGE_MAX = 8_000;
+/** All of them together. Over it, the messages between the first and the newest are cut short. */
+const THREAD_CHARS_MAX = 40_000;
+/** How short those get then. */
+const SHORT_MAX = 600;
+
+/** A message as it goes with the thread: its lines kept (a list stays a list), at most `max` long. */
+function tidy(text: string, max: number): string {
+  const t = text.replace(/[ \t]+/g, " ").replace(/ *\n */g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  return t.length > max ? `${t.slice(0, max).trimEnd()} … [cut]` : t;
+}
 
 /**
  * A thread's earlier messages (oldest first), as the bot or Amb reads them with the new one: who
- * said what, also what people said to each other before tagging it. Empty: nothing before.
+ * said what, also what people said to each other before tagging it. Empty: nothing before. Each
+ * message is whole up to MESSAGE_MAX, so a long post the thread is about (a report someone answers
+ * under) is read to its end; only a very long thread has the messages between its first and its
+ * newest cut short (2026-12-10: answers to a morning report's last lines were read without them).
  */
 export function threadSoFar(lines: { who: string; text: string }[], heading = "The thread so far (oldest first):"): string {
   const kept = lines.filter((l) => l.text.trim()).slice(-THREAD_MAX);
   if (!kept.length) return "";
-  return `\n\n${heading}\n${kept.map((l) => `- ${l.who}: ${l.text.replace(/\s+/g, " ").trim().slice(0, THREAD_LINE_MAX)}`).join("\n")}`;
+  const total = kept.reduce((n, l) => n + Math.min(l.text.length, MESSAGE_MAX), 0);
+  const line = (l: { who: string; text: string }, i: number) => {
+    const max = total > THREAD_CHARS_MAX && i > 0 && i < kept.length - 1 ? SHORT_MAX : MESSAGE_MAX;
+    return `- ${l.who}: ${tidy(l.text, max).replace(/\n/g, "\n  ")}`;
+  };
+  return `\n\n${heading}\n${kept.map(line).join("\n")}`;
 }
 
 /** A thread's message as the channels read it: who, what, and when (ms), so a lane takes only what's new. */
