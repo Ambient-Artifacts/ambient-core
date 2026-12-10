@@ -179,11 +179,20 @@ function oneLine(text: string, n: number): string {
  * working folder's path, so a folder anywhere under "…/Privat/…" is private too. The client says which project it is;
  * MCP has no field for it, so this catches a model that overlooked the rule, it isn't proof.
  */
-export const ProjectArg = z
-  .string()
-  .max(120)
-  .optional()
-  .describe('The name of the Claude project this conversation is in, exactly as shown; "none" outside a project. In Claude Code, which has no Claude projects: the full path of the folder it works in (its working directory). Needed whenever something goes to a team.');
+const PROJECT_TEXT = 'The name of the Claude project this conversation is in, exactly as shown; "none" outside a project. In Claude Code, which has no Claude projects: the full path of the folder it works in (its working directory). Needed whenever something goes to a team.';
+export const ProjectArg = z.string().max(120).optional().describe(PROJECT_TEXT);
+/** Where a write can go to a team, the model must say which project it's in: left out, the work silently stayed personal. */
+const RequiredProjectArg = z.string().min(1).max(120).describe(PROJECT_TEXT);
+
+/**
+ * What a write is about (decided 2026-12-09): the project name says private or not, but a normal
+ * chat outside any project can be about the user's own life. Only "work" goes to a team; "personal"
+ * stays in the personal wiki whatever the project or a named team says. The model sees the
+ * conversation, the server doesn't.
+ */
+export const AboutArg = z
+  .enum(["work", "personal"])
+  .describe('"work": the user\'s job, their company\'s products, customers, colleagues and projects. "personal": their own life, e.g. health, training, family, money, vacations, private plans, even outside a private project. Only work goes to a team; when unsure, "personal".');
 
 export function privateProject(name: string | undefined): boolean {
   return !!name && /priva/i.test(name);
@@ -201,11 +210,14 @@ function projectRefusal(project: string | undefined): string | null {
  * (privateProject). Without a project they stay personal: the server can't tell.
  */
 const TEAM_DEFAULT_INSTRUCTIONS = `
-Where writes go: save_note and log_work go to the user's team brain, unless this conversation is in a
-private project (its name contains "privat" or "private"): there they stay in the personal wiki. Always
-pass project: the Claude project's exact name, or "none" outside a project. In Claude Code the project
-is the folder it works in: pass its full path, and a folder with "privat" or "private" anywhere in the
-path is private. For reading, choose personal, team or both, whatever answers the question.`;
+Where writes go: save_note and log_work go to the user's team brain when they're about work, unless
+this conversation is in a private project (its name contains "privat" or "private"): there they stay
+in the personal wiki. Anything about the user's own life (health, training, family, money, vacations,
+private plans) stays in the personal wiki too, in any conversation. Always pass about ("work" or
+"personal"; when unsure, "personal") and project: the Claude project's exact name, or "none" outside a
+project. In Claude Code the project is the folder it works in: pass its full path, and a folder with
+"privat" or "private" anywhere in the path is private. For reading, choose personal, team or both,
+whatever answers the question.`;
 
 /** "[00:01:05] Lena: text" lines of a stored transcript, as a team note's segments. */
 function transcriptSegments(text: string): { t0: number; t1: number; text: string; speaker?: string }[] {
@@ -297,6 +309,10 @@ export function buildMcpServer({ principal, readers, routines, bots, admin, deci
   const writeTeams = principal.personal && principal.scopes.has("team:write") ? principal.teams : [];
   const teamDefault = writeTeams.length > 0;
   const teamList = writeTeams.map((t) => `${t.slug} (${t.name})`).join(", ");
+  // Where a person's save_note or log_work can reach a team, the model says what it's about and which
+  // project it's in (AboutArg, RequiredProjectArg). A bot's run names its team itself.
+  const routed = !principal.bot && (teamDefault || (!principal.personal && principal.teams.length > 0));
+  const routing: Record<string, z.ZodType> = routed ? { project: RequiredProjectArg, about: AboutArg } : { project: ProjectArg };
   const defaultRule = teamDefault
     ? TEAM_DEFAULT_INSTRUCTIONS + (writeTeams.length > 1 ? ` The user is in more than one team (${teamList}): name the one the work belongs to, and ask if that isn't clear.` : "")
     : "";
@@ -462,11 +478,14 @@ export function buildMcpServer({ principal, readers, routines, bots, admin, deci
    * unless the project is private or wasn't given. `note` tells the model why it stayed personal.
    */
   // Claude projects ("private" ones stay personal) mean nothing to a bot's run: it names a team or not.
+  const PERSONAL_STAYED = " It's about the user's own life, so it stayed in their personal wiki; only work goes to the team.";
+  const PERSONAL_REFUSED = "This connection writes only to the team's wiki, and this is about the user's own life: nothing was saved. Don't write personal things here.";
   const refusalFor = (project: string | undefined) => (principal.bot ? null : projectRefusal(project));
 
-  function byProject(project: string | undefined, slug: string | undefined, teamParam: string): { team: Team | null; note?: string } | { error: string } {
+  function byProject(project: string | undefined, slug: string | undefined, teamParam: string, about?: string): { team: Team | null; note?: string } | { error: string } {
     if (!teamDefault) return { team: null };
     if (principal.bot && !slug) return { team: null };
+    if (about === "personal") return { team: null, note: PERSONAL_STAYED };
     if (!project?.trim()) return { team: null, note: ` No project was given, so it stayed personal; pass project (the Claude project's name, or "none") and work outside a private project goes to the team.` };
     if (privateProject(project)) return { team: null };
     if (slug) {
@@ -691,24 +710,25 @@ export function buildMcpServer({ principal, readers, routines, bots, admin, deci
         (!principal.personal
           ? "On a team's connection it goes straight to that team's wiki."
           : teamDefault
-            ? `It goes to the team brain${writeTeams.length === 1 ? ` (${writeTeams[0]!.name})` : ""} at once, unless this conversation is in a private project (its name contains "privat" or "private"): then to the personal wiki (it syncs to their phone, and nightly upkeep folds it into the related pages). Always pass project.`
+            ? `It goes to the team brain${writeTeams.length === 1 ? ` (${writeTeams[0]!.name})` : ""} at once when it's about work, unless this conversation is in a private project (its name contains "privat" or "private"); about the user's own life (health, family, money, vacations), or in a private project, it goes to the personal wiki (it syncs to their phone, and nightly upkeep folds it into the related pages). Always pass about and project.`
             : "It goes to their personal wiki (it syncs to their phone, and nightly upkeep folds it into the related pages)."),
       inputSchema: {
         title: z.string().min(1).max(80),
         content: z.string().min(1).max(20_000).describe("The note in markdown."),
         summary: z.string().max(200).optional().describe("One sentence; defaults to the start of the content."),
         related: z.array(z.string().max(300)).max(10).optional().describe("Ids of existing pages it is about, e.g. personal:people/anna-mueller."),
-        project: ProjectArg,
+        ...routing,
         ...(writeTeams.length > 1 ? { team: z.string().max(80).optional().describe(`The team it belongs to: ${teamList}. Not in a private project.`) } : {}),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
     async (args) => {
-      const { title, content, summary, related, project, team: teamSlug } = args as { title: string; content: string; summary?: string; related?: string[]; project?: string; team?: string };
+      const { title, content, summary, related, project, about, team: teamSlug } = args as { title: string; content: string; summary?: string; related?: string[]; project?: string; about?: string; team?: string };
       // A team-only connection: the note goes to the team's wiki, at once (there's no personal wiki here).
-      // A personal one: to the team too, unless the project is private or wasn't given (byProject).
+      // A personal one: to the team too, unless it's about personal life or the project is private or wasn't given (byProject).
       const teamOnly = !principal.personal && principal.teams.length === 1 ? principal.teams[0]! : undefined;
-      const pick = teamOnly ? { team: teamOnly } : byProject(project, teamSlug, "team");
+      if (teamOnly && about === "personal" && !principal.bot) return errorResult(PERSONAL_REFUSED);
+      const pick = teamOnly ? { team: teamOnly } : byProject(project, teamSlug, "team", about);
       if ("error" in pick) return errorResult(pick.error);
       const toTeam = pick.team;
       if (toTeam && principal.scopes.has("team:write") && readers.deliverToTeam) {
@@ -808,7 +828,7 @@ export function buildMcpServer({ principal, readers, routines, bots, admin, deci
           (teamOnly
             ? ` On this connection it goes straight to the ${teamOnly.name} team wiki.`
             : teamDefault
-              ? ` It goes to the team brain${writeTeams.length === 1 ? ` (${writeTeams[0]!.name})` : ""} at once, and into the user's own wiki too, unless this conversation is in a private project (its name contains "privat" or "private"): then only to the personal wiki. Always pass project.`
+              ? ` It goes to the team brain${writeTeams.length === 1 ? ` (${writeTeams[0]!.name})` : ""} at once when it's about work, and into the user's own wiki too, unless this conversation is in a private project (its name contains "privat" or "private"); about the user's own life (health, family, money, vacations), or in a private project, it goes only to the personal wiki. Always pass about and project.`
               : " It goes to the user's personal wiki."),
         inputSchema: {
           title: z.string().min(1).max(60).describe("What was worked on or achieved."),
@@ -821,7 +841,7 @@ export function buildMcpServer({ principal, readers, routines, bots, admin, deci
           projects: z.array(z.string().min(1).max(80)).max(6).optional().describe("Projects or products it was about."),
           orgs: z.array(z.string().min(1).max(80)).max(5).optional().describe("Companies or organizations it was about: customers, competitors, suppliers, partners. Proper names only."),
           app: z.string().max(40).optional().describe("Your app's name, e.g. Claude, ChatGPT, Copilot."),
-          project: ProjectArg,
+          ...routing,
           ...(teamOnly
             ? {}
             : {
@@ -841,15 +861,19 @@ export function buildMcpServer({ principal, readers, routines, bots, admin, deci
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       },
       async (args) => {
-        const a = args as { title: string; summary: string; worked_on?: string[]; decisions?: string[]; next_steps?: string[]; open_questions?: string[]; people?: string[]; projects?: string[]; orgs?: string[]; app?: string; share_with_team?: string; project?: string };
+        const a = args as { title: string; summary: string; worked_on?: string[]; decisions?: string[]; next_steps?: string[]; open_questions?: string[]; people?: string[]; projects?: string[]; orgs?: string[]; app?: string; share_with_team?: string; project?: string; about?: string };
+        if (teamOnly && a.about === "personal" && !principal.bot) return errorResult(PERSONAL_REFUSED);
         let team: Team | null = teamOnly ?? null;
         let stayed = "";
-        if (!teamOnly && a.share_with_team) {
+        if (!teamOnly && a.about === "personal" && !principal.bot) {
+          // Personal life never goes to a team, even when one was named (a skill may always name one).
+          stayed = PERSONAL_STAYED;
+        } else if (!teamOnly && a.share_with_team) {
           team = principal.teams.find((t) => t.slug === a.share_with_team) ?? null;
           if (!team) return errorResult(`The user isn't in a team "${a.share_with_team}" on this connection.`);
         } else if (!teamOnly) {
           // No team named: the team anyway, unless the project is private (or not given).
-          const pick = byProject(a.project, undefined, "share_with_team");
+          const pick = byProject(a.project, undefined, "share_with_team", a.about);
           if ("error" in pick) return errorResult(pick.error);
           team = pick.team;
           stayed = pick.note ?? "";

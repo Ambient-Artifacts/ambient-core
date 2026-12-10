@@ -1,6 +1,6 @@
 // Where save_note and log_work write when no team is named: on a connection with a personal wiki and
-// a team it may write to, the team, unless the conversation is in a private project (or the project
-// isn't given). The MCP server with stand-ins for the stores; the paths through real servers are in
+// a team it may write to, the team, unless it's about the user's own life or the conversation is in a
+// private project. Both about and project are required there. The MCP server with stand-ins for the stores; the paths through real servers are in
 // mcp.test.ts and sessions.test.ts.
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -50,17 +50,20 @@ async function connect(p: Principal) {
   return { client, logged, toTeams, personal, tool, fields };
 }
 
-const work = { title: "Pricing page", summary: "Drafted the pricing page.", app: "Claude" };
-const memo = { title: "Hosting", content: "The site runs behind a CDN." };
+const work = { title: "Pricing page", summary: "Drafted the pricing page.", app: "Claude", about: "work" };
+const memo = { title: "Hosting", content: "The site runs behind a CDN.", about: "work" };
+const life = { title: "Knee rehab plan", summary: "Planned six weeks of knee rehab around the ski trip.", app: "Claude", about: "personal" };
 
 describe("a personal connection with one team", () => {
   it("tells the model the rule and to always pass the project", async () => {
     const { client, tool, fields } = await connect(principal());
     const instructions = client.getInstructions() ?? "";
     expect(instructions).toContain("Where writes go");
-    expect(instructions).toContain("Always\npass project");
+    expect(instructions).toContain('Always pass about ("work" or\n"personal"');
+    expect(instructions).toContain("Anything about the user's own life");
     expect(instructions).not.toContain("more than one team");
     expect(await fields("save_note")).toContain("project");
+    for (const name of ["save_note", "log_work"]) expect((await tool(name)).inputSchema.required).toEqual(expect.arrayContaining(["about", "project"]));
     expect(await fields("save_note")).not.toContain("team");
     expect((await tool("log_work")).description).toContain("team brain (Acme) at once");
     expect((await tool("save_note")).description).toContain("team brain (Acme) at once");
@@ -111,19 +114,49 @@ describe("a personal connection with one team", () => {
 
   it("tells Claude Code to pass its working folder as the project", async () => {
     const { client, tool } = await connect(principal());
-    expect(client.getInstructions() ?? "").toContain("In Claude Code the project\nis the folder it works in");
+    expect(client.getInstructions() ?? "").toContain("In Claude Code the project is the folder it works in");
     expect(JSON.stringify((await tool("log_work")).inputSchema)).toContain("its working directory");
   });
 
-  it("keeps it personal when the project isn't given, and says how to send it to the team", async () => {
+  it("refuses a write without project or about, so the model tries again with them (it used to stay personal unseen)", async () => {
     const { client, logged, toTeams, personal } = await connect(principal());
-    const r = await client.callTool({ name: "log_work", arguments: work });
-    expect(text(r)).toContain("No project was given, so it stayed personal");
-    expect(logged[0]).toMatchObject({ team: null });
+    const { about: _a, ...noAbout } = work;
+    for (const args of [{ ...work }, { ...noAbout, project: "none" }, { ...work, project: "" }]) {
+      const r = await client.callTool({ name: "log_work", arguments: args });
+      expect(r.isError).toBe(true);
+    }
     const n = await client.callTool({ name: "save_note", arguments: memo });
-    expect(text(n)).toContain("No project was given");
+    expect(n.isError).toBe(true);
+    expect(logged).toEqual([]);
+    expect(personal).toEqual([]);
+    expect(toTeams).toEqual([]);
+  });
+
+  it("keeps the user's own life personal outside any project, even when a team is named", async () => {
+    const { client, logged, toTeams, personal } = await connect(principal());
+    for (const args of [{ ...life, project: "none" }, { ...life, project: "Sales 2027" }, { ...life, project: "none", share_with_team: "acme" }]) {
+      const r = await client.callTool({ name: "log_work", arguments: args });
+      expect(r.isError).toBeFalsy();
+      expect(text(r)).toContain("to the user's Ambient wiki");
+      expect(text(r)).toContain("about the user's own life, so it stayed in their personal wiki");
+    }
+    expect(logged.map((l) => [l.team, l.personal])).toEqual([
+      [null, true],
+      [null, true],
+      [null, true],
+    ]);
+    const n = await client.callTool({ name: "save_note", arguments: { ...memo, about: "personal", project: "none" } });
+    expect(text(n)).toContain("stayed in their personal wiki");
     expect(personal).toHaveLength(1);
     expect(toTeams).toEqual([]);
+  });
+
+  it("tells the model what counts as personal, and to pick personal when unsure", async () => {
+    const { tool } = await connect(principal());
+    const schema = JSON.stringify((await tool("log_work")).inputSchema);
+    expect(schema).toContain("health, training, family, money, vacations");
+    expect(schema).toContain('when unsure, \\"personal\\"');
+    expect((await tool("log_work")).description).toContain("about the user's own life");
   });
 
   it("saves a note to the team wiki, or to the personal one in a private project", async () => {
@@ -161,6 +194,8 @@ describe("with more than one team", () => {
 
     await client.callTool({ name: "log_work", arguments: { ...work, project: "Privat" } });
     expect(logged[1]).toMatchObject({ team: null });
+    await client.callTool({ name: "log_work", arguments: { ...life, project: "none" } });
+    expect(logged[2]).toMatchObject({ team: null });
   });
 });
 
@@ -191,5 +226,24 @@ describe("connections without a team default", () => {
     expect(toTeams[0]!.team.slug).toBe("acme");
     const priv = await client.callTool({ name: "save_note", arguments: { ...memo, project: "Privat" } });
     expect(priv.isError).toBe(true);
+  });
+
+  it("a team's own connection refuses the user's own life: there's no personal wiki to keep it in", async () => {
+    const { client, logged, toTeams } = await connect(principal({ personal: false, scopes: new Set(["team:read", "team:write"]) }));
+    const r = await client.callTool({ name: "log_work", arguments: { ...life, project: "none" } });
+    expect(r.isError).toBe(true);
+    expect(text(r)).toContain("about the user's own life: nothing was saved");
+    const n = await client.callTool({ name: "save_note", arguments: { ...memo, about: "personal", project: "none" } });
+    expect(n.isError).toBe(true);
+    expect(logged).toEqual([]);
+    expect(toTeams).toEqual([]);
+  });
+
+  it("no team default: about isn't asked for and project stays optional", async () => {
+    const { client, logged, fields } = await connect(principal({ teams: [] }));
+    expect(await fields("log_work")).not.toContain("about");
+    const r = await client.callTool({ name: "log_work", arguments: { title: "x", summary: "y" } });
+    expect(r.isError).toBeFalsy();
+    expect(logged[0]).toMatchObject({ team: null });
   });
 });
