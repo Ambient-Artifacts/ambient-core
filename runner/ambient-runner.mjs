@@ -32,7 +32,7 @@ import { dirname, join, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
-const VERSION = "0.21.0";
+const VERSION = "0.21.1";
 const DEFAULT_SERVER = "https://mcp.ambientartifacts.si";
 
 // Tests point it elsewhere, so a runner installed on the same machine never leaks into them.
@@ -955,10 +955,13 @@ async function ambientService() {
     if (as) for (const n of names) spawnSync(sys("chown"), ["-R", `${as.uid}:${as.gid}`, join(root, n)]);
     own(managed);
   };
-  /** Ambient's tools for the person: an MCP config with their token, readable by the session only. */
-  const mcpConfig = (name, token, granted = [], browserDir = null) => {
+  /**
+   * Ambient's tools for the person: an MCP config with their token, readable by the session only.
+   * `ambient`: where the token is for (a team's lane: that team's /t/<slug>/mcp; else /mcp).
+   */
+  const mcpConfig = (name, token, granted = [], browserDir = null, ambient = "/mcp") => {
     const file = join(confDir, `${name}.json`);
-    const servers = { ambient: { type: "http", url: `${cfg.server}/mcp`, headers: { Authorization: `Bearer ${token}` } } };
+    const servers = { ambient: { type: "http", url: `${cfg.server}${ambientPath(ambient)}`, headers: { Authorization: `Bearer ${token}` } } };
     // The services the person gave Ambient, through the gateway with the same token.
     for (const c of granted) servers[c.name] = { type: "http", url: `${cfg.server}${c.path}`, headers: { Authorization: `Bearer ${token}` } };
     // Its browser: a container the service runs, reached through the runner itself.
@@ -996,7 +999,7 @@ async function ambientService() {
     const granted = (p.mcp ?? []).filter((c) => !(p.browser && c.name === "browser"));
     const args = [
       "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-      ...sessionArgs(mcpConfig(safe(uid), p.token, granted, p.browser ? dir : null), instructions, granted, Boolean(p.browser)),
+      ...sessionArgs(mcpConfig(safe(uid), p.token, granted, p.browser ? dir : null, p.ambient), instructions, granted, Boolean(p.browser)),
       ...(p.session ? ["--resume", p.session] : []),
     ];
     const proc = claudeProc(args, dir);
@@ -1103,6 +1106,12 @@ async function ambientService() {
       p.token = job.token;
       stop();
     }
+    // Where its token is for (a team's lane: the team's MCP address): a change starts the session again.
+    const ambient = ambientPath(job.ambient);
+    if (ambient !== (p.ambient ?? "/mcp")) {
+      p.ambient = ambient;
+      stop();
+    }
     // Given another service, or one taken away: the session starts again with them (and carries on where it was).
     const granted = grantedMcp(job.mcp);
     if (JSON.stringify(granted) !== JSON.stringify(p.mcp ?? [])) {
@@ -1171,7 +1180,7 @@ async function ambientService() {
   const internal = async (job) => {
     const dir = folderOf(job.uid);
     placeSkills(dir, job.skills);
-    const args = ["-p", "--output-format", "stream-json", "--verbose", ...sessionArgs(mcpConfig(`${safe(job.uid)}-internal`, job.token, grantedMcp(job.mcp)), job.instructions, grantedMcp(job.mcp))];
+    const args = ["-p", "--output-format", "stream-json", "--verbose", ...sessionArgs(mcpConfig(`${safe(job.uid)}-internal`, job.token, grantedMcp(job.mcp), null, job.ambient), job.instructions, grantedMcp(job.mcp))];
     const proc = claudeProc(args, dir);
     let result = null;
     let stderr = "";
@@ -1802,6 +1811,11 @@ const IMAGE_VERSION = "3";
  * names them: only names that can't shadow the run's own servers, and only addresses at the
  * gateway's relay. The service's key stays at the gateway; a run reaches it with its own token.
  */
+/** Ambient's MCP address on the gateway for a job: a team's `/t/<slug>/mcp`, else `/mcp`. */
+function ambientPath(v) {
+  return typeof v === "string" && /^\/t\/[a-z0-9-]{1,63}\/mcp$/.test(v) ? v : "/mcp";
+}
+
 function grantedMcp(list) {
   return (Array.isArray(list) ? list : [])
     .filter((c) => c && typeof c.name === "string" && /^[a-z0-9][a-z0-9-]{0,39}$/.test(c.name) && c.name !== "ambient" && c.name !== "ambient-bot" && typeof c.path === "string" && /^\/v1\/bot\/mcp\/[0-9a-f]{16}$/.test(c.path))

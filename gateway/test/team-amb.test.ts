@@ -48,7 +48,8 @@ describe("a team's Amb in a channel", () => {
     expect((await amb.turn("t1", { uid: "u1", name: "Lena" }, "slack:C1:1", "what happened?", [], before)).text).toBe("answer 1");
     const first = asked[0]!;
     expect(first.opts).toEqual({ teamId: "t1" });
-    expect(first.job).toMatchObject({ mode: "chat", fresh: false, lane: laneOf("t1", "slack:C1:1") });
+    // The team's token works only at the team's MCP address, so the computer gets that address with it.
+    expect(first.job).toMatchObject({ mode: "chat", fresh: false, lane: laneOf("t1", "slack:C1:1"), ambient: "/t/acme/mcp" });
     expect(first.job.session).toBeUndefined();
     expect(first.job.instructions).toContain("Acme's brain only");
     expect(first.job.text).toContain("Lena: what happened?\n\nThe thread so far (oldest first):\n- Max: the export is broken\n- Sonja: since Monday");
