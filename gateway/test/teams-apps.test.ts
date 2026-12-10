@@ -498,7 +498,10 @@ describe("Ambient itself in Teams", () => {
     expect(out.status, JSON.stringify(out.json)).toBe(200);
     const botPut = seen.slice(before).filter((c) => c.method === "PUT" && /\/botServices\/ambient-acme-brain-[0-9a-f]{8}\?/.test(c.url)).at(-1)!;
     ambHook = new URL((JSON.parse(String(botPut.body)) as { properties: { endpoint: string } }).properties.endpoint).pathname;
-    expect(JSON.parse(published!.get("manifest.json")!.toString())).toMatchObject({ name: { short: "Acme Brain" } });
+    // Ambient's own words and mark, not a bot's ("takes instructions only from the person who added it").
+    expect(JSON.parse(published!.get("manifest.json")!.toString())).toMatchObject({ name: { short: "Acme Brain", full: "Acme Brain (Ambient)" }, description: { short: "Your company's brain in Teams." } });
+    expect(published!.get("color.png")!.equals(readFileSync(new URL("../assets/teams/ambient-color.png", import.meta.url)))).toBe(true);
+    expect(published!.get("outline.png")!.equals(readFileSync(new URL("../assets/teams/ambient-outline.png", import.meta.url)))).toBe(true);
     expect((await call("GET", "/v1/app/teams/ambient")).json).toMatchObject({ tenant: true, app: { name: "Acme Brain", ready: true } });
   });
 
@@ -559,8 +562,16 @@ describe("Ambient for a team in Teams", () => {
     // The team's loop works on a token for the team, made by an admin.
     const pat = String((await call("POST", "/v1/app/pats", { label: "Brain loops", team: "acme" })).json.token);
     const mcp = await mcpClient(`${s.origin}/t/acme/mcp`, pat);
-    // Adding it and choosing its language in one call (adding again finds the app that's there).
+    // Adding it and choosing its language in one call (adding again finds the app that's there): its
+    // description in the catalog is German now, as a new version of the app.
+    const definitions = () => seen.filter((c) => c.method === "POST" && c.url.endsWith("/appDefinitions")).length;
+    const before2 = definitions();
     expect(text(await mcp.callTool({ name: "connect_teams", arguments: { team: "acme", ambient: "add", ambient_language: "de" } }))).toContain("[Open Ambient in Teams]");
+    expect(definitions()).toBe(before2 + 1);
+    expect(JSON.parse(published!.get("manifest.json")!.toString())).toMatchObject({ description: { short: "Das Brain deiner Firma in Teams." } });
+    // Nothing changed: adding again publishes nothing.
+    await mcp.callTool({ name: "connect_teams", arguments: { team: "acme", ambient: "add", ambient_language: "de" } });
+    expect(definitions()).toBe(before2 + 1);
     const status = await mcp.callTool({ name: "connect_teams", arguments: { team: "acme", ambient: "status" } });
     expect(JSON.parse(text(status))).toMatchObject({ app: { name: "Ambient", language: "de", channel: null } });
     // Not mentioned in any channel yet: nowhere to post, and no one to find.

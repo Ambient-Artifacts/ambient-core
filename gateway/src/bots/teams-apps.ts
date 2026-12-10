@@ -19,7 +19,7 @@
 // Everything is kept in the sealed records (no table of its own): the tenant per owner, each bot's
 // app (its secret too) and where its answers go. The hook in a bot's endpoint is signed and names
 // the bot, so an activity finds its app without a lookup, and is then checked for that app's id.
-import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { api, type Control } from "../control.ts";
 import type { MasterKey } from "../crypto.ts";
 import { BotClient, InboundError, type Activity } from "../msteams/botframework.ts";
@@ -153,6 +153,8 @@ interface AppRecord {
   icon?: string;
   /** Amb's app: the language of what it says on its own (greetings, cards, notices). Unset: English. */
   language?: Lang;
+  /** What its published package looks like (a hash of it at version 0): a change publishes a new version. */
+  look?: string;
 }
 
 interface Target {
@@ -567,19 +569,23 @@ export class TeamsApps {
     // 3. Its app in the company's Teams app catalog.
     if (!app.catalogId) {
       const version = app.version + 1;
-      const r = await this.ms<{ id?: string }>(owner, "graph", "POST", "/appCatalogs/teamsApps", this.package(app, version), { contentType: "application/zip" });
+      const r = await this.ms<{ id?: string }>(owner, "graph", "POST", "/appCatalogs/teamsApps", this.package(app, bot.id, version), { contentType: "application/zip" });
       if (r.status === 409) {
         // Published before (its id was lost): found by its manifest id.
         const found = await this.ms<{ value?: { id: string }[] }>(owner, "graph", "GET", `/appCatalogs/teamsApps?$filter=externalId eq '${app.manifestId}'`);
         const id = found.json.value?.[0]?.id;
         if (!id) throw this.refusal("graph", r, "put the bot in your Teams app catalog");
+        // Found, not published now: its look is unknown, so it's brought up to date below.
         await save({ ...app, catalogId: id, version });
       } else {
         if (r.status !== 201 && r.status !== 200) throw this.refusal("graph", r, "put the bot in your Teams app catalog");
         if (!r.json.id) throw new TeamsError("microsoft_failed", "Teams didn't say the app's id.", 502);
-        await save({ ...app, catalogId: r.json.id, version });
+        await save({ ...app, catalogId: r.json.id, version, look: this.lookOf(app, bot.id) });
       }
     }
+    // Published before with another look (an older manifest, other words or icons): a new version,
+    // so asking again brings an app that's already in Teams up to date.
+    if (app.look !== this.lookOf(app, bot.id)) app = await this.republish(owner, bot.id, app);
     // 4. Who it listens to: the person who added it, found in the company by their email; else the admin.
     if (!app.installer) {
       let who: { id: string; name: string } | null = null;
@@ -608,8 +614,16 @@ export class TeamsApps {
     return new TeamsError("microsoft_failed", `Microsoft didn't ${what} (${TeamsApps.why(r)}).`, 502);
   }
 
-  private package(app: AppRecord, version: number): Buffer {
-    return teamsPackage({ manifestId: app.manifestId, version: `1.0.${version}`, botAppId: app.appId!, name: app.name, website: this.d.config.website ?? this.base() }, app.icon ? Buffer.from(app.icon, "base64") : undefined);
+  private package(app: AppRecord, routineId: string, version: number): Buffer {
+    return teamsPackage(
+      { manifestId: app.manifestId, version: `1.0.${version}`, botAppId: app.appId!, name: app.name, website: this.d.config.website ?? this.base(), ...(routineId === AMB ? { ambient: { language: app.language ?? "en" } } : {}) },
+      app.icon ? Buffer.from(app.icon, "base64") : undefined,
+    );
+  }
+
+  /** The package's look apart from its version: what Teams shows (manifest, icons) as this code makes it. */
+  private lookOf(app: AppRecord, routineId: string): string {
+    return createHash("sha256").update(this.package(app, routineId, 0)).digest("hex").slice(0, 16);
   }
 
   /** A new version of its app in the catalog (a new face, a new name): Teams updates it everywhere. */
@@ -619,9 +633,9 @@ export class TeamsApps {
       return app;
     }
     const version = app.version + 1;
-    const r = await this.ms(owner, "graph", "POST", `/appCatalogs/teamsApps/${app.catalogId}/appDefinitions`, this.package(app, version), { contentType: "application/zip" });
+    const r = await this.ms(owner, "graph", "POST", `/appCatalogs/teamsApps/${app.catalogId}/appDefinitions`, this.package(app, routineId, version), { contentType: "application/zip" });
     if (r.status >= 300) throw this.refusal("graph", r, "update the bot's app in Teams");
-    const next = { ...app, version };
+    const next = { ...app, version, look: this.lookOf(app, routineId) };
     await this.put(owner, APP, routineId, next);
     return next;
   }
@@ -886,7 +900,10 @@ export class TeamsApps {
   async setAmbLanguage(owner: Owner, language: Lang): Promise<void> {
     const app = await this.get<AppRecord>(owner, APP, AMB);
     if (!app?.catalogId) throw new TeamsError("not_in_teams", "Ambient isn't in Teams yet.", 400);
-    await this.put(owner, APP, AMB, { ...app, language });
+    // Its description in the company's app catalog is in that language too: a new version when it changed.
+    const next = { ...app, language };
+    if (next.look !== this.lookOf(next, AMB)) await this.republish(owner, AMB, next);
+    else await this.put(owner, APP, AMB, next);
   }
 
   /**

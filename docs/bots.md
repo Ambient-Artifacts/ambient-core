@@ -1405,6 +1405,11 @@ serves depends on where it's written to, decided in code, never by the model:
   messages as "you", and where it is ("in #anomalies", "in Engineering › anomalies").
   Without a team computer, the server's key answers where the operator pays (read-only team tools),
   else it says how to connect one.
+- **Its look in Teams.** Amb's app has Ambient's mark (`gateway/assets/teams/`) and its own words in
+  the company's app catalog (a direct chat is your own Ambient, a channel the team's brain), in its
+  language. Each app keeps a hash of what it published (`look`): asking again (`ambient: "add"`,
+  `teams_for_bot`) or changing Amb's language publishes a new version when it differs, so apps
+  already in Teams follow a new manifest, words or icons.
 - **Its language and its channel.** What Amb's app says on its own (greetings, notices, correction
   cards) is in the language its owner chose (`connect_teams` `ambient_language`: `en`, `de`); its
   answers follow whoever asks. Its channel is where it posts for the team: the first channel it
