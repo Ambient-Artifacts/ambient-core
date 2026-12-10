@@ -112,3 +112,56 @@ done
     expect(seen(join(dir, "ambient", "lanes", "team-ffffffffffffffffffffffff")).url).toBe(`${gw.origin}/mcp`);
   }, 20_000);
 });
+
+describe("a session started again while its old one is still ending", () => {
+  it("answers the new turn: the old session's end isn't taken for the new one's failure", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ambient-restart-"));
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    // claude: answers after 2 s; told to stop, it takes 1 s to end, with 143 (as Claude Code does).
+    writeFileSync(
+      join(bin, "claude"),
+      `#!/bin/bash
+trap 'sleep 1; exit 143' TERM
+while IFS= read -r line; do
+  sleep 2
+  echo "{\\"type\\":\\"result\\",\\"subtype\\":\\"success\\",\\"is_error\\":false,\\"result\\":\\"answer from $$\\",\\"session_id\\":\\"s-1\\",\\"num_turns\\":1}"
+done
+`,
+    );
+    chmodSync(join(bin, "claude"), 0o755);
+    const claudeEnv = join(dir, "claude.env");
+    writeFileSync(claudeEnv, `CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-${"t".repeat(30)}\n`);
+    // The same lane twice; the second with a new token (as after a gateway restart): its session starts again.
+    const lane = "team-0123456789abcdef01234567";
+    const gw = await fakeGateway([
+      job("first", { lane, token: "amb_pat_old", ambient: "/t/acme/mcp" }),
+      job("second", { lane, token: "amb_pat_new", ambient: "/t/acme/mcp" }),
+    ]);
+    runner = spawn(process.execPath, [RUNNER, "ambient"], {
+      env: {
+        AMBIENT_CLAUDE_ENV: claudeEnv,
+        AMBIENT_CONFIG_DIR: "/nonexistent/ambient-runner",
+        PATH: `${bin}:${process.env.PATH ?? ""}`,
+        AMBIENT_SYSTEM_PATH: `${bin}:/usr/bin:/bin`,
+        HOME: dir,
+        AMBIENT_SERVER: gw.origin,
+        AMBIENT_HOST_TOKEN: "host-token",
+        AMBIENT_CLAUDE: join(bin, "claude"),
+        AMBIENT_STATE_DIR: join(dir, "state"),
+        AMBIENT_AMBIENT_HOME: dir,
+      },
+    });
+    let out = "";
+    runner.stdout?.on("data", (d) => (out += d));
+    runner.stderr?.on("data", (d) => (out += d));
+    for (let i = 0; i < 120 && gw.replies.length < 2; i++) await new Promise((r) => setTimeout(r, 100));
+    await new Promise((r) => setTimeout(r, 1_500));
+    const second = gw.replies.find((r) => r.id === "second");
+    expect(second?.body.error, out).toBeUndefined();
+    expect(second?.body.text, out).toMatch(/^answer from \d+$/);
+    // Why it started again, and the old one's end, are in the log.
+    expect(out).toContain("Closed the session of team-0123456 to start it again: a new token");
+    expect(out).toMatch(/The closed session of team-0123456 ended \(exit 143\)/);
+  }, 30_000);
+});

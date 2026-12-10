@@ -386,7 +386,7 @@ describe("scoping and membership", () => {
 describe("revoking a token", () => {
   it("lists the user's tokens and stops one at once; nobody else's can be revoked", async () => {
     const made = (await appCall(s, lenaApp, "POST", "/v1/app/pats", { label: "Leaked laptop" })).json as { token: string; id: string };
-    const listed = (await appCall(s, lenaApp, "GET", "/v1/app/pats")).json.tokens as { id: string; label: string }[];
+    const listed = (await appCall(s, lenaApp, "GET", "/v1/app/pats")).json.tokens as { id: string; label: string; team: string | null }[];
     expect(listed.map((t) => t.label)).toEqual(expect.arrayContaining(["Leaked laptop", "Codex", "Copilot"]));
     expect(JSON.stringify(listed)).not.toContain(made.token);
 
@@ -395,6 +395,15 @@ describe("revoking a token", () => {
 
     const other = await signIn(s, "apple-ben-pats", "Ben Koch");
     expect((await appCall(s, other.access_token, "DELETE", `/v1/app/pats/${made.id}`)).status).toBe(404);
+    // A team token names its team, as the app knows it; a personal one has none.
+    // (In the team directly: an earlier test here used up the invite.)
+    await s.t.run(async (ctx) => {
+      await ctx.db.insert("members", { teamId: s.teamId as never, userId: other.user.uid as never, role: "member", peopleSlug: "people/ben-koch", joinedAt: Date.now() });
+    });
+    expect((await appCall(s, other.access_token, "POST", "/v1/app/pats", { label: "Loops", team: "acme" })).status).toBe(200);
+    const bens = (await appCall(s, other.access_token, "GET", "/v1/app/pats")).json.tokens as { label: string; resourceKind: string; team: string | null }[];
+    expect(bens).toEqual([expect.objectContaining({ label: "Loops", resourceKind: "team", team: "acme" })]);
+    expect(listed.find((t) => t.label === "Leaked laptop")).toMatchObject({ team: null });
     expect((await appCall(s, lenaApp, "DELETE", `/v1/app/pats/${made.id}`)).status).toBe(204);
     expect((await appCall(s, lenaApp, "DELETE", `/v1/app/pats/${made.id}`)).status).toBe(404);
 

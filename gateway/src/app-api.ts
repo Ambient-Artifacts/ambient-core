@@ -443,8 +443,12 @@ export function appApiRouter(d: AppApiDeps): Router {
   });
 
   // A token that leaked (a laptop, a dotfile, a CI log) is revoked here; it stops working at once.
+  // A team token says its team's slug (`team`), as the app knows teams; null once the person left it.
   r.get("/v1/app/pats", auth, async (_req, res) => {
-    res.json({ tokens: await d.pats.list(uidOf(res)) });
+    const uid = uidOf(res);
+    const [tokens, teams] = await Promise.all([d.pats.list(uid), d.directory.teamsOf(uid)]);
+    const slugOf = new Map(teams.map((t) => [t.id, t.slug]));
+    res.json({ tokens: tokens.map((t) => ({ ...t, team: t.teamId ? (slugOf.get(t.teamId) ?? null) : null })) });
   });
 
   r.delete("/v1/app/pats/:id", auth, async (req, res) => {

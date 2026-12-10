@@ -19,7 +19,7 @@
 // Everything is kept in the sealed records (no table of its own): the tenant per owner, each bot's
 // app (its secret too) and where its answers go. The hook in a bot's endpoint is signed and names
 // the bot, so an activity finds its app without a lookup, and is then checked for that app's id.
-import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { api, type Control } from "../control.ts";
 import type { MasterKey } from "../crypto.ts";
 import { BotClient, InboundError, type Activity } from "../msteams/botframework.ts";
@@ -153,6 +153,8 @@ interface AppRecord {
   icon?: string;
   /** Amb's app: the language of what it says on its own (greetings, cards, notices). Unset: English. */
   language?: Lang;
+  /** What its published package looks like (a hash of it at version 0): a change publishes a new version. */
+  look?: string;
 }
 
 interface Target {
@@ -508,8 +510,13 @@ export class TeamsApps {
     };
   }
 
+  /**
+   * The link that opens its app in Teams. An app in a company's own catalog has the id Teams gave
+   * it there (`catalogId`); its manifest's id is only its "externalId", and a link with that says
+   * "app not found". The tenant makes Teams open in the company's tenant (a guest has several).
+   */
   private openUrl(app: AppRecord): string {
-    return `https://teams.microsoft.com/l/app/${app.manifestId}`;
+    return `https://teams.microsoft.com/l/app/${encodeURIComponent(app.catalogId ?? app.manifestId)}?tenantId=${encodeURIComponent(app.tenantId)}`;
   }
 
   /**
@@ -562,19 +569,23 @@ export class TeamsApps {
     // 3. Its app in the company's Teams app catalog.
     if (!app.catalogId) {
       const version = app.version + 1;
-      const r = await this.ms<{ id?: string }>(owner, "graph", "POST", "/appCatalogs/teamsApps", this.package(app, version), { contentType: "application/zip" });
+      const r = await this.ms<{ id?: string }>(owner, "graph", "POST", "/appCatalogs/teamsApps", this.package(app, bot.id, version), { contentType: "application/zip" });
       if (r.status === 409) {
         // Published before (its id was lost): found by its manifest id.
         const found = await this.ms<{ value?: { id: string }[] }>(owner, "graph", "GET", `/appCatalogs/teamsApps?$filter=externalId eq '${app.manifestId}'`);
         const id = found.json.value?.[0]?.id;
         if (!id) throw this.refusal("graph", r, "put the bot in your Teams app catalog");
+        // Found, not published now: its look is unknown, so it's brought up to date below.
         await save({ ...app, catalogId: id, version });
       } else {
         if (r.status !== 201 && r.status !== 200) throw this.refusal("graph", r, "put the bot in your Teams app catalog");
         if (!r.json.id) throw new TeamsError("microsoft_failed", "Teams didn't say the app's id.", 502);
-        await save({ ...app, catalogId: r.json.id, version });
+        await save({ ...app, catalogId: r.json.id, version, look: this.lookOf(app, bot.id) });
       }
     }
+    // Published before with another look (an older manifest, other words or icons): a new version,
+    // so asking again brings an app that's already in Teams up to date.
+    if (app.look !== this.lookOf(app, bot.id)) app = await this.republish(owner, bot.id, app);
     // 4. Who it listens to: the person who added it, found in the company by their email; else the admin.
     if (!app.installer) {
       let who: { id: string; name: string } | null = null;
@@ -603,8 +614,16 @@ export class TeamsApps {
     return new TeamsError("microsoft_failed", `Microsoft didn't ${what} (${TeamsApps.why(r)}).`, 502);
   }
 
-  private package(app: AppRecord, version: number): Buffer {
-    return teamsPackage({ manifestId: app.manifestId, version: `1.0.${version}`, botAppId: app.appId!, name: app.name, website: this.d.config.website ?? this.base() }, app.icon ? Buffer.from(app.icon, "base64") : undefined);
+  private package(app: AppRecord, routineId: string, version: number): Buffer {
+    return teamsPackage(
+      { manifestId: app.manifestId, version: `1.0.${version}`, botAppId: app.appId!, name: app.name, website: this.d.config.website ?? this.base(), ...(routineId === AMB ? { ambient: { language: app.language ?? "en" } } : {}) },
+      app.icon ? Buffer.from(app.icon, "base64") : undefined,
+    );
+  }
+
+  /** The package's look apart from its version: what Teams shows (manifest, icons) as this code makes it. */
+  private lookOf(app: AppRecord, routineId: string): string {
+    return createHash("sha256").update(this.package(app, routineId, 0)).digest("hex").slice(0, 16);
   }
 
   /** A new version of its app in the catalog (a new face, a new name): Teams updates it everywhere. */
@@ -614,9 +633,9 @@ export class TeamsApps {
       return app;
     }
     const version = app.version + 1;
-    const r = await this.ms(owner, "graph", "POST", `/appCatalogs/teamsApps/${app.catalogId}/appDefinitions`, this.package(app, version), { contentType: "application/zip" });
+    const r = await this.ms(owner, "graph", "POST", `/appCatalogs/teamsApps/${app.catalogId}/appDefinitions`, this.package(app, routineId, version), { contentType: "application/zip" });
     if (r.status >= 300) throw this.refusal("graph", r, "update the bot's app in Teams");
-    const next = { ...app, version };
+    const next = { ...app, version, look: this.lookOf(app, routineId) };
     await this.put(owner, APP, routineId, next);
     return next;
   }
@@ -754,6 +773,9 @@ export class TeamsApps {
       await this.put(owner, APP, routineId, app);
     }
     const kind = a.conversation.conversationType ?? (a.channelData?.channel ? "channel" : a.conversation.isGroup ? "groupChat" : "personal");
+    // What arrived, never what it says: enough to tell whether a message reached the app at all.
+    const thread = a.conversation.id.split(";messageid=")[1];
+    console.log(`[teams] ${app.name}: ${a.type} in a ${kind}${mentionsIt(a) ? ", mentioned" : ""}${a.value ? ", a card's button" : ""}${thread ? ` (thread ${thread})` : ""}`);
     const client = this.client(app);
     if (routineId === AMB) return this.onAmbActivity(owner, app, client, a, kind);
     if (a.type === "conversationUpdate") {
@@ -773,7 +795,7 @@ export class TeamsApps {
       await this.onCardAnswer(owner, routineId, app, a, submit);
       return;
     }
-    const mentioned = (a.entities ?? []).some((e) => e.type === "mention" && e.mentioned?.id === a.recipient.id);
+    const mentioned = mentionsIt(a);
     const [conv, root] = a.conversation.id.split(";messageid=") as [string, string | undefined];
     const underOwnPost = kind === "channel" && !mentioned && !!root && (app.posts ?? []).some((p) => p.conv === conv && p.id === root);
     // A reply where its question waits (the chat, or the card's thread) answers it.
@@ -881,7 +903,10 @@ export class TeamsApps {
   async setAmbLanguage(owner: Owner, language: Lang): Promise<void> {
     const app = await this.get<AppRecord>(owner, APP, AMB);
     if (!app?.catalogId) throw new TeamsError("not_in_teams", "Ambient isn't in Teams yet.", 400);
-    await this.put(owner, APP, AMB, { ...app, language });
+    // Its description in the company's app catalog is in that language too: a new version when it changed.
+    const next = { ...app, language };
+    if (next.look !== this.lookOf(next, AMB)) await this.republish(owner, AMB, next);
+    else await this.put(owner, APP, AMB, next);
   }
 
   /**
@@ -923,7 +948,7 @@ export class TeamsApps {
       return;
     }
     if (a.type !== "message" || a.from.id === a.recipient.id) return;
-    const mentioned = (a.entities ?? []).some((e) => e.type === "mention" && e.mentioned?.id === a.recipient.id);
+    const mentioned = mentionsIt(a);
     const submit = decisionSubmit(a.value);
     const correction = correctionChoice(a.value);
     if (kind !== "personal" && !mentioned && !submit && !correction) return;
@@ -933,6 +958,7 @@ export class TeamsApps {
     const [conv, root] = a.conversation.id.split(";messageid=") as [string, string | undefined];
     const target = kind === "channel" ? `${conv};messageid=${root ?? a.id}` : a.conversation.id;
     if (!account) {
+      console.log(`[teams] ${app.name}: no Ambient account for this person (${email ? "Teams gave an email" : "Teams gave no email"})`);
       const warnKey = `amb:${a.from.aadObjectId ?? a.from.id}`;
       if (!this.warned.has(warnKey)) {
         this.warned.add(warnKey);
@@ -976,7 +1002,12 @@ export class TeamsApps {
       // Written down until its answer is posted: a restart in between answers it after all.
       const payload: TeamTurnPayload = { teamId: owner.teamId, asker: account, conversation: `teams:${target}`, text: `${text}${leftLine(all)}`, thread: before, to: { teams: { serviceUrl: a.serviceUrl, conv: target } } };
       const turn = (await amb.turns?.enqueue(owner, "team-amb", payload as unknown as Record<string, unknown>)) ?? null;
-      const answer = await amb.teamTurn(owner.teamId, account, payload.conversation, payload.text, files, before).catch((err: Error) => ({ text: t.failed(err.message) }));
+      const started = this.now();
+      const answer = await amb.teamTurn(owner.teamId, account, payload.conversation, payload.text, files, before).catch((err: Error) => {
+        console.warn(`[teams] ${app.name}: the team's answer failed: ${err.message}`);
+        return { text: t.failed(err.message) };
+      });
+      console.log(`[teams] ${app.name}: answered in the ${kind} after ${Math.round((this.now() - started) / 1000)} s`);
       if (answer?.text) for (const part of splitText(answer.text)) await client.send(a.serviceUrl, target, { text: part, textFormat: "markdown" });
       await amb.turns?.done(turn);
       return;
@@ -1288,6 +1319,11 @@ function decodeIdToken(jwt: string): { tid?: string; oid?: string; name?: string
 }
 
 /** What Teams sends as a message's text (HTML, <at> mentions), as plain text for the bot. */
+/** Whether an activity @mentions the app it came to. */
+function mentionsIt(a: Activity): boolean {
+  return (a.entities ?? []).some((e) => e.type === "mention" && e.mentioned?.id === a.recipient.id);
+}
+
 export function teamsToPlain(text: string): string {
   return text
     .replace(/<at>[^<]*<\/at>/gi, "")

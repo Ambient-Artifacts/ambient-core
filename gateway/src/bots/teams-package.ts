@@ -1,6 +1,7 @@
 // A bot's Teams app package (docs/bots.md, "Microsoft Teams"): manifest.json and its two icons in
 // a zip, the shape Teams' app catalog takes. Small on purpose: a stored (uncompressed) zip and a
 // PNG writer, so no library is needed for three files.
+import { readFileSync } from "node:fs";
 import { crc32, deflateSync } from "node:zlib";
 
 /** Teams' limits for an app's names and descriptions. */
@@ -17,23 +18,44 @@ export interface TeamsManifestInput {
   botAppId: string;
   name: string;
   website: string;
+  /** Ambient's own app (its words and its mark), in its language; else a bot's. */
+  ambient?: { language: "en" | "de" };
 }
+
+/** How Ambient's own app introduces itself in the company's app catalog. */
+const AMBIENT_TEXT = {
+  en: {
+    short: "Your company's brain in Teams.",
+    full: "Write to Ambient directly: it's your own Ambient, the same conversation as in the Ambient app. Mention it in a channel: it answers from your team's brain, never from anyone's own notes.",
+  },
+  de: {
+    short: "Das Brain deiner Firma in Teams.",
+    full: "Schreib Ambient direkt: Es ist dein eigenes Ambient, dieselbe Unterhaltung wie in der Ambient-App. Erwähne es in einem Channel: Es antwortet aus dem Brain deines Teams, nie aus den eigenen Notizen von jemandem.",
+  },
+};
+
+/** Ambient's mark for its own app: white on its dark tile (192 px), and white on transparent (32 px). */
+const ambientIcon = (name: "ambient-color.png" | "ambient-outline.png") => readFileSync(new URL(`../../assets/teams/${name}`, import.meta.url));
 
 /** The manifest Teams gets: the bot's name, where it can be used, and that it may read channel threads. */
 export function teamsManifest(m: TeamsManifestInput): Record<string, unknown> {
   const name = m.name.trim() || "Bot";
   const site = m.website.replace(/\/+$/, "");
   return {
-    $schema: "https://developer.microsoft.com/en-us/json-schemas/teams/v1.17/MicrosoftTeams.schema.json",
-    manifestVersion: "1.17",
+    $schema: "https://developer.microsoft.com/json-schemas/teams/v1.25/MicrosoftTeams.schema.json",
+    manifestVersion: "1.25",
     version: m.version,
+    // Shared and private channels too: Teams' app catalog refuses a bot without it (2026-12).
+    supportsChannelFeatures: "tier1",
     id: m.manifestId,
     developer: { name: "Ambient", websiteUrl: site, privacyUrl: `${site}/privacy`, termsOfUseUrl: `${site}/terms` },
-    name: { short: name.slice(0, SHORT_NAME), full: `${name}, a bot in Ambient`.slice(0, FULL_NAME) },
-    description: {
-      short: `${name}, a bot in Ambient.`.slice(0, SHORT_DESC),
-      full: `${name} is a bot in Ambient. Mention it in a channel or send it a message: it answers in the thread. It takes instructions only from the person who added it.`,
-    },
+    name: { short: name.slice(0, SHORT_NAME), full: (m.ambient ? (name === "Ambient" ? name : `${name} (Ambient)`) : `${name}, a bot in Ambient`).slice(0, FULL_NAME) },
+    description: m.ambient
+      ? AMBIENT_TEXT[m.ambient.language]
+      : {
+          short: `${name}, a bot in Ambient.`.slice(0, SHORT_DESC),
+          full: `${name} is a bot in Ambient. Mention it in a channel or send it a message: it answers in the thread. It takes instructions only from the person who added it.`,
+        },
     icons: { outline: "outline.png", color: "color.png" },
     accentColor: "#2F2F31",
     bots: [{ botId: m.botAppId, scopes: ["personal", "team", "groupChat"], isNotificationOnly: false, supportsFiles: true, supportsCalling: false, supportsVideo: false }],
@@ -49,8 +71,8 @@ export function teamsManifest(m: TeamsManifestInput): Record<string, unknown> {
 export function teamsPackage(m: TeamsManifestInput, color?: Buffer): Buffer {
   return zip([
     { name: "manifest.json", data: Buffer.from(JSON.stringify(teamsManifest(m), null, 2)) },
-    { name: "color.png", data: color ?? defaultColorIcon() },
-    { name: "outline.png", data: outlineIcon() },
+    { name: "color.png", data: color ?? (m.ambient ? ambientIcon("ambient-color.png") : defaultColorIcon()) },
+    { name: "outline.png", data: m.ambient ? ambientIcon("ambient-outline.png") : outlineIcon() },
   ]);
 }
 

@@ -1331,7 +1331,7 @@ registration and a free Azure Bot (F0) in the company's Azure subscription
   "installed" }`, as that admin: the app registration (`<name> (Ambient bot)`, `AzureADMyOrg`), a
   secret (two years), its service principal; the Azure Bot (`ambient-<name>-<hex>`, `SingleTenant`,
   its endpoint `/v1/hooks/teams/<hook>`; asked again a few times while the new registration reaches
-  Azure) with the Teams channel on; the app package (manifest 1.17, the bot's 192 px face and a
+  Azure) with the Teams channel on; the app package (manifest 1.25 with `supportsChannelFeatures: "tier1"`, which Teams requires since 2026, the bot's 192 px face and a
   32 px outline) into the company's Teams app catalog. Each step is kept as it's done, so asking
   again after a failure goes on where it stopped; a refusal names the role the admin lacks. `url`
   opens the app in Teams (one tap: Add); `chatUrl` opens a chat with it.
@@ -1467,6 +1467,11 @@ serves depends on where it's written to, decided in code, never by the model:
   messages as "you", and where it is ("in #anomalies", "in Engineering › anomalies").
   Without a team computer, the server's key answers where the operator pays (read-only team tools),
   else it says how to connect one.
+- **Its look in Teams.** Amb's app has Ambient's mark (`gateway/assets/teams/`) and its own words in
+  the company's app catalog (a direct chat is your own Ambient, a channel the team's brain), in its
+  language. Each app keeps a hash of what it published (`look`): asking again (`ambient: "add"`,
+  `teams_for_bot`) or changing Amb's language publishes a new version when it differs, so apps
+  already in Teams follow a new manifest, words or icons.
 - **Its language and its channel.** What Amb's app says on its own (greetings, notices, correction
   cards) is in the language its owner chose (`connect_teams` `ambient_language`: `en`, `de`); its
   answers follow whoever asks. Its channel is where it posts for the team: the first channel it
