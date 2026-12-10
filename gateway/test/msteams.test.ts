@@ -10,7 +10,7 @@ import type { WikiReader } from "@brain/wiki";
 import { buildMcpServer } from "../src/mcp/tools.ts";
 import { TEAM_MCP_SCOPES } from "../src/mcp/route.ts";
 import { BOT_TOOLS } from "../src/msteams/ask.ts";
-import { MsTeamsBot, plainText, type CorrectionInput } from "../src/msteams/bot.ts";
+import { MsTeamsBot, plainText, type BotDeps, type CorrectionInput } from "../src/msteams/bot.ts";
 import { InboundVerifier, type Activity, type BotClient, type Member } from "../src/msteams/botframework.ts";
 import { parseMsTeamsBots } from "../src/msteams/config.ts";
 import { msteamsRouter } from "../src/msteams/route.ts";
@@ -113,15 +113,16 @@ function fakeAnthropic() {
   return { f, requests };
 }
 
-function setup(o: { reader?: WikiReader; apiKey?: string } = {}) {
+function setup(o: { reader?: WikiReader; apiKey?: string; teamTurn?: BotDeps["teamTurn"]; ownKey?: string } = {}) {
   const teams = fakeTeams();
   const corrections: CorrectionInput[] = [];
   const anthropic = fakeAnthropic();
   const reader = o.reader ?? fakeReader();
   const logs: string[] = [];
   const bot = new MsTeamsBot({
-    config: parseMsTeamsBots(JSON.stringify([{ team: "acme", tenantId: TENANT, appId: APP, secret: "s3cret-value" }]))[0]!,
+    config: parseMsTeamsBots(JSON.stringify([{ team: "acme", tenantId: TENANT, appId: APP, secret: "s3cret-value", ...(o.ownKey ? { anthropicApiKey: o.ownKey } : {}) }]))[0]!,
     client: teams.client,
+    teamTurn: o.teamTurn,
     apiKey: "apiKey" in o ? o.apiKey : "sk-test",
     fetchImpl: anthropic.f,
     accounts: async () => [
@@ -237,7 +238,48 @@ describe("the bot", () => {
     expect(sent.pop()!.activity.text).toMatch(/couldn't find your Ambient account/);
     const noKey = setup({ apiKey: undefined });
     await noKey.bot.handle(dm(ANNA, { text: "What is Kudo?" }));
-    expect(noKey.sent.pop()!.activity.text).toMatch(/no AI key/);
+    expect(noKey.sent.pop()!.activity.text).toMatch(/no computer runs this team's Ambient/);
+  });
+
+  it("without its own key, asks the team's Amb on the team's computer, one lane per conversation", async () => {
+    const asked: { asker: { uid: string; name: string }; conversation: string; question: string }[] = [];
+    const { bot, sent, anthropic } = setup({
+      apiKey: undefined,
+      teamTurn: async (asker, conversation, question) => {
+        asked.push({ asker, conversation, question });
+        return { text: "Kudo is the praise tool (Kudo page)." };
+      },
+    });
+    await bot.handle(dm(ANNA, { text: "What is Kudo?" }));
+    expect(asked).toEqual([{ asker: { uid: "u-anna", name: "Anna Müller" }, conversation: expect.stringMatching(/^msteams:/), question: "What is Kudo?" }]);
+    expect(sent.pop()!.activity).toMatchObject({ text: "Kudo is the praise tool (Kudo page).", textFormat: "markdown" });
+    expect(anthropic.requests).toHaveLength(0);
+  });
+
+  it("says how to connect a computer when the team has none, and that it failed when the computer did", async () => {
+    let fail = false;
+    const { bot, sent, logs } = setup({
+      apiKey: undefined,
+      teamTurn: async () => {
+        if (fail) throw new Error("the computer didn't answer in time");
+        return { text: "No computer runs Acme's Ambient yet.", noComputer: true };
+      },
+    });
+    await bot.handle(dm(ANNA, { text: "What is Kudo?" }));
+    expect(sent.pop()!.activity.text).toMatch(/no computer runs this team's Ambient/);
+    fail = true;
+    await bot.handle(dm(ANNA, { text: "What is Kudo?" }));
+    expect(sent.pop()!.activity.text).toMatch(/didn't work just now/);
+    expect(logs.some((l) => l.includes("didn't answer in time"))).toBe(true);
+  });
+
+  it("with its own key, answers over the API and leaves the team's computer alone", async () => {
+    let called = false;
+    const { bot, sent, anthropic } = setup({ apiKey: undefined, ownKey: "sk-team-own-key", teamTurn: async () => ((called = true), { text: "x" }) });
+    await bot.handle(dm(ANNA, { text: "What is Kudo?" }));
+    expect(called).toBe(false);
+    expect(anthropic.requests.length).toBeGreaterThan(0);
+    expect(sent.pop()!.activity.text).toMatch(/Kudo is the praise tool/);
   });
 });
 
