@@ -187,7 +187,7 @@ afterAll(() => s.close());
 describe("the package", () => {
   it("is a zip Teams reads: the manifest and two icons of the right sizes", () => {
     const m = teamsManifest({ manifestId: "11111111-2222-3333-4444-555555555555", version: "1.0.1", botAppId: BOT_APP, name: "A bot with a rather long name indeed", website: "https://ambient.example/" });
-    expect(m).toMatchObject({ manifestVersion: "1.17", id: "11111111-2222-3333-4444-555555555555", developer: { privacyUrl: "https://ambient.example/privacy" }, bots: [{ botId: BOT_APP, scopes: ["personal", "team", "groupChat"] }] });
+    expect(m).toMatchObject({ manifestVersion: "1.25", supportsChannelFeatures: "tier1", id: "11111111-2222-3333-4444-555555555555", developer: { privacyUrl: "https://ambient.example/privacy" }, bots: [{ botId: BOT_APP, scopes: ["personal", "team", "groupChat"] }] });
     expect((m.name as { short: string }).short.length).toBeLessThanOrEqual(30);
     const files = unzip(zip([{ name: "a.txt", data: Buffer.from("hello") }]));
     expect(files.get("a.txt")!.toString()).toBe("hello");

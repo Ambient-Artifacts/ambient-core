@@ -1269,7 +1269,7 @@ registration and a free Azure Bot (F0) in the company's Azure subscription
   "installed" }`, as that admin: the app registration (`<name> (Ambient bot)`, `AzureADMyOrg`), a
   secret (two years), its service principal; the Azure Bot (`ambient-<name>-<hex>`, `SingleTenant`,
   its endpoint `/v1/hooks/teams/<hook>`; asked again a few times while the new registration reaches
-  Azure) with the Teams channel on; the app package (manifest 1.17, the bot's 192 px face and a
+  Azure) with the Teams channel on; the app package (manifest 1.25 with `supportsChannelFeatures: "tier1"`, which Teams requires since 2026, the bot's 192 px face and a
   32 px outline) into the company's Teams app catalog. Each step is kept as it's done, so asking
   again after a failure goes on where it stopped; a refusal names the role the admin lacks. `url`
   opens the app in Teams (one tap: Add); `chatUrl` opens a chat with it.
