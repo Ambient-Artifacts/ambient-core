@@ -77,6 +77,9 @@ The rules (`redirectPolicy` in `gateway/src/oauth/provider.ts`):
   redirects alone don't say which app it is (`clientKind` in `gateway/src/connect-agents.ts`).
 - Claude Code plugin tokens (`sessions:write`) are listed with `via: "token"`. Other personal
   tokens stay under `/v1/app/pats` only.
+- `GET /v1/app/pats` lists the person's tokens, personal and for a team (`resourceKind`). A team
+  token also has `team`, the team's slug, so the app shows it on that team's page (its admins make
+  them there, for the team's own scripts and pipelines); `team` is null once they left the team.
 - `lastUsedAt` is always `null` for now: neither grants nor tokens record their last use yet.
 - `DELETE /v1/app/connections/:id` revokes a grant or a plugin token.
 
