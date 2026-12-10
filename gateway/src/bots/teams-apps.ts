@@ -30,6 +30,7 @@ import { pngSize, teamsPackage } from "./teams-package.ts";
 import type { Attachments, FileRef } from "./attachments.ts";
 import { download, FILES_BYTES_MAX, leftLine, takeFiles, threadSoFar, THREAD_MAX, type OfferedFile, type ThreadMessage } from "../channels/channel-files.ts";
 import { AMB, forAmb, type AmbDoorDeps, type TeamTurnPayload } from "../channels/amb-doors.ts";
+import { CORRECTION_TEXT, correctionCard, correctionChoice, type CorrectionChoice, type Decided, type Lang } from "../channels/teams-corrections.ts";
 import type { AmbChannel, OutFile, Question } from "../channels/reach.ts";
 import { onlyLine, type BotAskers } from "./askers.ts";
 import { alreadyPosted, CHAT_STYLE, remember } from "./chat-style.ts";
@@ -94,6 +95,8 @@ export interface TeamsChannel {
   id: string;
   name?: string;
   team?: string;
+  /** The Teams team it's in (its id): who's in it can be written to directly. */
+  teamId?: string;
 }
 
 export interface TeamsNews {
@@ -148,6 +151,8 @@ interface AppRecord {
   posts?: { conv: string; id: string; at: number }[];
   /** The bot's face for its icon (192 px PNG, base64), kept so a new version keeps it. */
   icon?: string;
+  /** Amb's app: the language of what it says on its own (greetings, cards, notices). Unset: English. */
+  language?: Lang;
 }
 
 interface Target {
@@ -198,6 +203,24 @@ const ownerOf = (ref: Ref): Owner => (ref.k === "team" ? { kind: "team", teamId:
 const refOf = (owner: Owner, routineId: string): Ref => ({ k: owner.kind, i: owner.kind === "user" ? owner.uid : owner.teamId, r: routineId });
 const ownerArgs = (owner: Owner) => ({ ownerKind: owner.kind, ownerId: owner.kind === "user" ? owner.uid : owner.teamId });
 const ownerKey = (owner: Owner) => JSON.stringify(ownerArgs(owner));
+
+/** What Amb's app says on its own in Teams, in the language its owner chose (AppRecord.language). */
+const AMB_TEXT = {
+  en: {
+    hello: (name: string) => `Hi, I'm ${name}. Write to me here like in the Ambient app: it's the same conversation. In a channel, mention me and I answer from your team's brain.`,
+    unknown: (email: string) => `I don't know you yet: no Ambient account here has the email ${email}. Ask your team's admin to invite you to Ambient.`,
+    noEmail: "I can't see your email in Teams, so I don't know who you are in Ambient.",
+    channelNeedsTeam: "In a channel I answer from a team's brain, and Teams is connected for one person here. Write to me directly instead.",
+    failed: (why: string) => `That didn't work just now (${why}).`,
+  },
+  de: {
+    hello: (name: string) => `Hallo, ich bin ${name}. Schreib mir hier wie in der Ambient-App: Es ist dieselbe Unterhaltung. In einem Channel erwähnst du mich, dann antworte ich aus dem Brain deines Teams.`,
+    unknown: (email: string) => `Ich kenne dich noch nicht: Kein Ambient-Konto hier hat die E-Mail ${email}. Bitte den Admin deines Teams, dich zu Ambient einzuladen.`,
+    noEmail: "Ich sehe deine E-Mail in Teams nicht, darum kann ich dich keinem Ambient-Konto zuordnen.",
+    channelNeedsTeam: "In einem Channel antworte ich aus dem Brain eines Teams, und Teams ist hier für eine einzelne Person verbunden. Schreib mir stattdessen direkt.",
+    failed: (why: string) => `Das hat gerade nicht geklappt (${why}).`,
+  },
+} satisfies Record<Lang, unknown>;
 
 export class TeamsApps {
   private seen = new Map<string, number>();
@@ -849,25 +872,61 @@ export class TeamsApps {
     return this.add(owner, { id: AMB, name }, uid);
   }
 
-  async ambStatus(owner: Owner): Promise<{ tenant: boolean; app: { name: string; ready: boolean; url: string | null } | null }> {
+  async ambStatus(owner: Owner): Promise<{ tenant: boolean; app: { name: string; ready: boolean; url: string | null; language: Lang } & TeamsNews | null }> {
     const [t, app] = await Promise.all([this.get<Tenant>(owner, TENANT, "tenant"), this.get<AppRecord>(owner, APP, AMB)]);
-    return { tenant: !!t, app: app ? { name: app.name, ready: !!app.catalogId, url: app.catalogId ? this.openUrl(app) : null } : null };
+    return { tenant: !!t, app: app ? { name: app.name, ready: !!app.catalogId, url: app.catalogId ? this.openUrl(app) : null, language: app.language ?? "en", ...this.newsOf(app) } : null };
+  }
+
+  /** The language Amb's app says things in on its own (greetings, notices, correction cards). */
+  async setAmbLanguage(owner: Owner, language: Lang): Promise<void> {
+    const app = await this.get<AppRecord>(owner, APP, AMB);
+    if (!app?.catalogId) throw new TeamsError("not_in_teams", "Ambient isn't in Teams yet.", 400);
+    await this.put(owner, APP, AMB, { ...app, language });
+  }
+
+  /**
+   * The team's loop asks a page's owner about a correction that waits for them (channels/teams-corrections.ts):
+   * the open question is read from the page as `uid` (never taken from the caller), and its owner gets a card
+   * from Amb in a direct chat. The owner is found among the people of the Teams team Amb's channel is in.
+   */
+  async askOwner(owner: Owner, uid: string, q: { ref: string; corrector: string; date: string; message?: string; pageUrl?: string }): Promise<{ owner: string }> {
+    const amb = this.d.amb;
+    if (owner.kind !== "team" || !amb?.corrections || !amb.memberByName) throw new TeamsError("not_set_up", "Only a team's Ambient in Teams asks page owners.", 400);
+    const app = await this.get<AppRecord>(owner, APP, AMB);
+    if (!app?.catalogId || !app.secret) throw new TeamsError("not_in_teams", "Ambient isn't in Teams yet.", 400);
+    const w = await amb.corrections.find(uid, owner.teamId, q);
+    if (!w) throw new TeamsError("not_open", `There's no open question from ${q.corrector}'s correction of ${q.date} on ${q.ref}.`, 404);
+    const person = await amb.memberByName(owner.teamId, w.owner);
+    if (!person?.email) throw new TeamsError("no_owner", `${w.owner} has no Ambient account in the team with an email, so they can't be found in Teams.`, 404);
+    const channel = TeamsApps.newsChannel(app);
+    if (!channel?.teamId || !app.serviceUrl) throw new TeamsError("no_channel", "Ambient hasn't been mentioned in a channel of the company's Teams yet, so it doesn't know who's in it. Mention it there once.", 400);
+    const client = this.client(app);
+    const email = person.email.toLowerCase();
+    const member = (await client.members(app.serviceUrl, channel.teamId)).find((m) => [m.email, m.userPrincipalName].some((e) => e?.toLowerCase() === email));
+    if (!member) throw new TeamsError("not_in_team", `${w.owner} isn't in ${channel.team ?? "the Teams team"} where Ambient is.`, 404);
+    const chat = await client.directChat(app.serviceUrl, member.id);
+    const lang = app.language ?? "en";
+    const pageUrl = q.pageUrl && /^https:\/\//.test(q.pageUrl) ? q.pageUrl : null;
+    await client.send(app.serviceUrl, chat, { attachments: [{ contentType: ADAPTIVE_CARD, content: correctionCard(w, q.message ?? null, lang, pageUrl) }], summary: CORRECTION_TEXT[lang].title(w.pageTitle) });
+    return { owner: w.owner };
   }
 
   /** Someone writes to Amb in Teams: a direct chat goes to their own Amb chat; a channel to the team's Amb. */
   private async onAmbActivity(owner: Owner, app: AppRecord, client: BotClient, a: Activity, kind: string): Promise<void> {
     const amb = this.d.amb;
     if (!amb) return;
+    const t = AMB_TEXT[app.language ?? "en"];
     if (a.type === "conversationUpdate") {
       if (kind === "personal" && a.membersAdded?.some((m) => m.id === a.recipient.id)) {
-        await client.send(a.serviceUrl, a.conversation.id, { text: `Hi, I'm ${app.name}. Write to me here like in the Ambient app: it's the same conversation. In a channel, mention me and I answer from your team's brain.`, textFormat: "markdown" }).catch(() => undefined);
+        await client.send(a.serviceUrl, a.conversation.id, { text: t.hello(app.name), textFormat: "markdown" }).catch(() => undefined);
       }
       return;
     }
     if (a.type !== "message" || a.from.id === a.recipient.id) return;
     const mentioned = (a.entities ?? []).some((e) => e.type === "mention" && e.mentioned?.id === a.recipient.id);
     const submit = decisionSubmit(a.value);
-    if (kind !== "personal" && !mentioned && !submit) return;
+    const correction = correctionChoice(a.value);
+    if (kind !== "personal" && !mentioned && !submit && !correction) return;
     const member = await client.member(a.serviceUrl, a.conversation.id, a.from.id).catch(() => null);
     const email = (member?.email ?? member?.userPrincipalName ?? "").toLowerCase();
     const account = email ? await amb.accountByEmail(owner, email).catch(() => null) : null;
@@ -877,8 +936,13 @@ export class TeamsApps {
       const warnKey = `amb:${a.from.aadObjectId ?? a.from.id}`;
       if (!this.warned.has(warnKey)) {
         this.warned.add(warnKey);
-        await client.send(a.serviceUrl, target, { text: email ? `I don't know you yet: no Ambient account here has the email ${email}. Ask your team's admin to invite you to Ambient.` : "I can't see your email in Teams, so I don't know who you are in Ambient.", textFormat: "markdown" }).catch(() => undefined);
+        await client.send(a.serviceUrl, target, { text: email ? t.unknown(email) : t.noEmail, textFormat: "markdown" }).catch(() => undefined);
       }
+      return;
+    }
+    // A click on a correction card (the team's loop asked a page's owner): their answer, if they decide.
+    if (correction) {
+      if (owner.kind === "team") await this.onCorrection(owner.teamId, app, client, a, account, member?.name ?? "", correction);
       return;
     }
     // A click on one of Amb's decision cards: the decision's answer, as that person.
@@ -903,14 +967,16 @@ export class TeamsApps {
     if (kind !== "personal") {
       // A channel or group chat: the team's Amb, with the team's brain only.
       if (owner.kind !== "team" || !amb.teamTurn) {
-        await client.send(a.serviceUrl, target, { text: "In a channel I answer from a team's brain, and Teams is connected for one person here. Write to me directly instead.", textFormat: "markdown" });
+        await client.send(a.serviceUrl, target, { text: t.channelNeedsTeam, textFormat: "markdown" });
         return;
       }
+      // Kept with its team's id: the team's loops can post there, and write to the people in it.
+      if (kind === "channel") app = await this.remember(owner, AMB, app, conv, a);
       const before = kind === "channel" && root ? await this.threadMessages(app, a, root) : [];
       // Written down until its answer is posted: a restart in between answers it after all.
       const payload: TeamTurnPayload = { teamId: owner.teamId, asker: account, conversation: `teams:${target}`, text: `${text}${leftLine(all)}`, thread: before, to: { teams: { serviceUrl: a.serviceUrl, conv: target } } };
       const turn = (await amb.turns?.enqueue(owner, "team-amb", payload as unknown as Record<string, unknown>)) ?? null;
-      const answer = await amb.teamTurn(owner.teamId, account, payload.conversation, payload.text, files, before).catch((err: Error) => ({ text: `That didn't work just now (${err.message}).` }));
+      const answer = await amb.teamTurn(owner.teamId, account, payload.conversation, payload.text, files, before).catch((err: Error) => ({ text: t.failed(err.message) }));
       if (answer?.text) for (const part of splitText(answer.text)) await client.send(a.serviceUrl, target, { text: part, textFormat: "markdown" });
       await amb.turns?.done(turn);
       return;
@@ -918,6 +984,38 @@ export class TeamsApps {
     // A direct chat: their own Amb, and this chat is their Teams door to it.
     await this.put({ kind: "user", uid: account.uid }, AMB_LINK, "link", { ...refOf(owner, AMB), conv: a.conversation.id, serviceUrl: a.serviceUrl, at: this.now() } satisfies AmbLink);
     await amb.inbox.sendQueued(account.uid, await amb.inbox.nameOf(account.uid).catch(() => account.name), `${text || `sent ${files.length === 1 ? "a file" : "files"}`}${leftLine(all)}`, "teams", files);
+  }
+
+  /** A page owner's click on a correction card: filed as their own correction when it's still theirs to decide. */
+  private async onCorrection(teamId: string, app: AppRecord, client: BotClient, a: Activity, account: { uid: string; name: string }, teamsName: string, c: CorrectionChoice): Promise<void> {
+    const t = CORRECTION_TEXT[app.language ?? "en"];
+    const corrections = this.d.amb?.corrections;
+    if (!corrections) return;
+    const say = (text: string) => client.send(a.serviceUrl, a.conversation.id, { text, textFormat: "markdown" }).catch(() => undefined);
+    // The card it came from shows the answer instead, so it can't be clicked twice.
+    const settle = async (text: string) => {
+      if (a.replyToId) await client.update(a.serviceUrl, a.conversation.id, a.replyToId, { text }).catch(() => say(text));
+      else await say(text);
+    };
+    let decided: Decided;
+    try {
+      decided = await corrections.decide(teamId, account, [teamsName, a.from.name ?? ""], c);
+    } catch (err) {
+      console.warn(`[teams] a correction wasn't filed: ${(err as Error).message}`);
+      await say(t.failed);
+      return;
+    }
+    if (decided.outcome === "gone") return settle(t.gone);
+    if (decided.outcome === "not_owner") return void (await say(t.notOwner(decided.owner)));
+    await settle(c.ambient === "accept" ? t.accepted(c) : t.kept(c));
+  }
+
+  /** Amb posts for its owner (teams_post): a new post in its channel, like a bot's news. */
+  async ambNews(owner: Owner, text: string): Promise<{ channel: TeamsChannel }> {
+    const app = await this.get<AppRecord>(owner, APP, AMB);
+    if (!app?.catalogId) throw new TeamsError("not_in_teams", "Ambient isn't in Teams yet: add it with connect_teams (ambient: add).", 400);
+    if (!TeamsApps.newsChannel(app)) throw new TeamsError("no_channel", "Ambient has no channel to post in: mention it in a channel once, or choose one with connect_teams (ambient_channel).", 400);
+    return this.postNews(owner, AMB, text);
   }
 
   /** A team Amb's answer, picked up after a restart, into the Teams thread it was asked in. */
@@ -1073,9 +1171,10 @@ export class TeamsApps {
     const id = a.channelData?.channel?.id ?? conv;
     const name = a.channelData?.channel?.name ?? (a.channelData?.team && id === a.channelData.team.id ? "General" : undefined);
     const team = a.channelData?.team?.name;
+    const teamId = a.channelData?.team?.id;
     const known = app.channels?.find((c) => c.id === id);
-    if (known && (known.name || !name)) return app;
-    const entry: TeamsChannel = { id, ...(name ? { name } : {}), ...(team ? { team } : {}) };
+    if (known && (known.name || !name) && (known.teamId || !teamId)) return app;
+    const entry: TeamsChannel = { id, ...(name ? { name } : {}), ...(team ? { team } : {}), ...(teamId ? { teamId } : {}) };
     const channels = known ? (app.channels ?? []).map((c) => (c.id === id ? entry : c)) : [...(app.channels ?? []), entry].slice(-CHANNELS_MAX);
     const next = { ...app, channels };
     await this.put(owner, APP, routineId, next);

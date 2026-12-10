@@ -40,6 +40,7 @@ import { SlackApps } from "./bots/slack-apps.ts";
 import { BotAskers } from "./bots/askers.ts";
 import { TeamsApps } from "./bots/teams-apps.ts";
 import { TeamAmb } from "./bots/team-amb.ts";
+import { sameName, TeamCorrections } from "./channels/teams-corrections.ts";
 import { SessionBackups } from "./bots/session-backups.ts";
 import { BotLanes } from "./bots/bot-lanes.ts";
 import { TurnQueue } from "./bots/turn-queue.ts";
@@ -241,6 +242,22 @@ export function createApp(deps: AppDeps) {
     deliverToTeam: (team, uid, note) => teams.deliver(team, note, uid, team.peopleSlug ?? null),
   };
 
+  // An owner's answer to a correction card in Teams (channels/teams-corrections.ts): the question is
+  // read from the page, and the answer filed as that person's own correction, as suggest_correction does.
+  const activeTeam = async (uid: string, teamId: string) => (await directory.teamsOf(uid)).find((t) => t.id === teamId && t.status === "active");
+  const corrections = new TeamCorrections({
+    reader: async (uid, teamId) => {
+      const team = await activeTeam(uid, teamId);
+      return team?.serverUrl ? teams.reader(team, uid) : undefined;
+    },
+    correct: async (teamId, c) => {
+      const team = await activeTeam(c.uid, teamId);
+      if (!team?.serverUrl) throw new Error(`${c.name} isn't in the team, or it has no server`);
+      const note = correctionNote({ team, uid: c.uid, name: c.name, app: "Microsoft Teams", source: "msteams", wrong: c.wrong, right: c.right, howKnown: c.howKnown, refs: c.refs, subject: c.subject, now: new Date() });
+      return teams.deliver(team, note, c.uid, team.peopleSlug ?? null);
+    },
+  });
+
   // Teams' bots in Microsoft Teams: a click is filed as the clicker's own correction, a question is
   // answered by Claude with the team's MCP server built for the person who asked (team scope, as
   // /t/<team>/mcp gives it). The morning report and the cards come from the team's own loops.
@@ -264,22 +281,14 @@ export function createApp(deps: AppDeps) {
           const inTeam = await Promise.all(users.map(async (u) => ((await directory.membership(String(u.uid), b.team)) ? u : undefined)));
           return inTeam.filter((u): u is NonNullable<typeof u> => !!u).map((u) => ({ uid: String(u.uid), name: u.name, email: u.email ?? null }));
         },
-        reader: async (uid) => {
-          const team = await directory.membership(uid, b.team);
-          return team?.serverUrl ? teams.reader(team, uid) : undefined;
-        },
+        teamId: async (uid) => (await directory.membership(uid, b.team))?.id,
         mcp: async (uid) => {
           const team = await directory.membership(uid, b.team);
           if (!team) return undefined;
           const principal = { uid, scopes: new Set(TEAM_MCP_SCOPES), via: "pat" as const, clientId: "msteams", personal: false, teams: [team] };
           return buildMcpServer({ principal, readers, version: VERSION, personal: null });
         },
-        correct: async (c) => {
-          const team = await directory.membership(c.uid, b.team);
-          if (!team?.serverUrl) throw new Error(`${c.name} isn't in the team ${b.team}, or it has no server`);
-          const note = correctionNote({ team, uid: c.uid, name: c.name, app: "Microsoft Teams", source: "msteams", wrong: c.wrong, right: c.right, howKnown: c.howKnown, refs: c.refs, subject: c.subject, now: new Date() });
-          return teams.deliver(team, note, c.uid, team.peopleSlug ?? null);
-        },
+        corrections,
       }),
   );
 
@@ -498,6 +507,14 @@ export function createApp(deps: AppDeps) {
       return null;
     },
     answer: (uid, id, answer, via) => answerDecision(uid, id, answer, via),
+    corrections,
+    memberByName: async (teamId, name) => {
+      const { users } = await control.q(api.admin.overview, {});
+      for (const u of users.filter((x) => sameName(x.name, name))) {
+        if ((await directory.teamsOf(String(u.uid))).some((t) => t.id === teamId && t.status === "active")) return { uid: String(u.uid), name: u.name, email: u.email ?? null };
+      }
+      return null;
+    },
     turns: turnQueue,
     teamTurn: (teamId, asker, conversation, text, files, thread) => teamAmb.turn(teamId, asker, conversation, text, files, thread),
   };

@@ -2,6 +2,7 @@
 // Claude Code runs on a schedule) and sets their secrets. Personal routines run on one of the
 // user's computers and need the personal connection; a team's run on the team's server, and
 // only its owners and admins change them (with `team:write`). Secret values go in, never out.
+import { AMB } from "../channels/amb-doors.ts";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { BOT_COLORS, BOT_FACES, BOT_ISOLATIONS, BOT_LOOKS, BOT_REPORTS, BOT_SHAPES, BOT_WEAR, WEEKDAYS } from "@brain/spec";
@@ -1254,6 +1255,8 @@ function registerTeamsTools(
         disconnect: z.boolean().optional(),
         ambient: z.enum(["add", "remove", "status"]).optional().describe("Ambient itself in the company's Teams: add makes its own Teams app (direct chats reach each person's own Ambient; in a channel it answers from the team's brain) and gives the link to open it; remove takes it out."),
         ambient_name: z.string().trim().min(1).max(30).optional().describe('Its name in Teams, when the user wants another than "Ambient" (e.g. "ACME Brain").'),
+        ambient_language: z.enum(["en", "de"]).optional().describe("The language Ambient's app uses for what it says on its own in Teams (greetings, notices, correction cards); its answers follow whoever asks."),
+        ambient_channel: z.string().max(200).nullable().optional().describe("Where Ambient posts for the team (teams_post) and whose people it can write to (teams_ask_owner): a channel's id from `channels` in its status; null for none. By default the first channel it was mentioned in."),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
@@ -1261,11 +1264,15 @@ function registerTeamsTools(
       guard(async () => {
         const team = typeof args.team === "string" ? args.team : null;
         const owner = routines.botOwner(actor, team);
-        if (args.ambient === "status") return result(JSON.stringify(await teams.ambStatus(owner)), await teams.ambStatus(owner));
         if (args.ambient === "remove") return result((await teams.remove(owner, "amb")) ? "Ambient is out of Teams: its app, Azure Bot and app registration are deleted." : "Ambient isn't in Teams.");
-        if (args.ambient === "add") {
-          const out = await teams.addAmb(owner, actor.uid, typeof args.ambient_name === "string" ? args.ambient_name : undefined);
-          return result(`[Open Ambient in Teams](${out.url}): tap Add. Then chat with it directly, or add it to a team and mention it in a channel.`, out);
+        // Made first, so one call can add Ambient and set its language and channel.
+        const added = args.ambient === "add" ? await teams.addAmb(owner, actor.uid, typeof args.ambient_name === "string" ? args.ambient_name : undefined) : null;
+        if (args.ambient_language === "en" || args.ambient_language === "de") await teams.setAmbLanguage(owner, args.ambient_language);
+        if (args.ambient_channel !== undefined) await teams.setNews(owner, AMB, typeof args.ambient_channel === "string" ? args.ambient_channel : null);
+        if (added) return result(`[Open Ambient in Teams](${added.url}): tap Add. Then chat with it directly, or add it to a team and mention it in a channel.`, added);
+        if (args.ambient === "status" || args.ambient_language !== undefined || args.ambient_channel !== undefined) {
+          const status = await teams.ambStatus(owner);
+          return result(JSON.stringify(status), status);
         }
         if (args.disconnect === true) {
           await teams.disconnect(owner);
@@ -1280,6 +1287,53 @@ function registerTeamsTools(
         if (c.connected && args.status !== false) return result(`Microsoft Teams is connected (by ${c.admin}, Azure subscription ${c.subscription?.name ?? "none"}). Put a bot in Teams with teams_for_bot.`, c);
         const { url } = teams.connectUrl(owner, actor.uid);
         return result(`[Connect Microsoft Teams](${url}): an admin of the company signs in with Microsoft and accepts once for the organisation.`, { connected: false, url });
+      }),
+  );
+
+  server.registerTool(
+    "teams_post",
+    {
+      title: "Post as Ambient in Teams",
+      description:
+        "Post a message as Ambient in the team's Teams channel (the one in connect_teams' status, chosen with ambient_channel): a report or a notice people should see, in Markdown. For a team's admins, and for the team's own loops on a token for the team. Long text is split into a post and replies under it.",
+      inputSchema: { ...teamArg, text: z.string().trim().min(1).max(12_000) },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    async (args: Record<string, unknown>) =>
+      guard(async () => {
+        const owner = routines.botOwner(actor, typeof args.team === "string" ? args.team : null);
+        const out = await teams.ambNews(owner, String(args.text));
+        return result(`Posted in ${out.channel.name ?? "the team's channel"}.`, out);
+      }),
+  );
+
+  server.registerTool(
+    "teams_ask_owner",
+    {
+      title: "Ask a page's owner about a correction in Teams",
+      description:
+        "A correction waits for a page's owner (the page's open question: \"<Name> says … (correction of <date>) … <Owner> to decide.\"): Ambient sends that owner a card in a direct chat in Teams, with your message and two answers (the correction is right / the document is right). Their click is filed as their own correction, which the next sync applies. The question is read from the page itself: pass the page (ref), who corrected and the date as they stand there. For a team's admins, and for the team's own loops on a token for the team.",
+      inputSchema: {
+        ...teamArg,
+        ref: z.string().trim().min(1).max(300).describe("The page's ref (its path without .md), as fetch and search give it."),
+        corrector: z.string().trim().min(1).max(120).describe("Who corrected, as the open question names them."),
+        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe("The correction's date, as the open question gives it (YYYY-MM-DD)."),
+        message: z.string().trim().max(1_500).optional().describe("What the owner reads on the card; a plain summary of the question when left out."),
+        page_url: z.string().url().max(2_000).optional().describe("A link to the page, for an Open button (https only)."),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    async (args: Record<string, unknown>) =>
+      guard(async () => {
+        const owner = routines.botOwner(actor, typeof args.team === "string" ? args.team : null);
+        const out = await teams.askOwner(owner, actor.uid, {
+          ref: String(args.ref),
+          corrector: String(args.corrector),
+          date: String(args.date),
+          ...(typeof args.message === "string" ? { message: args.message } : {}),
+          ...(typeof args.page_url === "string" ? { pageUrl: args.page_url } : {}),
+        });
+        return result(`${out.owner} got the question in Teams.`, out);
       }),
   );
 
