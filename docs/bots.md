@@ -962,8 +962,9 @@ Three things that aren't the bot's fault, and what happens instead of a "stuck" 
 
 ### A run its computer lost
 
-A run's runner says every minute that it's still going (runner 0.22.0: an empty
-`PATCH /v1/host/runs/:runId`, which sets the run's `aliveAt`; every progress call does too). Once
+A run's runner says every minute that it's still going (runner 0.22.0:
+`PATCH /v1/host/runs/:runId` with `{ "alive": true }`, which sets the run's `aliveAt`; progress
+calls without it don't, since older runners send them only when their summary changes). Once
 a minute the gateway looks for runs that haven't said so for five minutes (`routines.lostRuns`,
 `RoutineService.endLostRuns`): their computer was switched off, restarted or lost its connection
 mid-run. Each is ended as failed through `finishRun`, like any other end: the thread gets "This run

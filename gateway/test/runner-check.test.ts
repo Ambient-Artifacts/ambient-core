@@ -210,7 +210,7 @@ describe("a run that's still going", () => {
     start = bot("00000007", "manual", "host", { sessionId: null, message: "Lena wrote: go." });
     const out = await runner(["run", "bot00000007"], { AMBIENT_ALIVE_EVERY_S: "1", CLAUDE_SLEEP: "3" });
     expect(out.code, out.out).toBe(0);
-    expect(patches.filter((p) => Object.keys(p).length === 0).length).toBeGreaterThanOrEqual(2);
+    expect(patches.filter((p) => p.alive === true).length).toBeGreaterThanOrEqual(2);
   });
 });
 

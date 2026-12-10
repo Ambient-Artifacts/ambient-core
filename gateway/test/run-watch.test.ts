@@ -61,8 +61,8 @@ describe("a run its computer lost", () => {
   it("is ended with a note once its runner has been quiet for five minutes, and not before", async () => {
     const id = await makeBot("Issue triage");
     const runId = await start(id);
-    // The runner's minute call (an empty PATCH) says it's still going.
-    expect((await hostCall(host, "PATCH", `/v1/host/runs/${runId}`, {})).status).toBe(204);
+    // The runner's minute call says it's still going.
+    expect((await hostCall(host, "PATCH", `/v1/host/runs/${runId}`, { alive: true })).status).toBe(204);
     await quietFor(runId, LOST_AFTER_MS - 60_000);
     expect(await s.routines.endLostRuns()).toBe(0);
     expect((await one(id)).bot?.state).toBe("working");
@@ -80,12 +80,29 @@ describe("a run its computer lost", () => {
   it("takes the real result when the runner comes back and reports after all", async () => {
     const id = await makeBot("Late reporter");
     const runId = await start(id);
-    await hostCall(host, "PATCH", `/v1/host/runs/${runId}`, {});
+    await hostCall(host, "PATCH", `/v1/host/runs/${runId}`, { alive: true });
     await quietFor(runId, LOST_AFTER_MS + 60_000);
     expect(await s.routines.endLostRuns()).toBe(1);
     expect((await hostCall(host, "POST", `/v1/host/runs/${runId}`, { status: "succeeded", summary: "Triaged 4 issues.", sessionId: "sess-late" })).status).toBe(204);
     expect((await one(id)).lastRun?.status).toBe("succeeded");
     expect((await thread(id)).map((m) => m.kind)).toEqual(["failure", "result"]);
+  });
+
+  it("leaves an older runner's run alone when it sent progress and then went quiet", async () => {
+    const id = await makeBot("Long build");
+    const runId = await start(id);
+    // Runners before 0.22.0 send progress only when their summary changes, never "alive".
+    expect((await hostCall(host, "PATCH", `/v1/host/runs/${runId}`, { summary: "· Bash: npm run build" })).status).toBe(204);
+    const run = await s.t.run(async (ctx) => ctx.db.get(runId as never));
+    expect((run as { aliveAt?: number }).aliveAt).not.toBeGreaterThan((run as { startedAt: number }).startedAt);
+    // Long after, still not taken for lost.
+    await s.t.run(async (ctx) => {
+      const old = Date.now() - (LOST_AFTER_MS + 30 * 60_000);
+      await ctx.db.patch(runId as never, { startedAt: old, aliveAt: old } as never);
+      await ctx.db.patch(id as never, { lastRun: { status: "running", startedAt: old } } as never);
+    });
+    expect(await s.routines.endLostRuns()).toBe(0);
+    expect((await one(id)).bot?.state).toBe("working");
   });
 
   it("leaves runs from older runners alone: they never said they're going", async () => {

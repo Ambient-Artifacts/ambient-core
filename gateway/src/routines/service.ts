@@ -204,6 +204,12 @@ export const RunProgress = z.object({
   summary: z.string().max(100_000).optional(),
   costUsd: z.number().min(0).max(10_000).optional(),
   turns: z.number().int().min(0).optional(),
+  /**
+   * The runner's every-minute "still going" (runner 0.22.0, docs/bots.md "A run its computer
+   * lost"). Only this sets the run's aliveAt: older runners send progress only when their summary
+   * changes, and a quiet stretch of theirs (a long build, a question) isn't a lost run.
+   */
+  alive: z.boolean().optional(),
 });
 export type RunProgress = z.infer<typeof RunProgress>;
 
@@ -1464,8 +1470,8 @@ export class RoutineService {
       summaryCt: sealed?.ciphertext,
       costUsd: progress.costUsd,
       turns: progress.turns,
-      // Every call says the run is still going (docs/bots.md, "A run its computer lost").
-      now: this.now(),
+      // Only the runner's "still going" counts (docs/bots.md, "A run its computer lost").
+      ...(progress.alive ? { now: this.now() } : {}),
     });
   }
 

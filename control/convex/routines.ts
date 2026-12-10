@@ -850,7 +850,7 @@ export const updateRunProgress = mutation({
     summaryCt: v.optional(v.string()),
     costUsd: v.optional(v.number()),
     turns: v.optional(v.number()),
-    /** The runner says the run is still going (runner 0.22.0 on: every minute, also with nothing new). */
+    /** The runner says the run is still going (runner 0.22.0 on: every minute, `alive: true`). */
     now: v.optional(v.number()),
   },
   handler: async (ctx, { secret, hostId, runId, now, ...fields }) => {

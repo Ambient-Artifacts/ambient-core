@@ -2424,7 +2424,7 @@ async function run(id) {
   log(`Run ${runInfo.id} of "${routine.name}" (${runInfo.trigger}${resume ? ", continuing" : ""}) ${contained ? "in its container" : `in ${folder}`}`);
   // Still going (docs/bots.md, "A run its computer lost"): every minute, so a run this computer
   // loses (switched off, restarted) is ended with a note instead of "working" forever.
-  const aliveTimer = setInterval(() => void call(cfg, "PATCH", `/v1/host/runs/${runInfo.id}`, {}, { retries: 0 }).catch(() => {}), ALIVE_EVERY_MS);
+  const aliveTimer = setInterval(() => void call(cfg, "PATCH", `/v1/host/runs/${runInfo.id}`, { alive: true }, { retries: 0 }).catch(() => {}), ALIVE_EVERY_MS);
   aliveTimer.unref();
 
   const finish = async (result) => {
