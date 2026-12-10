@@ -32,7 +32,7 @@ import { dirname, join, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
-const VERSION = "0.21.1";
+const VERSION = "0.21.2";
 const DEFAULT_SERVER = "https://mcp.ambientartifacts.si";
 
 // Tests point it elsewhere, so a runner installed on the same machine never leaks into them.
@@ -1006,6 +1006,9 @@ async function ambientService() {
     let stderr = "";
     proc.stderr.on("data", (d) => (stderr = (stderr + d).slice(-2000)));
     createInterface({ input: proc.stdout }).on("line", (line) => {
+      // A session that was closed (a new token, other services) can still be finishing: what it
+      // says is no answer to the turn its successor works on.
+      if (p.child !== proc) return;
       for (const e of ADAPTERS["claude-code"].events(line)) {
         if (e.type === "result") {
           if (e.session && e.session !== p.session) {
@@ -1020,11 +1023,21 @@ async function ambientService() {
         } else journalLine(e);
       }
     });
-    proc.on("close", (code) => {
-      if (p.child === proc) p.child = null;
+    proc.on("close", (code, signal) => {
+      const how = signal ? `signal ${signal}` : `exit ${code}`;
+      // Closed on purpose earlier (stop): it ends on its own time, and must not touch the session
+      // that replaced it, nor fail the turn that one is answering (2026-12-10: a finished answer was
+      // lost as "exit 143" when the old session ended a few seconds after the new one started).
+      if (p.child !== proc) {
+        log(`The closed session of ${uid.slice(0, 12)} ended (${how})`);
+        return;
+      }
+      p.child = null;
+      const answering = Boolean(p.waiting);
+      if (code !== 0) log(`Ambient's session for ${uid.slice(0, 12)} ended (${how})${answering ? " while answering" : ""}${stderr.trim() ? `: ${stderr.trim().split("\n").slice(-2).join(" ").slice(0, 300)}` : ""}`);
       // A session that can't be resumed (gone, or another account's): the next message starts afresh.
       if (code !== 0 && /No conversation found|session/i.test(stderr)) p.session = null;
-      p.waiting?.reject(new Error(`Claude Code stopped (exit ${code}). ${stderr.trim().split("\n").slice(-2).join(" ")}`.trim()));
+      p.waiting?.reject(new Error(`Claude Code stopped (${how}). ${stderr.trim().split("\n").slice(-2).join(" ")}`.trim()));
       p.waiting = null;
     });
     p.child = proc;
@@ -1094,36 +1107,38 @@ async function ambientService() {
     p.used = Date.now();
     // The gateway knows the lane's session (another computer may have had it): resumed if it's here.
     if (!p.session && typeof job.session === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(job.session)) p.session = job.session;
-    const stop = () => {
+    /** Closes its open session (it's resumed from where it was, unless fresh), and says why. */
+    const stop = (why) => {
+      if (p.child) log(`Closed the session of ${uid.slice(0, 12)} to start it again: ${why}`);
       p.child?.kill("SIGTERM");
       p.child = null;
     };
     if (job.fresh) {
-      stop();
+      stop("a new chat");
       p.session = null;
     }
     if (job.token !== p.token) {
       p.token = job.token;
-      stop();
+      stop("a new token");
     }
     // Where its token is for (a team's lane: the team's MCP address): a change starts the session again.
     const ambient = ambientPath(job.ambient);
     if (ambient !== (p.ambient ?? "/mcp")) {
       p.ambient = ambient;
-      stop();
+      stop("another MCP address");
     }
     // Given another service, or one taken away: the session starts again with them (and carries on where it was).
     const granted = grantedMcp(job.mcp);
     if (JSON.stringify(granted) !== JSON.stringify(p.mcp ?? [])) {
       p.mcp = granted;
-      stop();
+      stop("other services");
     }
     // A browser when the gateway allows one here (not on Full root) and its image is ready; the
     // person's own chat only. Gaining or losing it starts the session again, where it was.
     const browser = job.browser === true && !job.lane && wantBrowser();
     if (browser !== Boolean(p.browser)) {
       p.browser = browser;
-      stop();
+      stop(browser ? "a browser" : "no browser");
     }
     // Cold: no session to resume (a new lane, a fresh start, or one that isn't on this computer).
     let cold = Boolean(job.fresh);
