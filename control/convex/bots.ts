@@ -663,7 +663,8 @@ export const heartbeatEvents = query({
     assertService(secret);
     const events: { key: string; kind: "failed" | "waiting" | "approval"; routineId?: string; name?: string; at: number }[] = [];
     for (const r of await ctx.db.query("routines").withIndex("by_user", (q) => q.eq("userId", uid)).take(200)) {
-      if (!r.bot || r.lastRun?.status !== "failed" || (r.lastRun.finishedAt ?? 0) < since) continue;
+      // A run held at Claude's limit isn't a failure to tell anyone about: it carries on by itself.
+      if (!r.bot || r.lastRun?.status !== "failed" || r.lastRun.heldUntil || (r.lastRun.finishedAt ?? 0) < since) continue;
       events.push({ key: `failed:${r._id}:${r.lastRun.startedAt}`, kind: "failed", routineId: r._id, name: r.name, at: r.lastRun.finishedAt ?? now });
     }
     for (const d of await ctx.db.query("decisions").withIndex("by_user", (q) => q.eq("userId", uid).eq("status", "open")).take(50)) {

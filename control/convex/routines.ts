@@ -707,9 +707,22 @@ export const hostSync = mutation({
     const h = await ctx.db.get(hostId);
     if (!h) return null;
     await ctx.db.patch(hostId, { lastSeenAt: now, ...(info ? { info } : {}) });
-    return { routines: (await hostRoutines(ctx, h)).map(routineShape), model: h.model ?? null };
+    // While its Claude account is held, its Claude runs asked for wait (startRun would refuse them).
+    const held = claudeHeld(h, now);
+    const routines = (await hostRoutines(ctx, h)).map((r) => (held && runsClaude(r) ? { ...routineShape(r), runRequestedAt: null } : routineShape(r)));
+    return { routines, model: h.model ?? null };
   },
 });
+
+/** Whether a routine's runs use Claude (a plain loop, or a bot on Claude Code), not Codex. */
+function runsClaude(r: Doc<"routines">): boolean {
+  return (r.bot?.runtime ?? "claude-code") === "claude-code";
+}
+
+/** Whether a computer's Claude account is over its usage limit right now. */
+function claudeHeld(h: Doc<"routineHosts">, now: number): boolean {
+  return (h.claudeHeldUntil ?? 0) > now;
+}
 
 async function pruneRuns(ctx: MutationCtx, routineId: Id<"routines">) {
   const old = await ctx.db
@@ -733,6 +746,12 @@ export const startRun = mutation({
     const routineId = ctx.db.normalizeId("routines", id);
     const r = routineId ? await ctx.db.get(routineId) : null;
     if (!h || !r || !(await runsOn(ctx, h, r))) return { ok: false as const, error: "no_such_routine" };
+    // The computer's Claude account is over its limit: the run waits for it, asked for, so it starts
+    // once the limit is over instead of failing now (a scheduled one would be lost till next time).
+    if (claudeHeld(h, now) && runsClaude(r)) {
+      if (!r.runRequestedAt) await ctx.db.patch(r._id, { runRequestedAt: now, runRequestedBy: r.runRequestedBy ?? "After Claude's limit" });
+      return { ok: false as const, error: "claude_held", until: h.claudeHeldUntil! };
+    }
     const stale = await ctx.db
       .query("routineRuns")
       .withIndex("by_routine", (q) => q.eq("routineId", r._id))
@@ -749,10 +768,12 @@ export const startRun = mutation({
       status: "running",
       startedByName,
       startedAt: now,
+      aliveAt: now,
       ...(r.bot && runTokenHash ? { runTokenHash } : {}),
     });
     // A bot's run that starts with an answer or a message continues its last session with it.
     const pending = r.bot && r.pendingMessageId ? await ctx.db.get(r.pendingMessageId) : null;
+    if (pending) await ctx.db.patch(runId, { messageId: pending._id });
     // What the gateway needs to wake a bot (docs/bots.md, "How a bot wakes up"): its last session,
     // and when its last run started and ended (what's new in its thread since).
     const previous = r.bot ? { session: r.lastSessionId ?? null, startedAt: r.lastRun?.startedAt ?? null, finishedAt: r.lastRun?.finishedAt ?? null, status: r.lastRun?.status ?? null } : null;
@@ -784,20 +805,37 @@ export const finishRun = mutation({
      * message", and that message was held back).
      */
     message: v.optional(v.object({ iv: v.string(), ct: v.string(), hash: v.string(), keep: v.optional(v.boolean()) })),
+    /**
+     * The run stopped at the computer's Claude usage limit (the gateway read it from the failure):
+     * the computer's Claude runs wait until then, and this one starts again with what it started
+     * with. Its message is a note, not a failure, and nobody is pushed about it.
+     */
+    heldUntil: v.optional(v.number()),
     now: v.number(),
   },
-  handler: async (ctx, { secret, hostId, runId, now, message, ...fields }) => {
+  handler: async (ctx, { secret, hostId, runId, now, message, heldUntil, ...fields }) => {
     assertService(secret);
     const id = ctx.db.normalizeId("routineRuns", runId);
     const run = id ? await ctx.db.get(id) : null;
     if (!run || run.hostId !== hostId) return { ok: false as const, error: "no_such_run" };
-    await ctx.db.patch(run._id, { ...fields, finishedAt: now });
+    const held = fields.status === "failed" && heldUntil !== undefined && heldUntil > now;
+    await ctx.db.patch(run._id, { ...fields, finishedAt: now, ...(held ? { heldUntil } : {}) });
     const r = await ctx.db.get(run.routineId);
     if (r?.lastRun && r.lastRun.startedAt === run.startedAt) {
-      await ctx.db.patch(r._id, { lastRun: { status: fields.status, startedAt: run.startedAt, finishedAt: now } });
+      await ctx.db.patch(r._id, { lastRun: { status: fields.status, startedAt: run.startedAt, finishedAt: now, ...(held ? { heldUntil } : {}) } });
     }
-    const replied = r?.bot ? await botRunMessage(ctx, r, run, fields.status, fields.sessionId, message, now) : null;
-    const notice = fields.status === "failed" && r ? await failureNotice(ctx, run, r, now) : null;
+    const h = await ctx.db.get(hostId);
+    if (held && r) {
+      if (h && (h.claudeHeldUntil ?? 0) < heldUntil) await ctx.db.patch(hostId, { claudeHeldUntil: heldUntil });
+      // It starts again once the limit is over, with the message it started with (unless a newer one waits).
+      const waiting = r.pendingMessageId ? await ctx.db.get(r.pendingMessageId) : null;
+      await ctx.db.patch(r._id, { runRequestedAt: r.runRequestedAt ?? now, runRequestedBy: r.runRequestedBy ?? run.startedByName ?? "After Claude's limit", ...(!waiting && run.messageId ? { pendingMessageId: run.messageId } : {}) });
+    } else if (fields.status === "succeeded" && h?.claudeHeldUntil && r && runsClaude(r)) {
+      // Claude answered on this computer again (a bigger plan, an early reset): nothing waits any more.
+      await ctx.db.patch(hostId, { claudeHeldUntil: undefined });
+    }
+    const replied = r?.bot ? await botRunMessage(ctx, r, run, fields.status, fields.sessionId, message, now, held) : null;
+    const notice = fields.status === "failed" && !held && r ? await failureNotice(ctx, run, r, now) : null;
     return { ok: true as const, notice, replied };
   },
 });
@@ -812,14 +850,40 @@ export const updateRunProgress = mutation({
     summaryCt: v.optional(v.string()),
     costUsd: v.optional(v.number()),
     turns: v.optional(v.number()),
+    /** The runner says the run is still going (runner 0.22.0 on: every minute, also with nothing new). */
+    now: v.optional(v.number()),
   },
-  handler: async (ctx, { secret, hostId, runId, ...fields }) => {
+  handler: async (ctx, { secret, hostId, runId, now, ...fields }) => {
     assertService(secret);
     const id = ctx.db.normalizeId("routineRuns", runId);
     const run = id ? await ctx.db.get(id) : null;
     if (!run || run.hostId !== hostId || run.status !== "running") return { ok: false as const };
-    await ctx.db.patch(run._id, fields);
+    await ctx.db.patch(run._id, { ...fields, ...(now !== undefined ? { aliveAt: now } : {}) });
     return { ok: true as const };
+  },
+});
+
+/**
+ * Runs whose runner stopped saying they're going (docs/bots.md, "A run its computer lost"): the
+ * computer went off, restarted or lost its connection mid-run. Only runs that said so at least once
+ * after they started (aliveAt later than startedAt): runners from before 0.22.0 never do, and their
+ * runs aren't taken for lost. The gateway ends each with a note in its thread (finishRun).
+ */
+export const lostRuns = query({
+  args: { ...secretArg, before: v.number(), limit: v.number() },
+  handler: async (ctx, { secret, before, limit }) => {
+    assertService(secret);
+    const rows = await ctx.db
+      .query("routineRuns")
+      .withIndex("by_status_alive", (q) => q.eq("status", "running").gt("aliveAt", 0).lt("aliveAt", before))
+      .take(Math.min(Math.max(limit, 1), 100));
+    const out: { runId: Id<"routineRuns">; hostId: Id<"routineHosts">; host: string; startedAt: number; aliveAt: number }[] = [];
+    for (const run of rows) {
+      if (!run.aliveAt || run.aliveAt <= run.startedAt) continue;
+      const h = await ctx.db.get(run.hostId);
+      out.push({ runId: run._id, hostId: run.hostId, host: h?.name ?? "its computer", startedAt: run.startedAt, aliveAt: run.aliveAt });
+    }
+    return out;
   },
 });
 
@@ -836,6 +900,7 @@ async function botRunMessage(
   sessionId: string | undefined,
   message: { iv: string; ct: string; hash: string; keep?: boolean } | undefined,
   now: number,
+  held = false,
 ) {
   const patch: Partial<Doc<"routines">> = {};
   const failed = status === "failed";
@@ -848,10 +913,13 @@ async function botRunMessage(
   const question = r.openQuestionId ? await ctx.db.get(r.openQuestionId) : null;
   const asked = Boolean(question && !question.answeredAt && question.runId === run._id);
   const fresh = message && message.hash !== r.lastResultHash;
+  // A run held at Claude's limit keeps its session: it continues there once the limit is over.
+  if (held) delete patch.lastSessionId;
   if (message && (failed || r.bot?.report === "every_run" || (fresh && (!asked || message.keep)))) {
     // Before the question it may be about, in the thread's order.
     const at = asked && question ? Math.min(now, question.createdAt - 1) : now;
-    await ctx.db.insert("botMessages", { routineId: r._id, teamId: r.teamId, role: "bot", kind: failed ? "failure" : "result", iv: message.iv, ct: message.ct, runId: run._id, createdAt: at });
+    // A held run's note is said as a result: nothing went wrong with the bot.
+    await ctx.db.insert("botMessages", { routineId: r._id, teamId: r.teamId, role: "bot", kind: failed && !held ? "failure" : "result", iv: message.iv, ct: message.ct, runId: run._id, createdAt: at });
     if (!failed) patch.lastResultHash = message.hash;
     if (Object.keys(patch).length) await ctx.db.patch(r._id, patch);
     // A team bot's answer, in its group chat: whoever wrote to it since it last said something hears it.
@@ -913,7 +981,7 @@ export const runOwner = query({
     const run = id ? await ctx.db.get(id) : null;
     if (!run || run.hostId !== hostId) return null;
     const r = await ctx.db.get(run.routineId);
-    return { uid: run.userId, teamId: r?.teamId ?? null, bot: Boolean(r?.bot), routineId: run.routineId, startedAt: run.startedAt, name: r?.name ?? "" };
+    return { uid: run.userId, teamId: r?.teamId ?? null, bot: Boolean(r?.bot), routineId: run.routineId, startedAt: run.startedAt, name: r?.name ?? "", timezone: r?.schedule.timezone ?? "UTC" };
   },
 });
 

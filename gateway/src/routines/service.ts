@@ -14,7 +14,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { BotInput, ModelChoice, RoutineSchedule, botLook, botSettings, modelRuntime, botState, describeSchedule, nextRun, onCalendar, storedModel, unseenNews, type BotColor, type BotSettings, type BotShape, type BotState, type BotWear } from "@brain/spec";
-import { MESSAGE_PURPOSE, claudeFix, openMessage, resultHash, sealMessage, type ClaudeFix, type MessageBody } from "../bots/messages.ts";
+import { MESSAGE_PURPOSE, claudeFix, claudeLimit, limitNote, openaiProblem, openMessage, resultHash, sealMessage, type ClaudeFix, type MessageBody } from "../bots/messages.ts";
 import { api, type Control } from "../control.ts";
 import { sha256Hex } from "../crypto.ts";
 import type { Team } from "../directory.ts";
@@ -79,6 +79,7 @@ const MESSAGES: Record<string, [string, number]> = {
   no_such_bot: ["There's no such bot.", 404],
   run_over: ["This run is over; it can't ask anything anymore.", 409],
   no_such_question: ["There's no such question.", 404],
+  claude_held: ["This computer's Claude account is over its usage limit. The run starts by itself once the limit resets.", 409],
 };
 
 function refused(code: string): RoutineError {
@@ -190,6 +191,11 @@ export const RunResult = z.object({
   /** A bot's run (runner 0.8.0): its memory.md and its handoff as the run left them. */
   memory: z.string().max(70_000).optional(),
   handoff: z.string().max(70_000).optional(),
+  /**
+   * Nothing to say (runner 0.22.0: the bot's check script found nothing new, docs/bots.md "A check
+   * before the run"): the run's summary is kept, its thread gets nothing.
+   */
+  quiet: z.boolean().optional(),
 });
 export type RunResult = z.infer<typeof RunResult>;
 
@@ -215,7 +221,7 @@ interface RoutineRow {
   approvalNeeded?: boolean;
   runRequestedAt: number | null;
   source: string;
-  lastRun: { status: string; startedAt: number; finishedAt?: number } | null;
+  lastRun: { status: string; startedAt: number; finishedAt?: number; heldUntil?: number } | null;
   bot: BotSettings | null;
   openQuestionId: string | null;
   /** When the bot's thread was last read (absent on rows from before it). */
@@ -639,7 +645,7 @@ export class RoutineService {
       model: r.bot.model ? { model: r.bot.model.model, effort: r.bot.model.effort ?? null, fallback: r.bot.model.fallback ?? null } : null,
       delegate: r.bot.delegate ?? "brain",
       browser: r.bot.browser === true,
-      state: botState({ enabled: r.enabled, ready, lastRunStatus: r.lastRun?.status ?? null, openQuestion: r.openQuestionId !== null, news }),
+      state: botState({ enabled: r.enabled, ready, lastRunStatus: r.lastRun?.status ?? null, openQuestion: r.openQuestionId !== null, news, held: Boolean(r.lastRun?.heldUntil) }),
       openQuestion: q ? { id: String(q.m.id), text: q.body.text, choices: q.body.choices ?? null, askedAt: q.m.createdAt } : null,
       lastMessage: last ? { text: last.body.text, kind: last.m.kind, at: last.m.createdAt, fix: claudeFix(last.m.kind, last.body.text, computer) } : null,
       unread: Boolean(last && last.m.createdAt > (r.seenAt ?? 0)),
@@ -1392,7 +1398,11 @@ export class RoutineService {
     // Substance of its own (a draft, a report): shown even when the run also asked something.
     // An answer to a thread belongs to that thread's card in the app.
     const lane = this.runLanes.get(runId);
-    const message = who.bot && clipped ? { ...(await sealMessage(this.d.keys, owner, { text: clipped, ...(lane ? { lane: lane.lane, ...(lane.place ? { place: lane.place } : {}) } : {}) })), hash: resultHash(clipped), keep: clipped.length > KEEP_RESULT_CHARS } : undefined;
+    // Stopped at the computer's Claude limit (not Codex's): held, not failed, and it carries on by
+    // itself once the limit resets (docs/bots.md, "When Claude's limit is reached").
+    const limit = result.status === "failed" && !this.codexRuns.has(runId) && !openaiProblem(text ?? "") ? claudeLimit(text ?? "", this.now()) : null;
+    const said = limit ? limitNote(limit, host.name, (who as { timezone?: string }).timezone ?? "UTC") : result.quiet ? undefined : clipped;
+    const message = who.bot && said ? { ...(await sealMessage(this.d.keys, owner, { text: said, ...(lane ? { lane: lane.lane, ...(lane.place ? { place: lane.place } : {}) } : {}) })), hash: resultHash(said), keep: said.length > KEEP_RESULT_CHARS } : undefined;
     const out = await this.d.control.m(api.routines.finishRun, {
       hostId: host.id as never,
       runId,
@@ -1404,6 +1414,7 @@ export class RoutineService {
       turns: result.turns,
       sessionId,
       message,
+      ...(limit ? { heldUntil: limit.until } : {}),
       now: this.now(),
     });
     if (!out.ok) throw refused(out.error);
@@ -1411,7 +1422,8 @@ export class RoutineService {
     // run says nothing about Claude either way.)
     const fix = result.status === "failed" ? claudeFix("failure", text ?? "", host.id) : null;
     if (fix?.kind === "claude" && fix.reason === "signin") this.claudeResult(host.id, false);
-    else if (result.status === "succeeded" && !this.codexRuns.has(runId)) this.claudeResult(host.id, true);
+    // (A run its check skipped never reached Claude.)
+    else if (result.status === "succeeded" && !this.codexRuns.has(runId) && !result.quiet) this.claudeResult(host.id, true);
     this.codexRuns.delete(runId);
     // The session it answered a thread in is that thread's from now on.
     if (lane) {
@@ -1424,8 +1436,8 @@ export class RoutineService {
       await this.d.folder.afterRun(owner, { routineId: String(w.routineId), name: w.name, runId, startedAt: w.startedAt }, { memory: result.memory, handoff: result.handoff, summary: clipped, failed: result.status === "failed" });
     }
     // A run a Slack message started: its result goes back to that Slack thread.
-    if (who.bot && this.onBotSaid) this.onBotSaid(owner, String((who as unknown as { routineId: string }).routineId), clipped ?? "", true, runId);
-    if (who.bot && result.status === "failed") {
+    if (who.bot && this.onBotSaid) this.onBotSaid(owner, String((who as unknown as { routineId: string }).routineId), said ?? "", true, runId);
+    if (who.bot && result.status === "failed" && !limit) {
       const w = who as unknown as { routineId: string; name: string };
       this.onBotEvent?.({ kind: "bot_failed", uid: String(who.uid), routineId: String(w.routineId), bot: w.name, text: clipped ?? "", runId });
     }
@@ -1452,9 +1464,61 @@ export class RoutineService {
       summaryCt: sealed?.ciphertext,
       costUsd: progress.costUsd,
       turns: progress.turns,
+      // Every call says the run is still going (docs/bots.md, "A run its computer lost").
+      now: this.now(),
     });
   }
+
+  /**
+   * Ends the runs whose computer stopped saying they're going for LOST_AFTER_MS (it went off,
+   * restarted, or lost its connection mid-run): as failed, with a note in the bot's thread that
+   * says so, through finishRun like any other end, so the face, the push and Amb all follow. A
+   * runner that comes back and reports the run after all still can: its result replaces this.
+   */
+  async endLostRuns(): Promise<number> {
+    const now = this.now();
+    const lost = (await this.d.control.q(api.routines.lostRuns, { before: now - LOST_AFTER_MS, limit: 50 })) as { runId: string; hostId: string; host: string; aliveAt: number }[];
+    let ended = 0;
+    for (const l of lost) {
+      const minutes = Math.max(1, Math.round((now - l.aliveAt) / 60_000));
+      const summary = `This run stopped reporting ${minutes} minutes ago: ${l.host} went offline, restarted or lost its connection while it worked, so whatever it was doing didn't finish. Write to me to pick it up again.`;
+      try {
+        await this.finishRun({ id: String(l.hostId), uid: null, teamId: null, name: l.host }, String(l.runId), { status: "failed", summary });
+        ended++;
+      } catch (err) {
+        console.warn(`[runs] a lost run wasn't ended: ${(err as Error).message}`);
+      }
+    }
+    return ended;
+  }
+
+  private lostTimer: NodeJS.Timeout | undefined;
+
+  /** Looks for lost runs every minute. */
+  startLostRuns(): void {
+    if (this.lostTimer) return;
+    let busy = false;
+    this.lostTimer = setInterval(() => {
+      if (busy) return;
+      busy = true;
+      void this.endLostRuns()
+        .catch((err: Error) => console.warn(`[runs] looking for lost runs failed: ${err.message}`))
+        .finally(() => (busy = false));
+    }, 60_000);
+    this.lostTimer.unref();
+  }
+
+  stopLostRuns(): void {
+    clearInterval(this.lostTimer);
+    this.lostTimer = undefined;
+  }
 }
+
+/**
+ * How long a run may go without its runner saying it's still going before it's taken for lost.
+ * The runner says so every minute; five missed in a row is a computer that's gone, not a slow network.
+ */
+export const LOST_AFTER_MS = 5 * 60_000;
 
 /** What Claude Code says when the session a run resumes isn't on the computer. */
 const LOST_SESSION = /No conversation found with session ID/i;

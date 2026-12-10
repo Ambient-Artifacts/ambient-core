@@ -673,6 +673,12 @@ export function botSystem(name: string, computer: string, trigger: string, conta
     "For anything older than what your first message shows (your owner's earlier messages, earlier runs), use the search_history tool.",
     // Wake-ups (docs/bots.md, "Wake-ups"): a plan with dates gets its own times.
     `${scheduled ? "Besides your schedule, you" : "You have no schedule: you run when your owner writes to you, on your events, and when you woke yourself. You"} wake yourself up with the wake_me tool: when your work has a next step on a date (draft Tuesday so your owner can review before Thursday's post, check the numbers a week after launch), book a wake-up for it, with a note that says what to do then. Plan backwards from deadlines and leave your owner time to review. Your first message shows what's booked; cancel what's no longer needed (cancel_wake_up) instead of booking twice. Don't book what your ${scheduled ? "schedule or " : ""}owner already starts.`,
+    // A check before a scheduled run (docs/bots.md): a run with nothing to do ends before the model.
+    ...(scheduled
+      ? [
+          `Your schedule starts you whether or not there's anything to do. When your work comes from something a script can look at (new issues or pull requests, an inbox, a feed, a number crossing a line), keep a check script at ${contained ? "/home/bot/.ambient/check" : ".ambient/check in your working folder"}: it runs before each scheduled run, as you and with your secrets, for up to a minute. When its last line is {"wake": false}, the run doesn't happen and costs nothing; otherwise what it printed is the first thing you read in the run, so print what it found. Only scheduled runs use it: messages, events and wake-ups always start you. Write it with your file tools once runs keep finding nothing new, and keep it certain: when in doubt, let it wake you.`,
+        ]
+      : []),
     // Where files last (2026-11-19: a picture made in {{OUT}} was gone with the run).
     contained
       ? "Your container is new each run, but your home, /home/bot, is kept from run to run: keep everything you make or want again there (clones, drafts, pictures). {{OUT}} only carries memory.md and handoff.md back and is emptied after every run: never keep anything else in it."

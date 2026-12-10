@@ -956,6 +956,67 @@ The team server takes the folder as `PUT /v1/bots` (purpose `bots` in the gatewa
 bot of the team at once; it answers `{ "commit", "folder", "files", "repo": { "url", "mode",
 "status", "lastError", "lastPushAt" } | null }`, or 409 `read_only`.
 
+## When things around a run go wrong
+
+Three things that aren't the bot's fault, and what happens instead of a "stuck" bot.
+
+### A run its computer lost
+
+A run's runner says every minute that it's still going (runner 0.22.0: an empty
+`PATCH /v1/host/runs/:runId`, which sets the run's `aliveAt`; every progress call does too). Once
+a minute the gateway looks for runs that haven't said so for five minutes (`routines.lostRuns`,
+`RoutineService.endLostRuns`): their computer was switched off, restarted or lost its connection
+mid-run. Each is ended as failed through `finishRun`, like any other end: the thread gets "This run
+stopped reporting 7 minutes ago: Build server went offline, restarted or lost its connection while
+it worked, so whatever it was doing didn't finish. Write to me to pick it up again.", the face is
+stuck, the owner gets the usual push and Amb's heartbeat sees it.
+
+- Only runs that said so at least once after they started count: runs of runners before 0.22.0
+  never do, and keep the old behaviour (marked failed when the routine's next run starts).
+- A runner that comes back and reports the run after all still can: its result replaces the
+  note's status, and its message follows the note in the thread.
+- What was going isn't started again by itself: the message that started it was already taken,
+  and doing a person's request twice is worse than asking them to say it again.
+
+### When Claude's limit is reached
+
+A run that fails because the computer's Claude account reached its plan limit ("You've hit your
+session limit · resets 7pm (UTC)", "… weekly limit · resets Dec 14, 4am (UTC)", older "Claude AI
+usage limit reached|<epoch>") is held, not failed (`claudeLimit` in `bots/messages.ts`; a limit
+without a time it ends waits an hour, one read more than eight days away too):
+
+- Its thread gets a note instead of the error, as a `result`: "Paused: the Claude account on Build
+  server reached its session limit. I'll carry on by myself when it resets (Thu 10 Dec, 20:00)."
+  The run is `failed` with `heldUntil`; the routine's `lastRun.heldUntil` keeps the bot `asleep`,
+  not stuck. Nobody is pushed, and Amb's heartbeat leaves it out.
+- The computer is held (`routineHosts.claudeHeldUntil`): until then `startRun` refuses its Claude
+  runs (loops, and bots on Claude Code; Codex bots run) with 409 `claude_held` and keeps them
+  asked for (`runRequestedAt`), a scheduled one too, so it isn't lost until next time. The
+  computer's check-in leaves out what waits, so the runner doesn't keep trying.
+- The held run is asked for again with the message it started with (`routineRuns.messageId`), and
+  keeps its bot's last session. Once the limit is over, the computer's next check-in starts it.
+- A Claude run that works on the computer lets the hold go early (a bigger plan, an early reset).
+
+### A check before the run
+
+A bot's schedule starts it whether or not there's anything to do. A bot can keep a check script,
+`.ambient/check` in its home (`/home/bot` in its container, its folder on the computer), and the
+runner (0.22.0) runs it before each scheduled run that doesn't continue a conversation: as the
+bot, in its container or as the routine's user, with its granted secrets, for up to a minute.
+
+- Its last line `{"wake": false}`: the run ends there, with no model turn and nothing in the
+  thread (`quiet: true` in the result; its summary, what the script printed, is kept on the run).
+  The bot stays asleep.
+- Anything else wakes the bot as usual, with what the script printed as the first lines of its
+  run ("Your check script (.ambient/check) found: …"), so it needn't look it up again.
+- A script that fails or takes longer than a minute wakes the bot too, and says so with its last
+  output lines, so the bot can fix it.
+- Messages, events, wake-ups and Run now always start the bot; only scheduled runs ask the check.
+
+The bot writes the script itself with its file tools (its system text tells scheduled bots how).
+It lives in the bot's home, not its folder: it's the bot's own working file, run with the access
+the bot already has.
+
 ## Messages while a bot works
 
 A message to a bot that's working goes into the run that's going, not into a second run after

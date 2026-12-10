@@ -438,6 +438,11 @@ export default defineSchema({
     model: v.optional(modelChoice),
     /** What Ambient may do there: standard (its tools), admin (root after an approval), full (root). */
     access: v.optional(v.union(v.literal("standard"), v.literal("admin"), v.literal("full"))),
+    /**
+     * Its Claude account hit a usage limit (docs/bots.md, "When Claude's limit is reached"): until
+     * then its Claude runs don't start, and those asked for start once it's over.
+     */
+    claudeHeldUntil: v.optional(v.number()),
     /** Root commands approved with "Always" (exact command lines). */
     allowed: v.optional(v.array(v.string())),
     createdAt: v.number(),
@@ -476,7 +481,8 @@ export default defineSchema({
     runRequestedBy: v.optional(v.string()),
     /** Where it was last created or changed: "app" or "mcp" plus the client. */
     source: v.string(),
-    lastRun: v.optional(v.object({ status: runStatus, startedAt: v.number(), finishedAt: v.optional(v.number()) })),
+    /** `heldUntil`: the run stopped at the computer's Claude limit, and runs again once it's over. */
+    lastRun: v.optional(v.object({ status: runStatus, startedAt: v.number(), finishedAt: v.optional(v.number()), heldUntil: v.optional(v.number()) })),
     /** When its owner was last sent a push about a failed run (finishRun keeps it to news). */
     failureNoticeAt: v.optional(v.number()),
     /** A bot: a loop with a face, a thread and a runtime (docs/bots.md). Absent on plain loops. */
@@ -519,9 +525,19 @@ export default defineSchema({
     sessionId: v.optional(v.string()),
     /** A bot's run: the hash of its run token (asks the owner while the run is going). */
     runTokenHash: v.optional(v.string()),
+    /**
+     * When its runner last said it's still going (runner 0.22.0 on, every minute). A run that stops
+     * saying so was cut off with its computer (docs/bots.md, "A run its computer lost").
+     */
+    aliveAt: v.optional(v.number()),
+    /** The thread message it started with, to start again with when it's held. */
+    messageId: v.optional(v.id("botMessages")),
+    /** It stopped at the computer's Claude limit, until then (docs/bots.md, "When Claude's limit is reached"). */
+    heldUntil: v.optional(v.number()),
   })
     .index("by_routine", ["routineId", "startedAt"])
-    .index("by_run_token", ["runTokenHash"]),
+    .index("by_run_token", ["runTokenHash"])
+    .index("by_status_alive", ["status", "aliveAt"]),
 
   /**
    * A bot's thread: its results, questions and failures, and what people wrote to it. The text
