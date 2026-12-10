@@ -177,12 +177,15 @@ export function botSettings(input: BotInput, current?: BotSettings): BotSettings
  * A bot's state from what is stored: never kept itself, so it can't go stale. "done" is news: its
  * last run went fine and reported something nobody has looked at yet (`news`; undefined counts as
  * news). Once its thread has been read, or when a run had nothing new to say, it's asleep until
- * the next run: between runs a bot isn't working.
+ * the next run: between runs a bot isn't working. A run held at Claude's limit (`held`) leaves it
+ * asleep too, not stuck.
  */
-export function botState(r: { enabled: boolean; ready: boolean; lastRunStatus: string | null; openQuestion: boolean; news?: boolean }): BotState {
+export function botState(r: { enabled: boolean; ready: boolean; lastRunStatus: string | null; openQuestion: boolean; news?: boolean; held?: boolean }): BotState {
   if (r.lastRunStatus === "running") return "working";
   if (r.openQuestion) return "needs_you";
   if (!r.enabled || !r.ready || !r.lastRunStatus) return "asleep";
+  // Stopped at its computer's Claude limit: nothing is wrong with it, it carries on after the reset.
+  if (r.lastRunStatus === "failed" && r.held) return "asleep";
   if (r.lastRunStatus === "failed") return "stuck";
   return r.news === false ? "asleep" : "done";
 }

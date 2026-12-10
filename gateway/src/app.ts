@@ -598,6 +598,8 @@ export function createApp(deps: AppDeps) {
     automations.start();
     wakes.start();
     learning.start();
+    // Runs whose computer went away mid-run end with a note (routines/service.ts, endLostRuns).
+    routines.startLostRuns();
   }
   // Bots' runs read the brain too, as an employee's AI app would (mcp/bot-principal.ts).
   app.use(mcpRouter({ origin: config.origin, verify, readers, routines, bots, admin, decisions, folders, settings, voices, people, upkeep: upkeepFor, version: VERSION, userName, botPrincipal: (h, t) => botPrincipal({ control, directory }, h, t) }));

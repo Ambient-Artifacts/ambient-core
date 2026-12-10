@@ -223,6 +223,7 @@ export async function startStack(
     events: stack.events,
     microsoftConnect: stack.microsoftConnect,
     bots: stack.bots,
+    routines: stack.routines,
     ambient: stack.ambient,
     decisions: stack.decisions,
     heartbeat: stack.heartbeat,

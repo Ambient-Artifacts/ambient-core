@@ -32,7 +32,7 @@ import { dirname, join, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
-const VERSION = "0.21.2";
+const VERSION = "0.22.0";
 const DEFAULT_SERVER = "https://mcp.ambientartifacts.si";
 
 // Tests point it elsewhere, so a runner installed on the same machine never leaks into them.
@@ -52,6 +52,13 @@ const UNIT_DIR = process.env.AMBIENT_UNIT_DIR || "/etc/systemd/system";
 const PREFIX = "ambient-routine-";
 /** A run is stopped after this long (systemd TimeoutStartSec). */
 const RUN_LIMIT = "3h";
+/** How often a run tells the gateway it's still going (it's taken for lost after five minutes without). */
+const ALIVE_EVERY_MS = Number(process.env.AMBIENT_ALIVE_EVERY_S || 60) * 1000;
+/** A bot's check before a scheduled run (docs/bots.md, "A check before the run"). */
+const CHECK_FILE = ".ambient/check";
+const CHECK_LIMIT_MS = 60_000;
+const CHECK_OUTPUT_MAX = 64 * 1024;
+const CHECK_NOTE_MAX = 4_000;
 /** How often a bot's run asks for messages that came in while it works, and how many it takes in. */
 const INBOX_EVERY_MS = Number(process.env.AMBIENT_INBOX_EVERY_S || 2) * 1000;
 const INBOX_MAX = 20;
@@ -176,6 +183,7 @@ async function call(cfg, method, path, body, { retries = 2 } = {}) {
       if (res.ok) return json;
       const err = new Error(json.message || json.error || `HTTP ${res.status}`);
       err.status = res.status;
+      err.code = json.error;
       throw err;
     } catch (err) {
       const retryable = !err.status || err.status >= 500 || err.status === 429;
@@ -2298,6 +2306,95 @@ function readOut(dir, name) {
   }
 }
 
+/**
+ * A bot's check before a scheduled run (docs/bots.md, "A check before the run"): its own script,
+ * `.ambient/check` in its home (its container's /home/bot, or its folder on the computer), run as
+ * the bot with its granted secrets, for up to a minute. A last line `{"wake": false}` means nothing
+ * to do: the run ends there, with no model turn and nothing in its thread. Anything else wakes the
+ * bot as usual, with what the script printed (or why it failed) as the first lines of its run.
+ * No script: null.
+ */
+async function runCheck({ cfg, routine, runInfo, contained, folder, as, secrets }) {
+  let child;
+  let containerName = null;
+  const env = { AMBIENT_ROUTINE_ID: routine.id, AMBIENT_RUN_ID: runInfo.id };
+  const secretEnv = Object.fromEntries(Object.entries(secrets).filter(([k]) => /^[A-Z_][A-Z0-9_]{0,63}$/.test(k) && !RESERVED_ENV.test(k)));
+  if (contained) {
+    const p = podman();
+    if (!p) return null;
+    const volume = `ambient-bot-${routine.id}`;
+    const mount = spawnSync(p, ["volume", "inspect", volume, "--format", "{{.Mountpoint}}"], { encoding: "utf8", timeout: 20_000 });
+    const where = mount.status === 0 ? mount.stdout.trim() : "";
+    if (!where || !existsSync(join(where, CHECK_FILE))) return null;
+    if (ensureImage(p, false)) return null;
+    containerName = `ambient-check-${runInfo.id}`.slice(0, 60);
+    child = spawn(
+      p,
+      [
+        "run", "--rm", "-i", "--name", containerName, "--user", "node", "--security-opt", "no-new-privileges", "--cap-drop", "all", ...LIMITS,
+        "-v", `${volume}:/home/bot:U`, "-w", "/home/bot",
+        ...Object.keys({ ...env, ...secretEnv }).flatMap((k) => ["-e", k]),
+        IMAGE, "sh", "-c", `if [ -x ${CHECK_FILE} ]; then exec ./${CHECK_FILE}; else exec sh ./${CHECK_FILE}; fi`,
+      ],
+      { env: { PATH: SYSTEM_PATH.join(":"), HOME: "/root", ...env, ...secretEnv }, stdio: ["ignore", "pipe", "pipe"] },
+    );
+  } else {
+    const file = join(folder, CHECK_FILE);
+    if (!existsSync(file)) return null;
+    const sh = sys("sh");
+    const cmd = ["-c", `if [ -x ${CHECK_FILE} ]; then exec ./${CHECK_FILE}; else exec sh ./${CHECK_FILE}; fi`];
+    child = spawn(as ? sys("setpriv") : sh, as ? ["--reuid", String(as.uid), "--regid", String(as.gid), "--init-groups", "--", sh, ...cmd] : cmd, {
+      cwd: folder,
+      env: runEnv(cfg, { ...env, ...(as ? { HOME: as.home, USER: cfg.user, LOGNAME: cfg.user } : {}) }, secrets),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  }
+  const t0 = Date.now();
+  let out = "";
+  let err = "";
+  child.stdout.on("data", (d) => {
+    if (out.length < CHECK_OUTPUT_MAX) out += d;
+  });
+  child.stderr.on("data", (d) => {
+    err = (err + d).slice(-2000);
+  });
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    if (containerName) spawnSync(podman() ?? "podman", ["kill", containerName], { timeout: 20_000 });
+    child.kill("SIGKILL");
+  }, CHECK_LIMIT_MS);
+  const code = await new Promise((resolve) => {
+    child.on("error", (e) => {
+      err += `\n${e.message}`;
+      resolve(127);
+    });
+    child.on("close", (c) => resolve(c ?? 1));
+  });
+  clearTimeout(timer);
+  const ms = Date.now() - t0;
+  const lines = out.slice(0, CHECK_OUTPUT_MAX).split("\n").map((l) => l.trimEnd()).filter((l) => l.trim());
+  if (timedOut || code !== 0) {
+    const why = timedOut ? `timed out after ${CHECK_LIMIT_MS / 1000} s` : `ended with exit code ${code}`;
+    log(`Its check ${why}: running as usual`);
+    const tail = [err.trim().split("\n").slice(-8).join("\n"), lines.slice(-8).join("\n")].filter(Boolean).join("\n");
+    return { ms, note: `Your check script (${CHECK_FILE}) ${why}, so this run started anyway. Fix it or remove it.${tail ? `\n${tail.slice(0, CHECK_NOTE_MAX)}` : ""}` };
+  }
+  let skip = false;
+  try {
+    const last = JSON.parse(lines.at(-1) ?? "");
+    skip = Boolean(last) && typeof last === "object" && (last.wake === false || last.wakeAgent === false);
+  } catch {
+    // Not the JSON line: the bot wakes.
+  }
+  if (skip) {
+    const said = lines.slice(0, -1).join("\n").trim();
+    return { ms, skip: true, summary: said ? `Its check found nothing new:\n${said.slice(0, CHECK_NOTE_MAX)}` : "Its check found nothing new." };
+  }
+  const said = lines.join("\n").trim();
+  return { ms, note: said ? `Your check script (${CHECK_FILE}) found:\n${said.slice(0, CHECK_NOTE_MAX)}` : null };
+}
+
 async function run(id) {
   const cfg = config();
   if (!/^[a-z0-9]{8,64}$/.test(id ?? "")) die("usage: ambient-runner run <routine-id>", 2);
@@ -2314,6 +2411,12 @@ async function run(id) {
   } catch (err) {
     if (err.status === 404) {
       log("This routine no longer exists; the next sync removes its timer.");
+      return;
+    }
+    // The computer's Claude account is over its limit: the gateway keeps the run asked for, and
+    // it starts once the limit resets (docs/bots.md, "When Claude's limit is reached").
+    if (err.code === "claude_held") {
+      log(`Not now: ${err.message}`);
       return;
     }
     die(`Couldn't start the run: ${err.message}`);
@@ -2334,6 +2437,10 @@ async function run(id) {
   const contained = bot?.isolation === "container";
   const folder = contained ? "/home/bot" : routine.folder ? expand(routine.folder, user) : cfg.folder || home(user);
   log(`Run ${runInfo.id} of "${routine.name}" (${runInfo.trigger}${resume ? ", continuing" : ""}) ${contained ? "in its container" : `in ${folder}`}`);
+  // Still going (docs/bots.md, "A run its computer lost"): every minute, so a run this computer
+  // loses (switched off, restarted) is ended with a note instead of "working" forever.
+  const aliveTimer = setInterval(() => void call(cfg, "PATCH", `/v1/host/runs/${runInfo.id}`, { alive: true }, { retries: 0 }).catch(() => {}), ALIVE_EVERY_MS);
+  aliveTimer.unref();
 
   const finish = async (result) => {
     try {
@@ -2503,10 +2610,26 @@ async function run(id) {
     const saved = await fetchRunFiles(carryOn.files);
     if (saved.length) carryOn = { ...carryOn, message: `${carryOn.message}${filesLine(saved)}` };
   }
+  // A check before the run (docs/bots.md): a scheduled run with nothing to do ends here, for free.
+  let checkNote = null;
+  if (bot && ws && runInfo.trigger === "schedule" && !carryOn) {
+    const check = await runCheck({ cfg, routine, runInfo, contained, folder, as: drop ? as : null, secrets });
+    if (check?.skip) {
+      clearInterval(aliveTimer);
+      cleanup();
+      log(`Its check found nothing new: no run (${(check.ms / 1000).toFixed(1)}s)`);
+      await finish({ status: "succeeded", quiet: true, summary: check.summary });
+      process.exit(0);
+    }
+    if (check?.note) checkNote = check.note;
+  }
   const mcpArg = codex ? mcpServer : mcpFile && (contained ? "/opt/ambient/mcp.json" : mcpFile);
   // A bot's Claude Code run stays open for messages that come in while it works (stream-json in).
   const streaming = Boolean(adapter.streams && bot && runToken);
-  const { args, stdin } = adapter.start(runCfg, routine, runInfo, bot, carryOn, mcpArg, system, { contained, outDir: contained ? null : outDir, streaming, browser, granted: granted.map((c) => ({ name: c.name, url: `${cfg.server}${c.path}` })) });
+  const started = adapter.start(runCfg, routine, runInfo, bot, carryOn, mcpArg, system, { contained, outDir: contained ? null : outDir, streaming, browser, granted: granted.map((c) => ({ name: c.name, url: `${cfg.server}${c.path}` })) });
+  const { args } = started;
+  // What its check said comes first: the run needn't look it up again.
+  const stdin = checkNote ? `${checkNote}\n\n${started.stdin}` : started.stdin;
   const codexEnv = codex ? { ...openaiKey, ...(mcpServer ? { AMBIENT_SERVER: cfg.server, AMBIENT_RUN_TOKEN: runToken } : {}) } : {};
   let child;
   let containerName = null;
@@ -2769,6 +2892,7 @@ async function run(id) {
   });
   clearInterval(progressTimer);
   clearInterval(liveTimer);
+  clearInterval(aliveTimer);
   closing = true;
   clearInterval(inboxTimer);
   // Answers to messages taken in that didn't reach the thread yet (all but the last: that's the result).
