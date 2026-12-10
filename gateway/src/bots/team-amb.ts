@@ -111,7 +111,7 @@ export class TeamAmb {
       const since = rec.session ? threadSoFar(thread.filter((m) => m.at > (rec.seen ?? 0) && m.who !== "you"), "Said in the thread since you last answered:") : threadSoFar(thread);
       const out = await this.d.computers.askWithFiles(
         { id: host.id, uid: asker.uid, name: host.name },
-        { text: `${asked}${since}`, name: asker.name, instructions, mode: "chat", fresh: false, history: rec.turns.slice(-HISTORY_TURNS), lane: laneOf(teamId, conversation), ...(rec.session ? { session: rec.session } : {}), ...(files.length ? { attachments: files } : {}) },
+        { text: `${asked}${since}`, name: asker.name, instructions, mode: "chat", fresh: false, history: rec.turns.slice(-HISTORY_TURNS), lane: laneOf(teamId, conversation), ambient: `/t/${team.slug}/mcp`, ...(rec.session ? { session: rec.session } : {}), ...(files.length ? { attachments: files } : {}) },
         { teamId },
       );
       answer = out.text;

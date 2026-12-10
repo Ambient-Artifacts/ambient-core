@@ -68,6 +68,11 @@ export interface ComputerJob {
   /** The person's token for Ambient's MCP (the same until it's renewed). */
   token: string;
   /**
+   * Where that token is for: a team's token (a team's Amb in a channel) only works at that team's
+   * `/t/<slug>/mcp`; none: `/mcp`. Runners before 0.21.1 always used `/mcp`, so a team's lane got 401.
+   */
+  ambient?: string;
+  /**
    * The lane (docs/bots.md, "Conversations and sessions"): a shared thread's id; none for the
    * person's main lane. The runner keeps one session per lane, in a folder of its own.
    */
