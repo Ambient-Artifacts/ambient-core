@@ -319,6 +319,12 @@ describe("bots over MCP", () => {
     const bare = await client.callTool({ name: "create_bot", arguments: { name: "No zone", instructions: "x", computer: computerId } });
     expect(bare.isError).toBe(true);
     expect(text(bare)).toContain("timezone");
+    // A soul too big for SOUL.md (bytes: umlauts count double) is refused before anything is made.
+    const before = (await routine("")).length;
+    const big = await client.callTool({ name: "create_bot", arguments: { name: "Too much", instructions: "x", soul: "ü".repeat(4_500), timezone: "Europe/Vienna", computer: computerId } });
+    expect(big.isError).toBe(true);
+    expect(text(big)).toContain("soul can be up to 8 KB");
+    expect((await routine("")).length).toBe(before);
     await client.close();
   });
 

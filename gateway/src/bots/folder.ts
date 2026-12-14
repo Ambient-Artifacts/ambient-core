@@ -72,10 +72,10 @@ export interface Proposal {
   why: string;
   files: { path: string; content: string }[];
 }
-const GOAL_MAX = 8 * 1024;
+export const GOAL_MAX = 8 * 1024;
 /** How a bot (or Amb) talks and behaves (docs/bots.md, "One folder for every bot, Amb included"). */
 export const SOUL = "SOUL.md";
-const SOUL_MAX = 8 * 1024;
+export const SOUL_MAX = 8 * 1024;
 export const MEMORY = "memory.md";
 const FILE_MAX = 64 * 1024;
 export const MEMORY_MAX = 16 * 1024;

@@ -11,7 +11,7 @@ import type { AdminService, CommandResult } from "../bots/admin.ts";
 import { splitReaction } from "../bots/ambient.ts";
 import type { Decision, DecisionService } from "../bots/decisions.ts";
 import type { Folders } from "../bots/files.ts";
-import { FolderError, type Author } from "../bots/folder.ts";
+import { FolderError, GOAL_MAX, SOUL_MAX, type Author } from "../bots/folder.ts";
 import { SlackError } from "../bots/slack-apps.ts";
 import { TeamsError } from "../bots/teams-apps.ts";
 import { AmbSettingsError } from "../bots/amb-settings.ts";
@@ -264,6 +264,12 @@ export function registerRoutineTools(server: McpServer, principal: Principal, ro
         guard(async () => {
           const { instructions, soul, goal, timezone, schedule, ...rest } = args as { instructions: string; soul?: string; goal?: string; timezone?: string; schedule?: unknown } & Record<string, unknown>;
           if (!schedule && !timezone) return error("Pass timezone (the user's IANA time zone, e.g. Europe/Vienna), or a schedule.");
+          // Checked before the bot exists (bytes, as the folder counts them): a file refused after
+          // the create would read as "not created", and the retry would make a second bot.
+          for (const [what, content, max] of [["soul", soul, SOUL_MAX], ["goal", goal, GOAL_MAX]] as const) {
+            const size = content ? Buffer.byteLength(content) : 0;
+            if (size > max) return error(`${what} can be up to ${max / 1024} KB; this is ${Math.ceil(size / 1024)} KB. Make it shorter; nothing was created.`);
+          }
           const input = RoutineInput.safeParse({
             ...rest,
             prompt: instructions,
@@ -274,16 +280,27 @@ export function registerRoutineTools(server: McpServer, principal: Principal, ro
           if (!input.success) return error(`Check the bot: ${invalid(input.error)}.`);
           // As with a routine: an AI app drafts it, only the person turns it on.
           const made = await routines.create(actor, { ...input.data, enabled: false }, source, { ai: true });
+          // The bot exists from here on: a file that can't be written is said in the result, never
+          // as an error (an error reads as "not created" and invites a second create).
           const wrote: string[] = [];
+          const missed: string[] = [];
           if (folders && (soul || goal)) {
             const f = await routines.folderOf(actor, made.id, true);
-            if (soul) await folders.folder.write(f.owner, f.routineId, "SOUL.md", soul, by, "written when the bot was created");
-            if (goal) await folders.folder.write(f.owner, f.routineId, "GOAL.md", goal, by, "written when the bot was created");
-            wrote.push(...(soul ? ["SOUL.md"] : []), ...(goal ? ["GOAL.md"] : []));
+            for (const [path, content] of [["SOUL.md", soul], ["GOAL.md", goal]] as const) {
+              if (!content) continue;
+              try {
+                await folders.folder.write(f.owner, f.routineId, path, content, by, "written when the bot was created");
+                wrote.push(path);
+              } catch (err) {
+                if (!(err instanceof FolderError)) throw err;
+                missed.push(`${path} (${err.message})`);
+              }
+            }
           }
           const r = wrote.length ? await routines.get(actor, made.id) : made;
           const where = r.computer || !r.team ? "" : " The team's server isn't set up for bots yet, so it won't run until it is.";
-          return result(`Created:\n${routineText(r)}\n\nIts instructions are its AGENTS.md${wrote.length ? `; ${wrote.join(" and ")} written too` : ""}. Skills and other files: write_bot_file.${where} ${PAUSED}`, { routine: r });
+          const left = missed.length ? ` Not written: ${missed.join("; ")}. The bot exists: write that with write_bot_file (id ${r.id}), don't create it again.` : "";
+          return result(`Created:\n${routineText(r)}\n\nIts instructions are its AGENTS.md${wrote.length ? `; ${wrote.join(" and ")} written too` : ""}. Skills and other files: write_bot_file.${left}${where} ${PAUSED}`, { routine: r });
         }),
     );
   }
