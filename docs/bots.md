@@ -47,7 +47,7 @@ An AI app may pause a bot and turn it back on (`update_routine` with `enabled`),
 turn on what its owner already approved. `approvalNeeded` on the routine marks the rest, and only
 the owner clears it, by turning the bot on in the app:
 
-- an AI app made it (`create_routine`, `create_bot_from_template`);
+- an AI app made it (`create_routine`, `create_bot`, `create_bot_from_template`);
 - an AI app changed its prompt, computer, folder, secret grants, isolation or runtime, or turned
   its browser on (turning it off stays free);
 - an AI app set a secret its runs get (`set_routine_secret`). That pauses only the loops and bots
