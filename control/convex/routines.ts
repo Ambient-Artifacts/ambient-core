@@ -330,6 +330,9 @@ export const update = mutation({
     if (bot !== undefined) {
       patch.bot = bot ?? undefined;
       if (bot === null) Object.assign(patch, { openQuestionId: undefined, pendingMessageId: undefined });
+      // Its conversation belongs to the runtime that had it: Codex can't resume Claude Code's
+      // session, nor the other way, so on another runtime it starts afresh.
+      if ((bot?.runtime ?? null) !== (r.bot?.runtime ?? null)) patch.lastSessionId = undefined;
     }
     if (hostId !== undefined && !r.teamId) {
       if (hostId === null) patch.hostId = undefined;

@@ -159,7 +159,7 @@ const BotArg = z
     face: z.enum(BOT_FACES).optional().describe(`Its shape, a piece of Yosemite: ${BOT_SHAPES.join(", ")}. Its face and motion show how it's doing; the shape and colour never change with that.`),
     color: z.enum(BOT_COLORS).optional().describe("Its colour for life; without one it gets one picked by its name."),
     wear: z.array(z.enum(BOT_WEAR)).max(3).optional().describe(`What it wears, to show its job (up to 3; [] for nothing). Looks by job: ${LOOKS_LINE}.`),
-    runtime: z.enum(["claude-code", "codex"]).optional().describe('What runs it: "claude-code" (default) or "codex" (OpenAI\'s Codex, signed in with the computer\'s ChatGPT plan or an OpenAI key). Switching drops a model of the other runtime.'),
+    runtime: z.enum(["claude-code", "codex"]).optional().describe('What runs it: "claude-code" (default; a new bot on a computer where only Codex is signed in gets "codex") or "codex" (OpenAI\'s Codex, signed in with the computer\'s ChatGPT plan or an OpenAI key). Switching drops a model of the other runtime and starts its conversation afresh.'),
     isolation: z.enum(BOT_ISOLATIONS).optional().describe('"container" (default): its own container and workspace with only its granted secrets; "host": on the computer itself, like a loop.'),
     secrets: z.array(z.string().max(64)).max(30).nullable().optional().describe("The names of the secrets its runs get (see list_routines); null: all of its owner's."),
     report: z.enum(BOT_REPORTS).optional().describe('"news" (default): its thread gets a result only when it failed or says something new; "every_run".'),

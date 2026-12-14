@@ -431,6 +431,14 @@ A bot runs on Claude Code (`runtime: "claude-code"`, the default) or on OpenAI's
 `search_history`, its folder, memory and handoffs, its container and grants. Amb itself stays on
 Claude Code.
 
+**What a new bot runs on.** Claude Code, unless its runtime is given. One exception: on a computer
+where Codex is signed in and Claude Code is known not to be (`claudeSignedIn: false`), a bot made
+without a runtime, a model or a browser is a Codex bot (`defaultRuntime`), and so is one from a
+template. A Claude Code bot there would fail its first run with "Not logged in".
+
+**Switching.** A bot's conversation belongs to the runtime that had it: changing `runtime` forgets
+the session to resume, and the next run starts afresh (Codex can't resume Claude Code's session).
+
 **A bot's model.** `bot.model.model` is a Claude model for Claude Code (`claude-…`) and an
 OpenAI model for Codex (`gpt-…`, `o3…`, `codex-…`); the other runtime's model is refused
 (`400 model_runtime`), and switching a bot's runtime drops a model of the other one. `effort`
