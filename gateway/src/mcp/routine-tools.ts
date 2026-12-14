@@ -11,7 +11,7 @@ import type { AdminService, CommandResult } from "../bots/admin.ts";
 import { splitReaction } from "../bots/ambient.ts";
 import type { Decision, DecisionService } from "../bots/decisions.ts";
 import type { Folders } from "../bots/files.ts";
-import { FolderError, type Author } from "../bots/folder.ts";
+import { FolderError, GOAL_MAX, SOUL_MAX, type Author } from "../bots/folder.ts";
 import { SlackError } from "../bots/slack-apps.ts";
 import { TeamsError } from "../bots/teams-apps.ts";
 import { AmbSettingsError } from "../bots/amb-settings.ts";
@@ -239,12 +239,78 @@ export function registerRoutineTools(server: McpServer, principal: Principal, ro
       }),
   );
 
+  if (hasBots) {
+    const by = { kind: "amb" as const, name: principal.clientId?.startsWith("ambient") ? "Ambient" : source };
+    server.registerTool(
+      "create_bot",
+      {
+        title: "Create a bot",
+        description:
+          "Create a bot for any job, from the user's own instructions: support, office work, research, sales, anything. A bot has a name and a face, a thread where it reports and asks, and its own files; it runs when someone writes to it (in the app, or in Slack or Teams once it has an app there: slack_for_bot, teams_for_bot), on its events, at wake-ups it books itself, and on a schedule when it has one. Only when the user asks for one. Use this whenever no template fits (bot_templates are ready-made software bots that work on GitHub). instructions become its AGENTS.md: write them as complete instructions for work nobody watches: what its job is, where it works, what it may and may not do, and when to ask. It's created paused: the user turns it on in the Ambient app. Add skills afterwards with write_bot_file.",
+        inputSchema: {
+          name: z.string().min(1).max(80),
+          instructions: z.string().min(1).max(20_000).describe("Its AGENTS.md: the job, in full."),
+          soul: z.string().min(1).max(20_000).optional().describe("Its SOUL.md: how it talks and behaves (tone, length, language)."),
+          goal: z.string().min(1).max(20_000).optional().describe("Its GOAL.md: the outcome it owns and how that's measured; only what the user agreed to."),
+          schedule: Schedule.optional().describe("Only for a bot that should also run at fixed times. Leave out for one that runs when it needs to (then pass timezone)."),
+          timezone: z.string().max(64).optional().describe("The user's IANA time zone, e.g. Europe/Vienna: for a bot without a schedule, where its wake-ups' times are."),
+          ...teamArg,
+          computer: z.string().max(80).optional().describe("For the user's own bot: the computer's name or id (see list_routines); defaults to their only one, else their team's."),
+          bot: BotArg.optional().describe(`Its look and settings; all optional. Looks by job: ${LOOKS_LINE}.`),
+        },
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      },
+      async (args: Record<string, unknown>) =>
+        guard(async () => {
+          const { instructions, soul, goal, timezone, schedule, ...rest } = args as { instructions: string; soul?: string; goal?: string; timezone?: string; schedule?: unknown } & Record<string, unknown>;
+          if (!schedule && !timezone) return error("Pass timezone (the user's IANA time zone, e.g. Europe/Vienna), or a schedule.");
+          // Checked before the bot exists (bytes, as the folder counts them): a file refused after
+          // the create would read as "not created", and the retry would make a second bot.
+          for (const [what, content, max] of [["soul", soul, SOUL_MAX], ["goal", goal, GOAL_MAX]] as const) {
+            const size = content ? Buffer.byteLength(content) : 0;
+            if (size > max) return error(`${what} can be up to ${max / 1024} KB; this is ${Math.ceil(size / 1024)} KB. Make it shorter; nothing was created.`);
+          }
+          const input = RoutineInput.safeParse({
+            ...rest,
+            prompt: instructions,
+            schedule: schedule ?? { every: "needed", time: "09:00", timezone },
+            bot: rest.bot ?? {},
+            ...(onlyTeam ? { team: onlyTeam.slug } : {}),
+          });
+          if (!input.success) return error(`Check the bot: ${invalid(input.error)}.`);
+          // As with a routine: an AI app drafts it, only the person turns it on.
+          const made = await routines.create(actor, { ...input.data, enabled: false }, source, { ai: true });
+          // The bot exists from here on: a file that can't be written is said in the result, never
+          // as an error (an error reads as "not created" and invites a second create).
+          const wrote: string[] = [];
+          const missed: string[] = [];
+          if (folders && (soul || goal)) {
+            const f = await routines.folderOf(actor, made.id, true);
+            for (const [path, content] of [["SOUL.md", soul], ["GOAL.md", goal]] as const) {
+              if (!content) continue;
+              try {
+                await folders.folder.write(f.owner, f.routineId, path, content, by, "written when the bot was created");
+                wrote.push(path);
+              } catch (err) {
+                if (!(err instanceof FolderError)) throw err;
+                missed.push(`${path} (${err.message})`);
+              }
+            }
+          }
+          const r = wrote.length ? await routines.get(actor, made.id) : made;
+          const where = r.computer || !r.team ? "" : " The team's server isn't set up for bots yet, so it won't run until it is.";
+          const left = missed.length ? ` Not written: ${missed.join("; ")}. The bot exists: write that with write_bot_file (id ${r.id}), don't create it again.` : "";
+          return result(`Created:\n${routineText(r)}\n\nIts instructions are its AGENTS.md${wrote.length ? `; ${wrote.join(" and ")} written too` : ""}. Skills and other files: write_bot_file.${left}${where} ${PAUSED}`, { routine: r });
+        }),
+    );
+  }
+
   server.registerTool(
     "create_routine",
     {
       title: "Create a routine",
       description:
-        "Create a routine: a prompt Claude Code runs on a schedule, unattended, with the tools and files of the computer it runs on and the owner's secrets as environment variables. Only when the user asks for one. Write the prompt as complete instructions for a run nobody watches: where to work, what to do, and what to finish with. Its last message is shown as the run's result. It's created paused: it runs once the user turns it on in the Ambient app.",
+        "Create a routine: a prompt Claude Code runs on a schedule, unattended, with the tools and files of the computer it runs on and the owner's secrets as environment variables. Every routine is a bot; for a bot whose job isn't a scheduled prompt (it answers people, it has its own instructions), use create_bot. Only when the user asks for one. Write the prompt as complete instructions for a run nobody watches: where to work, what to do, and what to finish with. Its last message is shown as the run's result. It's created paused: it runs once the user turns it on in the Ambient app.",
       inputSchema: {
         name: z.string().min(1).max(80),
         prompt: z.string().min(1).max(20_000),
@@ -1385,7 +1451,7 @@ function registerLearningTools(
     "bot_templates",
     {
       title: "Bot templates",
-      description: "The bots that can be set up in a minute (Reviewer, Builder, Wiki keeper): what each does, what it needs (a GitHub token), and the questions to ask the user before create_bot_from_template.",
+      description: `The ready-made bots that can be set up in a minute (${templateViews().map((t) => t.name).join(", ")}): what each does, what it needs (a GitHub token), and the questions to ask the user before create_bot_from_template. They are software bots that work on GitHub; for any other job (support, office work, research), create_bot makes a bot from the user's own instructions.`,
       inputSchema: {},
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
@@ -1406,7 +1472,7 @@ function registerLearningTools(
     {
       title: "Set up a bot from a template",
       description:
-        "Set up a bot from a template (bot_templates lists them and their questions): its instructions, skills, goal and how it works on GitHub, from the user's answers. Only when the user asked for this bot and answered the questions. It's created paused; the user turns it on in the app. Say what it still needs (a GitHub token stored in the app, the webhook on each repo: github_webhook).",
+        "Set up a bot from a template (bot_templates lists them and their questions): its instructions, skills, goal and how it works on GitHub, from the user's answers. When no template fits the job, don't bend one: create_bot makes a bot from the user's own instructions. Only when the user asked for this bot and answered the questions. It's created paused; the user turns it on in the app. Say what it still needs (a GitHub token stored in the app, the webhook on each repo: github_webhook).",
       inputSchema: {
         template: z.string().max(40),
         answers: z.record(z.string(), z.union([z.string().max(2_000), z.array(z.string().max(200)).max(10)])).describe("The answers by question id; repos as a list of owner/name."),

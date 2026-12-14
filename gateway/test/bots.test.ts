@@ -296,6 +296,38 @@ describe("bots over MCP", () => {
     await client.close();
   });
 
+  it("are made for any job with create_bot: own instructions, no schedule, soul and goal, paused", async () => {
+    const pat = String((await appCall(s, lena.access_token, "POST", "/v1/app/pats", { label: "Claude" })).json.token);
+    const client = await mcpClient(`${s.origin}/mcp`, pat);
+    const tools = (await client.listTools()).tools;
+    // The way to a bot that isn't a template is named where a model looks for it.
+    expect(tools.find((t) => t.name === "create_bot_from_template")?.description).toContain("create_bot");
+    expect(tools.find((t) => t.name === "bot_templates")?.description).toContain("create_bot");
+    const made = await client.callTool({
+      name: "create_bot",
+      arguments: { name: "Pia", instructions: "Answer office questions from the handbook.", soul: "Short, friendly, German.", goal: "Nine in ten questions answered without a person.", timezone: "Europe/Vienna", computer: computerId, bot: { wear: ["headset"] } },
+    });
+    expect(made.isError, text(made)).toBeFalsy();
+    const r = (made.structuredContent as { routine: R & { prompt: string; schedule: { every: string } } }).routine;
+    expect(r).toMatchObject({ name: "Pia", enabled: false, prompt: "Answer office questions from the handbook.", schedule: { every: "needed" }, bot: { isolation: "container", wear: ["headset"] } });
+    expect(text(made)).toContain("SOUL.md and GOAL.md written too");
+    expect(text(await client.callTool({ name: "read_bot_file", arguments: { id: r.id, path: "SOUL.md" } }))).toContain("Short, friendly, German.");
+    expect(text(await client.callTool({ name: "read_bot_file", arguments: { id: r.id, path: "GOAL.md" } }))).toContain("Nine in ten");
+    // With a schedule it runs at fixed times too; with neither a schedule nor a time zone it's refused.
+    const timed = await client.callTool({ name: "create_bot", arguments: { name: "Sam", instructions: "Check the inbox.", schedule: daily, computer: computerId } });
+    expect((timed.structuredContent as { routine: { schedule: { every: string } } }).routine.schedule.every).toBe("day");
+    const bare = await client.callTool({ name: "create_bot", arguments: { name: "No zone", instructions: "x", computer: computerId } });
+    expect(bare.isError).toBe(true);
+    expect(text(bare)).toContain("timezone");
+    // A soul too big for SOUL.md (bytes: umlauts count double) is refused before anything is made.
+    const before = (await routine("")).length;
+    const big = await client.callTool({ name: "create_bot", arguments: { name: "Too much", instructions: "x", soul: "ü".repeat(4_500), timezone: "Europe/Vienna", computer: computerId } });
+    expect(big.isError).toBe(true);
+    expect(text(big)).toContain("soul can be up to 8 KB");
+    expect((await routine("")).length).toBe(before);
+    await client.close();
+  });
+
   it("get a browser when asked, in the app or over MCP, and their runs are told", async () => {
     // Off by default, and only stored when on.
     const made = await appCall(s, lena.access_token, "POST", "/v1/app/routines", { name: "UI tester", prompt: "Click through the sign-up.", schedule: daily, computer: computerId, bot: {} });
