@@ -1836,6 +1836,12 @@ an owner or admin connected for the team, or its owner's computer serving it): a
 MCP tools: `bot_templates`, `create_bot_from_template` (made paused, as anything an AI app
 creates).
 
+A bot for any other job (support, office work, research) is made with `create_bot`: a name, its
+instructions (its AGENTS.md), and optionally its SOUL.md, its GOAL.md, a look and a schedule;
+without a schedule it runs "When it needs to". It is the same create as `create_routine` under a
+name an AI app finds when asked for "a bot": with only `create_routine` and the template tools to
+choose from, apps took the templates for the only way to make one and sent people to the app.
+
 ## How bots learn
 
 Built into every bot, always on: nothing to switch on or find.
