@@ -24,17 +24,16 @@ import { api, type Control } from "../control.ts";
 import type { MasterKey } from "../crypto.ts";
 import { BotClient, InboundError, type Activity } from "../msteams/botframework.ts";
 import type { Owner, RoutineKeys } from "../routines/keys.ts";
-import { sealMessage } from "./messages.ts";
-import { snippet, splitText } from "./slack-apps.ts";
+import { splitText } from "./slack-apps.ts";
 import { pngSize, teamsPackage } from "./teams-package.ts";
 import type { Attachments, FileRef } from "./attachments.ts";
 import { download, FILES_BYTES_MAX, leftLine, takeFiles, threadSoFar, THREAD_MAX, type OfferedFile, type ThreadMessage } from "../channels/channel-files.ts";
 import { AMB, forAmb, type AmbDoorDeps } from "../channels/amb-doors.ts";
-import { answerInTeamChannel } from "../channels/router.ts";
+import { answerInTeamChannel, messageBot } from "../channels/router.ts";
 import { CORRECTION_TEXT, correctionCard, correctionChoice, type CorrectionChoice, type Decided, type Lang } from "../channels/teams-corrections.ts";
 import type { AmbChannel, OutFile, Question } from "../channels/reach.ts";
 import { onlyLine, type BotAskers } from "./askers.ts";
-import { alreadyPosted, CHAT_STYLE, remember } from "./chat-style.ts";
+import { alreadyPosted, remember } from "./chat-style.ts";
 
 const TENANT = "teams:tenant";
 const APP = "teams:app";
@@ -833,35 +832,36 @@ export class TeamsApps {
     const placeName = a.channelData?.channel?.name ?? app.channels?.find((c) => c.id === (a.channelData?.channel?.id ?? conv))?.name;
     const placeLabel = placeName ? `${a.channelData?.team?.name ? `${a.channelData.team.name} › ` : ""}${placeName}` : "";
     const where = kind === "personal" ? "in a direct message" : underOwnPost ? `in the thread under your post${placeLabel ? ` in ${placeLabel}` : ""}` : kind === "groupChat" ? "in a group chat" : placeLabel ? `in ${placeLabel}` : "in a channel";
-    // Its files, kept in its thread like a file sent from the app: its run gets them on disk.
-    const { files: incoming, left } = await takeFiles(offered);
-    const files: FileRef[] = incoming.length && this.d.attachments ? await this.d.attachments.save(owner, { routineId }, incoming) : [];
-    const said = text || `sent ${files.length === 1 ? "a file" : "files"}`;
-    // A channel thread or group chat is a lane of its own (a direct chat is the main lane).
-    const lane = kind === "personal" ? undefined : `teams:${target}`;
-    const known = lane ? await this.d.lanes?.get(owner, routineId, lane).catch(() => null) : null;
-    const earlier = kind === "channel" && root ? await this.threadMessages(app, a, root) : [];
-    const before = known?.session ? threadSoFar(earlier.filter((m) => m.at > (known.seen ?? 0) && m.who !== "you"), "Said in the thread since you last answered:") : threadSoFar(earlier);
-    const body = `${who} wrote to you on Microsoft Teams (${where}): ${said}${leftLine(left)}${before}\n\n(Your answer goes back to that Teams thread on its own. ${CHAT_STYLE})`;
-    await this.replies(owner, routineId, (r) => {
-      const now = this.now();
-      const kept = r.targets.filter((t) => now - t.at <= REPLY_FOR_MS && !(t.conv === target && !t.runId));
-      return { ...r, targets: [...kept, { conv: target, at: now }].slice(-TARGETS_MAX) };
-    });
-    void client.typing(a.serviceUrl, target).catch(() => undefined);
-    // Its place, for the thread's card in the app: the channel, what the thread is about, a link.
-    let place: { label: string; url?: string } | undefined;
-    if (lane) {
-      const channelId = a.channelData?.channel?.id;
-      const group = a.channelData?.team?.aadGroupId;
-      const rootId = root ?? a.id;
-      const url = kind === "channel" && channelId && rootId ? `https://teams.microsoft.com/l/message/${encodeURIComponent(channelId)}/${encodeURIComponent(rootId)}?tenantId=${encodeURIComponent(app.tenantId)}${group ? `&groupId=${encodeURIComponent(group)}` : ""}&parentMessageId=${encodeURIComponent(rootId)}` : undefined;
-      place = { label: `${placeLabel || (kind === "groupChat" ? "Group chat" : "Teams")} › ${snippet(earlier[0]?.text ?? said)}`, ...(url ? { url } : {}) };
-    }
-    const sealed = await sealMessage(this.d.keys, owner, { text: body, ...(files.length ? { files } : {}), ...(lane ? { lane } : {}), ...(place ? { place } : {}) });
-    const out = (await this.d.control.m(api.bots.wake, { id: routineId, iv: sealed.iv, ct: sealed.ct, authorName: "Teams", run: true, now: this.now() })) as { ok: boolean; hostId?: string | null; enabled?: boolean };
-    if (out.ok && out.enabled && out.hostId) this.d.startNow?.(String(out.hostId), routineId);
-    if (out.ok && !out.enabled) await client.send(a.serviceUrl, target, { text: "I'm paused in Ambient right now, so I won't get to this until I'm switched back on.", textFormat: "markdown" });
+    const known = app;
+    // The rest is every platform's (channels/router.ts).
+    await messageBot(this.d, owner, routineId, {
+      kind: "teams",
+      words: { platform: "Microsoft Teams", author: "Teams", thread: "Teams thread" },
+      readThread: async () => (kind === "channel" && root ? this.threadMessages(known, a, root) : []),
+      reply: async (said) => void (await client.send(a.serviceUrl, target, { text: said, textFormat: "markdown" })),
+      rememberReply: async () => {
+        await this.replies(owner, routineId, (r) => {
+          const now = this.now();
+          const kept = r.targets.filter((t) => now - t.at <= REPLY_FOR_MS && !(t.conv === target && !t.runId));
+          return { ...r, targets: [...kept, { conv: target, at: now }].slice(-TARGETS_MAX) };
+        });
+      },
+      seen: () => void client.typing(a.serviceUrl, target).catch(() => undefined),
+      place: async (about) => {
+        const channelId = a.channelData?.channel?.id;
+        const group = a.channelData?.team?.aadGroupId;
+        const rootId = root ?? a.id;
+        const url = kind === "channel" && channelId && rootId ? `https://teams.microsoft.com/l/message/${encodeURIComponent(channelId)}/${encodeURIComponent(rootId)}?tenantId=${encodeURIComponent(known.tenantId)}${group ? `&groupId=${encodeURIComponent(group)}` : ""}&parentMessageId=${encodeURIComponent(rootId)}` : undefined;
+        return { label: `${placeLabel || (kind === "groupChat" ? "Group chat" : "Teams")} › ${about}`, ...(url ? { url } : {}) };
+      },
+    }, {
+      who,
+      where,
+      text: text || undefined,
+      offered,
+      // A channel thread or group chat is a lane of its own (a direct chat is the main lane).
+      ...(kind === "personal" ? {} : { lane: `teams:${target}` }),
+    }, () => this.now());
   }
 
   /**

@@ -1,7 +1,7 @@
 // The flow every messaging channel shares (channels/router.ts), against a stand-in platform: what
 // the team's Amb gets, what's said back, and that a turn is written down until it's answered.
 import { describe, expect, it } from "vitest";
-import { answerInTeamChannel, resumeTeamTurn, type TeamChannelPort } from "../src/channels/router.ts";
+import { answerInTeamChannel, messageBot, resumeTeamTurn, type BotChannelPort, type BotWakeDeps, type TeamChannelPort } from "../src/channels/router.ts";
 import type { AmbDoorDeps, TeamTurnPayload } from "../src/channels/amb-doors.ts";
 
 const team = { kind: "team" as const, teamId: "t1" };
@@ -92,5 +92,78 @@ describe("a team's turn a restart left", () => {
     let answered = 0;
     await resumeTeamTurn(async () => (answered++, { text: "x" }), { slack: undefined }, team, { teamId: "t1", asker: lena, conversation: "slack:c:t", text: "?", thread: [], to: { slack: { channel: "c", thread: "t" } } });
     expect(answered).toBe(1);
+  });
+});
+
+describe("a message to a bot", () => {
+  /** A stand-in gateway: keys that "seal" in the clear, Convex's wake, the lanes. */
+  function gateway(o: { enabled?: boolean; session?: { session: string; seen: number } } = {}) {
+    const woken: Record<string, unknown>[] = [];
+    const started: string[] = [];
+    const d = {
+      keys: { seal: async (_o: unknown, _p: string, plain: string) => ({ iv: "iv", ciphertext: plain }) },
+      control: { m: async (_fn: unknown, args: Record<string, unknown>) => (woken.push(args), { ok: true, enabled: o.enabled ?? true, hostId: "h1" }) },
+      lanes: { get: async () => o.session ?? null },
+      startNow: (host: string, id: string) => void started.push(`${host}:${id}`),
+    } as unknown as BotWakeDeps;
+    const body = () => JSON.parse(String(woken[0]!.ct)) as { t: string; l?: string; p?: unknown };
+    return { d, woken, started, body };
+  }
+  function botPort(read = thread) {
+    const log: string[] = [];
+    const p: BotChannelPort = {
+      kind: "fake",
+      words: { platform: "Fakechat", author: "Fake", thread: "Fakechat thread" },
+      readThread: async () => read,
+      reply: async (text) => void log.push(`reply ${text}`),
+      rememberReply: async () => void log.push("remember"),
+      seen: () => void log.push("seen"),
+      place: async (about) => (log.push(`place ${about}`), { label: `#general › ${about}`, url: "https://chat.example/t1" }),
+    };
+    return { p, log };
+  }
+
+  it("in a thread: written with the thread so far, in the thread's lane with its card, the reply remembered, the bot woken", async () => {
+    const g = gateway();
+    const { p, log } = botPort();
+    await messageBot(g.d, team, "bot1", p, { who: "Lena (your owner)", where: "in #general", text: "what broke?", offered: [], lane: "fake:c1:t1" });
+    expect(log).toEqual(["remember", "seen", "place the export is broken"]);
+    expect(g.body()).toEqual({ t: expect.stringMatching(/^Lena \(your owner\) wrote to you on Fakechat \(in #general\): what broke\?\n\nThe thread so far \(oldest first\):\n- Max: the export is broken\n\n\(Your answer goes back to that Fakechat thread on its own\. /), l: "fake:c1:t1", p: { label: "#general › the export is broken", url: "https://chat.example/t1" } });
+    expect(g.woken[0]).toMatchObject({ id: "bot1", authorName: "Fake", run: true });
+    expect(g.started).toEqual(["h1:bot1"]);
+  });
+
+  it("in a thread it answered before: only what's new since, and nothing when nothing is", async () => {
+    const g = gateway({ session: { session: "s1", seen: 5 } });
+    const { p } = botPort([{ who: "Max", text: "old", at: 1 }, { who: "you", text: "mine", at: 6 }, { who: "Sonja", text: "new", at: 7 }]);
+    await messageBot(g.d, team, "bot1", p, { who: "Lena", where: "in #general", text: "and?", offered: [], lane: "fake:c1:t1" });
+    expect(g.body().t).toContain("and?\n\nSaid in the thread since you last answered:\n- Sonja: new\n\n(");
+  });
+
+  it("a direct message: the main lane, no card, no thread", async () => {
+    const g = gateway();
+    const { p, log } = botPort([]);
+    await messageBot(g.d, team, "bot1", p, { who: "Lena", where: "in a direct message", text: "status?", offered: [] });
+    expect(log).toEqual(["remember", "seen"]);
+    expect(g.body().l).toBeUndefined();
+    expect(g.body().p).toBeUndefined();
+  });
+
+  it("paused: says so where it was written, and starts nothing", async () => {
+    const g = gateway({ enabled: false });
+    const { p, log } = botPort([]);
+    await messageBot(g.d, team, "bot1", p, { who: "Lena", where: "in a direct message", text: "you there?", offered: [] });
+    expect(log.at(-1)).toBe("reply I'm paused in Ambient right now, so I won't get to this until I'm switched back on.");
+    expect(g.started).toEqual([]);
+  });
+
+  it("nothing at all (no text, no files): nothing happens; text that came out empty still goes", async () => {
+    const g = gateway();
+    const { p, log } = botPort([]);
+    await messageBot(g.d, team, "bot1", p, { who: "Lena", where: "in a direct message", text: undefined, offered: [] });
+    expect(log).toEqual([]);
+    expect(g.woken).toEqual([]);
+    await messageBot(g.d, team, "bot1", p, { who: "Lena", where: "in a direct message", text: "", offered: [] });
+    expect(g.body().t).toMatch(/^Lena wrote to you on Fakechat \(in a direct message\): \n\n/);
   });
 });
