@@ -47,6 +47,7 @@ import { TurnQueue } from "./bots/turn-queue.ts";
 import type { TeamTurnPayload } from "./channels/amb-doors.ts";
 import { sha256Hex } from "./crypto.ts";
 import type { AmbDoorDeps } from "./channels/amb-doors.ts";
+import { resumeTeamTurn } from "./channels/router.ts";
 import { BotFolder } from "./bots/folder.ts";
 import { BotFiles, type Folders } from "./bots/files.ts";
 import { HistorySearch } from "./bots/history.ts";
@@ -586,12 +587,12 @@ export function createApp(deps: AppDeps) {
   turnQueue.on("amb-chat", async (owner, p) => {
     if (owner.kind === "user") await ambient.resume(owner.uid, { name: String(p.name ?? ""), text: String(p.text ?? ""), via: String(p.via ?? "app"), files: Array.isArray(p.files) ? p.files.map(String) : [] });
   });
-  turnQueue.on("team-amb", async (owner, raw) => {
-    const p = raw as unknown as TeamTurnPayload;
-    const answer = await teamAmb.turn(p.teamId, p.asker, p.conversation, p.text, [], p.thread);
-    if ("slack" in p.to) await slack.ambPost(owner, p.to.slack, answer.text);
-    else if (teamsApps) await teamsApps.ambPost(owner, p.to.teams, answer.text);
-  });
+  turnQueue.on("team-amb", (owner, raw) =>
+    resumeTeamTurn((...a) => teamAmb.turn(...a), {
+      slack: (o, to, text) => slack.ambPost(o, to as { channel: string; thread: string }, text),
+      teams: teamsApps ? (o, to, text) => teamsApps.ambPost(o, to as { serviceUrl: string; conv: string }, text) : undefined,
+    }, owner, raw as unknown as TeamTurnPayload),
+  );
   if (!deps.ambient?.noHeartbeat) {
     void new Promise((r) => setTimeout(r, 5_000).unref()).then(() => turnQueue.recover().catch((err: Error) => console.warn(`[turns] ${err.message}`)));
     heartbeat.start();

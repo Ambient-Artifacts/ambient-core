@@ -26,7 +26,8 @@ import type { Owner, RoutineKeys } from "../routines/keys.ts";
 import { sealMessage } from "./messages.ts";
 import type { Attachments, FileRef } from "./attachments.ts";
 import { download, leftLine, takeFiles, threadSoFar, THREAD_MAX, type OfferedFile, type ThreadMessage } from "../channels/channel-files.ts";
-import { AMB, forAmb, type AmbDoorDeps, type TeamTurnPayload } from "../channels/amb-doors.ts";
+import { AMB, forAmb, type AmbDoorDeps } from "../channels/amb-doors.ts";
+import { answerInTeamChannel } from "../channels/router.ts";
 import type { AmbChannel, OutFile } from "../channels/reach.ts";
 import { onlyLine, type BotAskers } from "./askers.ts";
 import { alreadyPosted, CHAT_STYLE, remember } from "./chat-style.ts";
@@ -826,18 +827,14 @@ export class SlackApps {
     if (!text && !files.length && !all.length) return;
     void this.call("reactions.add", token, { channel: e.channel, timestamp: e.ts, name: "eyes" }).catch(() => undefined);
     if (!dm) {
-      // A channel: the team's Amb, with the team's brain only.
-      if (owner.kind !== "team" || !amb.teamTurn) {
-        await reply("In a channel I answer from a team's brain, and this workspace is connected for one person. Write to me directly instead.");
-        return;
-      }
-      const before = e.thread_ts && e.thread_ts !== e.ts ? await this.threadMessages(app, e.channel, e.thread_ts, e.ts) : [];
-      // Written down until its answer is posted: a restart in between answers it after all.
-      const payload: TeamTurnPayload = { teamId: owner.teamId, asker: account, conversation: `slack:${e.channel}:${thread}`, text: `${text}${leftLine(all)}`, thread: before, to: { slack: { channel: e.channel, thread } } };
-      const turn = (await amb.turns?.enqueue(owner, "team-amb", payload as unknown as Record<string, unknown>)) ?? null;
-      const answer = await amb.teamTurn(owner.teamId, account, payload.conversation, payload.text, files, before).catch((err: Error) => ({ text: `That didn't work just now (${err.message}).` }));
-      if (answer?.text) await this.post(token, e.channel, thread, answer.text);
-      await amb.turns?.done(turn);
+      // A channel: the team's Amb, with the team's brain only (channels/router.ts).
+      await answerInTeamChannel(amb, owner, {
+        kind: "slack",
+        label: app.name,
+        words: { channelNeedsTeam: "In a channel I answer from a team's brain, and this workspace is connected for one person. Write to me directly instead.", failed: (why) => `That didn't work just now (${why}).` },
+        readThread: async () => (e.thread_ts && e.thread_ts !== e.ts ? this.threadMessages(app, e.channel!, e.thread_ts, e.ts!) : []),
+        reply: (said) => this.post(token, e.channel!, thread, said),
+      }, { asker: account, text: `${text}${leftLine(all)}`, files, conversation: `slack:${e.channel}:${thread}`, to: { slack: { channel: e.channel, thread } }, where: "channel" }, () => this.now());
       return;
     }
     // A direct message: their own Amb, and this chat is their Slack door to it.
