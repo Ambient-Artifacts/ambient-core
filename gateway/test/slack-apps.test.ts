@@ -280,6 +280,88 @@ describe("a bot's own Slack app", () => {
     `);
   });
 
+  it("pinned: a mention in a thread reaches the bot with the thread so far, in that thread's lane, with its card", async () => {
+    await sendEvent({ type: "event_callback", event_id: "EvPinT1", event: { type: "app_mention", user: "U_LENA", text: "<@U_BOT> and now?", channel: "C7", ts: "1700000000.8", thread_ts: "1700000000.4" } });
+    await s.folders.slack!.idle();
+    const thread = (await call("GET", `/v1/app/routines/${bot}/thread`)).json.messages as { author: string | null; text: string; lane: string | null; place: unknown }[];
+    const m = thread.filter((x) => x.author === "Slack").at(-1)!;
+    expect({ text: m.text, lane: m.lane, place: m.place }).toMatchInlineSnapshot(`
+      {
+        "lane": "slack:C7:1700000000.4",
+        "place": {
+          "label": "Slack › the export is broken again",
+          "url": "https://acme.slack.example/archives/C7/p17000000004",
+        },
+        "text": "Lena (your owner) wrote to you on Slack (in a channel): and now?
+
+      The thread so far (oldest first):
+      - Max: the export is broken again
+      - Lena: since this morning, see the screenshot [error.png]
+      - you: I looked at it yesterday
+      - Lena: @you can you check again?
+
+      (Your answer goes back to that Slack thread on its own. Write like a colleague in chat: short, a few lines at most, one message. No headings, no apologies or explanations of your setup unless asked; ask one question if you need something.)",
+      }
+    `);
+    const drain = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string } };
+    await hostCall(host, "POST", `/v1/host/runs/${drain.run.id}`, { status: "succeeded", summary: "" });
+    await s.folders.slack!.idle();
+  });
+
+  it("pinned: a direct message reaches the bot in its main lane, with no card", async () => {
+    await sendEvent({ type: "event_callback", event_id: "EvPinD1", event: { type: "message", channel_type: "im", user: "U_LENA", text: "status?", channel: "D5", ts: "1700000000.9500" } });
+    await s.folders.slack!.idle();
+    const thread = (await call("GET", `/v1/app/routines/${bot}/thread`)).json.messages as { author: string | null; text: string; lane: string | null; place: unknown }[];
+    const m = thread.filter((x) => x.author === "Slack").at(-1)!;
+    expect({ text: m.text, lane: m.lane, place: m.place }).toMatchInlineSnapshot(`
+      {
+        "lane": null,
+        "place": null,
+        "text": "Lena (your owner) wrote to you on Slack (in a direct message): status?
+
+      (Your answer goes back to that Slack thread on its own. Write like a colleague in chat: short, a few lines at most, one message. No headings, no apologies or explanations of your setup unless asked; ask one question if you need something.)",
+      }
+    `);
+    const drain = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string } };
+    await hostCall(host, "POST", `/v1/host/runs/${drain.run.id}`, { status: "succeeded", summary: "" });
+    await s.folders.slack!.idle();
+  });
+
+  it("pinned: a paused bot says so in the thread", async () => {
+    expect((await call("PATCH", `/v1/app/routines/${bot}`, { enabled: false })).status).toBe(200);
+    const from = calls.length;
+    await sendEvent({ type: "event_callback", event_id: "EvPinP1", event: { type: "app_mention", user: "U_LENA", text: "<@U_BOT> you there?", channel: "C9", ts: "1700000000.9600" } });
+    await s.folders.slack!.idle();
+    expect(effects(from)).toMatchInlineSnapshot(`
+      [
+        {
+          "args": {
+            "channel": "C9",
+            "name": "eyes",
+            "timestamp": "1700000000.9600",
+          },
+          "auth": "Bearer xoxb-chatty",
+          "method": "reactions.add",
+        },
+        {
+          "args": {
+            "channel": "C9",
+            "text": "I'm paused in Ambient right now, so I won't get to this until I'm switched back on.",
+            "thread_ts": "1700000000.9600",
+            "unfurl_links": false,
+          },
+          "auth": "Bearer xoxb-chatty",
+          "method": "chat.postMessage",
+        },
+      ]
+    `);
+    expect((await call("PATCH", `/v1/app/routines/${bot}`, { enabled: true })).status).toBe(200);
+    // Switched back on, its next run takes the message ("until I'm switched back on").
+    const drain = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string } };
+    await hostCall(host, "POST", `/v1/host/runs/${drain.run.id}`, { status: "succeeded", summary: "Back." });
+    await s.folders.slack!.idle();
+  });
+
   it("answers only from the run that took the Slack message: a run already going stays out of Slack", async () => {
     // A scheduled run is going when the mention comes in.
     const going = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string } };
