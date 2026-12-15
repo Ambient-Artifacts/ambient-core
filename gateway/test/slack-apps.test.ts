@@ -5,7 +5,7 @@
 import { createHmac } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { markdownToSlack, slackToPlain, splitText } from "../src/bots/slack-apps.ts";
 import { appCall, appHeaders, mcpClient, signIn, startStack, text, type AppSession, type Stack } from "./helpers.ts";
 
@@ -102,6 +102,7 @@ beforeAll(async () => {
         case "files.completeUploadExternal":
           return json({ ok: true, files: [{ id: "F1" }] });
         case "conversations.replies":
+          if (args.ts === "1700000000.9000") return json({ ok: false, error: "missing_scope" });
           return json({
             ok: true,
             messages: [
@@ -436,6 +437,24 @@ describe("a bot's own Slack app", () => {
     expect(last).not.toContain("- Lena: @you can you check again?");
     const drain = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string } };
     await hostCall(host, "POST", `/v1/host/runs/${drain.run.id}`, { status: "succeeded", summary: "Checked." });
+    await s.folders.slack!.idle();
+  });
+
+  it("says so, and logs why, when the thread it's tagged in can't be read", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      await sendEvent({ type: "event_callback", event_id: "EvT9", event: { type: "app_mention", user: "U_LENA", text: "<@U_BOT> did you take their answers?", channel: "C7", ts: "1700000000.9100", thread_ts: "1700000000.9000" } });
+      await s.folders.slack!.idle();
+      const last = ((await call("GET", `/v1/app/routines/${bot}/thread`)).json.messages as { text: string }[]).at(-1)!.text;
+      expect(last).toContain("did you take their answers?");
+      expect(last).toContain("its earlier messages couldn't be read this time");
+      expect(last).not.toContain("The thread so far");
+      expect(warn.mock.calls.map((c) => String(c[0])).join("\n")).toMatch(/couldn't read the thread 1700000000\.9000: Slack missing_scope/);
+    } finally {
+      warn.mockRestore();
+    }
+    const drain = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string } };
+    await hostCall(host, "POST", `/v1/host/runs/${drain.run.id}`, { status: "succeeded", summary: "" });
     await s.folders.slack!.idle();
   });
 

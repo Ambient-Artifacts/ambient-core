@@ -25,7 +25,7 @@ import type { MasterKey } from "../crypto.ts";
 import type { Owner, RoutineKeys } from "../routines/keys.ts";
 import { sealMessage } from "./messages.ts";
 import type { Attachments, FileRef } from "./attachments.ts";
-import { download, leftLine, takeFiles, threadSoFar, THREAD_MAX, type OfferedFile, type ThreadMessage } from "../channels/channel-files.ts";
+import { download, leftLine, takeFiles, threadSoFar, THREAD_MAX, UNREAD_THREAD, type OfferedFile, type ThreadMessage, type ThreadRead } from "../channels/channel-files.ts";
 import { AMB, forAmb, type AmbDoorDeps, type TeamTurnPayload } from "../channels/amb-doors.ts";
 import type { AmbChannel, OutFile } from "../channels/reach.ts";
 import { onlyLine, type BotAskers } from "./askers.ts";
@@ -658,8 +658,9 @@ export class SlackApps {
     // with only what people said there since it last answered; new, with the whole thread so far.
     const lane = dm ? undefined : `slack:${e.channel}:${thread}`;
     const known = lane ? await this.d.lanes?.get(owner, routineId, lane).catch(() => null) : null;
-    const earlier = e.thread_ts && e.thread_ts !== e.ts ? await this.threadMessages(app, e.channel, e.thread_ts, e.ts) : [];
-    const before = known?.session ? threadSoFar(earlier.filter((m) => m.at > (known.seen ?? 0) && m.who !== "you"), "Said in the thread since you last answered:") : threadSoFar(earlier);
+    const read: ThreadRead = e.thread_ts && e.thread_ts !== e.ts ? await this.threadMessages(app, e.channel, e.thread_ts, e.ts) : { messages: [] };
+    const earlier = read.messages;
+    const before = read.failed ? UNREAD_THREAD : known?.session ? threadSoFar(earlier.filter((m) => m.at > (known.seen ?? 0) && m.who !== "you"), "Said in the thread since you last answered:") : threadSoFar(earlier);
     const body = `${who} wrote to you on Slack (${where}): ${said}${leftLine(left)}${before}\n\n(Your answer goes back to that Slack thread on its own. ${CHAT_STYLE})`;
     await this.replies(owner, routineId, (r) => {
       const now = this.now();
@@ -831,9 +832,10 @@ export class SlackApps {
         await reply("In a channel I answer from a team's brain, and this workspace is connected for one person. Write to me directly instead.");
         return;
       }
-      const before = e.thread_ts && e.thread_ts !== e.ts ? await this.threadMessages(app, e.channel, e.thread_ts, e.ts) : [];
+      const read: ThreadRead = e.thread_ts && e.thread_ts !== e.ts ? await this.threadMessages(app, e.channel, e.thread_ts, e.ts) : { messages: [] };
+      const before = read.messages;
       // Written down until its answer is posted: a restart in between answers it after all.
-      const payload: TeamTurnPayload = { teamId: owner.teamId, asker: account, conversation: `slack:${e.channel}:${thread}`, text: `${text}${leftLine(all)}`, thread: before, to: { slack: { channel: e.channel, thread } } };
+      const payload: TeamTurnPayload = { teamId: owner.teamId, asker: account, conversation: `slack:${e.channel}:${thread}`, text: `${text}${leftLine(all)}${read.failed ? UNREAD_THREAD : ""}`, thread: before, to: { slack: { channel: e.channel, thread } } };
       const turn = (await amb.turns?.enqueue(owner, "team-amb", payload as unknown as Record<string, unknown>)) ?? null;
       const answer = await amb.teamTurn(owner.teamId, account, payload.conversation, payload.text, files, before).catch((err: Error) => ({ text: `That didn't work just now (${err.message}).` }));
       if (answer?.text) await this.post(token, e.channel, thread, answer.text);
@@ -845,11 +847,21 @@ export class SlackApps {
     await amb.inbox.sendQueued(account.uid, await amb.inbox.nameOf(account.uid).catch(() => account.name), `${text || `sent ${files.length === 1 ? "a file" : "files"}`}${leftLine(all)}`, "slack", files);
   }
 
-  /** A thread's messages before `beforeTs`, by name (its own as "you"): conversations.replies. */
-  private async threadMessages(app: AppRecord, channel: string, threadTs: string, beforeTs: string): Promise<ThreadMessage[]> {
-    if (!app.botToken) return [];
-    const out = await this.call<{ messages?: { user?: string; bot_id?: string; text?: string; ts?: string; files?: { name?: string }[] }[] }>("conversations.replies", app.botToken, { channel, ts: threadTs, limit: String(THREAD_MAX * 3) }, { form: true }).catch(() => null);
-    if (!out?.ok || !out.messages) return [];
+  /**
+   * A thread's messages before `beforeTs`, by name (its own as "you"): conversations.replies. Every
+   * outcome is logged, and a failed read says why (2026-12-14: a Teams read failed silently and the
+   * answer acted as if the thread were empty; Slack had the same silent path).
+   */
+  private async threadMessages(app: AppRecord, channel: string, threadTs: string, beforeTs: string): Promise<ThreadRead> {
+    const failed = (why: string): ThreadRead => {
+      console.warn(`[slack] ${app.name}: couldn't read the thread ${threadTs}: ${why}`);
+      return { messages: [], failed: why };
+    };
+    if (!app.botToken) return failed("the app has no bot token");
+    const out = await this.call<{ messages?: { user?: string; bot_id?: string; text?: string; ts?: string; files?: { name?: string }[] }[] }>("conversations.replies", app.botToken, { channel, ts: threadTs, limit: String(THREAD_MAX * 3) }, { form: true }).catch((err: Error) => err);
+    if (out instanceof Error) return failed(`Slack unreachable (${out.message})`);
+    if (!out.ok) return failed(`Slack ${out.error ?? "error"}`);
+    if (!out.messages) return failed("Slack answered no messages");
     const lines: ThreadMessage[] = [];
     for (const m of out.messages) {
       if (!m.ts || Number(m.ts) >= Number(beforeTs)) continue;
@@ -857,11 +869,8 @@ export class SlackApps {
       const files = m.files?.length ? ` [${m.files.map((f) => f.name ?? "file").join(", ")}]` : "";
       lines.push({ who, text: `${slackToPlain((m.text ?? "").replace(new RegExp(`<@${app.botUserId}>`, "g"), "@you"))}${files}`, at: Math.round(Number(m.ts) * 1000) });
     }
-    return lines;
-  }
-
-  private async threadLines(app: AppRecord, channel: string, threadTs: string, beforeTs: string): Promise<string> {
-    return threadSoFar(await this.threadMessages(app, channel, threadTs, beforeTs));
+    console.log(`[slack] ${app.name}: read ${lines.length} earlier messages of the thread ${threadTs}`);
+    return { messages: lines };
   }
 
   /** A team Amb's answer, picked up after a restart, into the Slack thread it was asked in. */

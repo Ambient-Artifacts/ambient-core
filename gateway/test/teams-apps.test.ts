@@ -2,7 +2,7 @@
 // an admin connects the company once (sign-in, Azure subscription, resource group), a bot gets
 // its app registration, Azure Bot and Teams app in one call, a message from its owner starts a
 // run whose answer goes back to the Teams thread, and news goes to the one channel chosen.
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { InboundError, type Activity } from "../src/msteams/botframework.ts";
 import { pngSize, teamsManifest, unzip, zip } from "../src/bots/teams-package.ts";
 import { teamsToPlain } from "../src/bots/teams-apps.ts";
@@ -436,6 +436,24 @@ describe("a bot's own Teams app", () => {
     expect(last).toContain("(in Engineering › anomalies): which is right?");
     expect(last).toContain("The thread so far (oldest first):\n- Klaus Example: Weihnachtsgeschenke: please check the list\n- you: I counted 96 rows.\n- Sonja Example: the total is 35, the list has 60");
     expect(last).not.toContain("which is right?\n\n- ");
+    const drain = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string } };
+    await hostCall(host, "POST", `/v1/host/runs/${drain.run.id}`, { status: "succeeded", summary: "" });
+    await s.folders.teams!.idle();
+  });
+
+  it("says so, and logs why, when the thread it's tagged in can't be read", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      await send(activity({ id: "now-2", text: "<at>Chatty</at> did you take their answers?", conversation: { id: "19:chan@thread.tacv2;messageid=root-gone", conversationType: "channel", tenantId: TENANT }, entities: [{ type: "mention", mentioned: { id: `28:${BOT_APP}` } }], channelData: { tenant: { id: TENANT }, team: { id: "19:team@thread.tacv2", name: "Engineering", aadGroupId: "group-1" }, channel: { id: "19:chan@thread.tacv2", name: "anomalies" } } }));
+      const thread = (await call("GET", `/v1/app/routines/${bot}/thread`)).json.messages as { author: string | null; text: string }[];
+      const last = thread.filter((m) => m.author === "Teams").at(-1)!.text;
+      expect(last).toContain("did you take their answers?");
+      expect(last).toContain("its earlier messages couldn't be read this time");
+      expect(last).not.toContain("The thread so far");
+      expect(warn.mock.calls.map((c) => String(c[0])).join("\n")).toMatch(/couldn't read the thread root-gone: Graph 401 InvalidAuthenticationToken/);
+    } finally {
+      warn.mockRestore();
+    }
     const drain = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string } };
     await hostCall(host, "POST", `/v1/host/runs/${drain.run.id}`, { status: "succeeded", summary: "" });
     await s.folders.teams!.idle();

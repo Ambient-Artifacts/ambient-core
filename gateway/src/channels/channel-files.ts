@@ -159,6 +159,12 @@ export function threadSoFar(lines: { who: string; text: string }[], heading = "T
   return `\n\n${heading}\n${kept.map(line).join("\n")}`;
 }
 
+/** A thread as a channel read it: its earlier messages, or why it couldn't be read. */
+export type ThreadRead = { messages: ThreadMessage[]; failed?: string };
+
+/** Goes with a message when its thread couldn't be read, so the answer asks instead of guessing. */
+export const UNREAD_THREAD = "\n\n(This message is in a thread, but its earlier messages couldn't be read this time. If it refers to something said earlier in the thread, say you can't see the thread right now and ask, rather than guessing or searching for it.)";
+
 /** A thread's message as the channels read it: who, what, and when (ms), so a lane takes only what's new. */
 export interface ThreadMessage {
   who: string;
