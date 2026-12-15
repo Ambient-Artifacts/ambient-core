@@ -193,6 +193,17 @@ describe("Amb's settings", () => {
     expect(await s.heartbeat.beat(lena.user.uid, { force: true })).not.toBe("skipped");
     expect((await call("PUT", "/v1/app/ambient/settings", { notify: "sometimes" })).status).toBe(400);
   });
+
+  it("take Slack and Teams as where Amb writes first, once the person wrote to it there", async () => {
+    // The app's picker offers both; before 2026-12-15 the route refused them as a bad request.
+    for (const [reach, where] of [["slack", "Slack"], ["teams", "Microsoft Teams"]] as const) {
+      const out = await call("PUT", "/v1/app/ambient/settings", { reach });
+      expect(out.status).toBe(400);
+      expect(out.json).toEqual({ error: "not_connected", message: `Write to Ambient once in ${where} (a direct message), then choose it.` });
+    }
+    expect((await call("PUT", "/v1/app/ambient/settings", { reach: "fax" })).json).toMatchObject({ error: "bad_request", message: "Send notify: important or never, reach: app or imessage or slack or teams, or browser: true or false." });
+    expect((await call("GET", "/v1/app/ambient/settings")).json).toMatchObject({ reach: "app" });
+  });
 });
 
 describe("events", () => {
