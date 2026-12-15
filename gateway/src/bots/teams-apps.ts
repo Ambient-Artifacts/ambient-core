@@ -58,6 +58,10 @@ const SECRET_LIFE_MS = 2 * 365 * 24 * 3600_000;
 const RESOURCE_GROUP = "ambient-bots";
 const LOCATION = "westeurope";
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** A channel thread as read from Graph: its earlier messages, or why it couldn't be read. */
+type ThreadRead = { messages: ThreadMessage[]; failed?: string };
+/** Goes with a message when its thread couldn't be read, so the answer asks instead of guessing. */
+const UNREAD_THREAD = "\n\n(This message is in a thread, but its earlier messages couldn't be read this time. If it refers to something said earlier in the thread, say you can't see the thread right now and ask, rather than guessing or searching for it.)";
 
 /** What Ambient's setup app asks the admin for, once (Microsoft Graph, delegated). */
 export const TEAMS_GRAPH_SCOPES = [
@@ -839,8 +843,9 @@ export class TeamsApps {
     // A channel thread or group chat is a lane of its own (a direct chat is the main lane).
     const lane = kind === "personal" ? undefined : `teams:${target}`;
     const known = lane ? await this.d.lanes?.get(owner, routineId, lane).catch(() => null) : null;
-    const earlier = kind === "channel" && root ? await this.threadMessages(app, a, root) : [];
-    const before = known?.session ? threadSoFar(earlier.filter((m) => m.at > (known.seen ?? 0) && m.who !== "you"), "Said in the thread since you last answered:") : threadSoFar(earlier);
+    const read: ThreadRead = kind === "channel" && root ? await this.threadMessages(app, a, root) : { messages: [] };
+    const earlier = read.messages;
+    const before = read.failed ? UNREAD_THREAD : known?.session ? threadSoFar(earlier.filter((m) => m.at > (known.seen ?? 0) && m.who !== "you"), "Said in the thread since you last answered:") : threadSoFar(earlier);
     const body = `${who} wrote to you on Microsoft Teams (${where}): ${said}${leftLine(left)}${before}\n\n(Your answer goes back to that Teams thread on its own. ${CHAT_STYLE})`;
     await this.replies(owner, routineId, (r) => {
       const now = this.now();
@@ -998,9 +1003,10 @@ export class TeamsApps {
       }
       // Kept with its team's id: the team's loops can post there, and write to the people in it.
       if (kind === "channel") app = await this.remember(owner, AMB, app, conv, a);
-      const before = kind === "channel" && root ? await this.threadMessages(app, a, root) : [];
+      const read: ThreadRead = kind === "channel" && root ? await this.threadMessages(app, a, root) : { messages: [] };
+      const before = read.messages;
       // Written down until its answer is posted: a restart in between answers it after all.
-      const payload: TeamTurnPayload = { teamId: owner.teamId, asker: account, conversation: `teams:${target}`, text: `${text}${leftLine(all)}`, thread: before, to: { teams: { serviceUrl: a.serviceUrl, conv: target } } };
+      const payload: TeamTurnPayload = { teamId: owner.teamId, asker: account, conversation: `teams:${target}`, text: `${text}${leftLine(all)}${read.failed ? UNREAD_THREAD : ""}`, thread: before, to: { teams: { serviceUrl: a.serviceUrl, conv: target } } };
       const turn = (await amb.turns?.enqueue(owner, "team-amb", payload as unknown as Record<string, unknown>)) ?? null;
       const started = this.now();
       const answer = await amb.teamTurn(owner.teamId, account, payload.conversation, payload.text, files, before).catch((err: Error) => {
@@ -1131,30 +1137,48 @@ export class TeamsApps {
     return out.access_token;
   }
 
-  /** A channel thread's messages before this one (its root and replies), by name: Graph, as the bot. */
-  private async threadLines(app: AppRecord, a: Activity, root: string): Promise<string> {
-    return threadSoFar(await this.threadMessages(app, a, root));
-  }
-
-  private async threadMessages(app: AppRecord, a: Activity, root: string): Promise<ThreadMessage[]> {
+  /**
+   * A channel thread's earlier messages, or why they couldn't be read. Every outcome is logged: on
+   * 2026-12-14 a read came back empty without a trace, and Amb answered a question about the
+   * thread's replies without them.
+   */
+  private async threadMessages(app: AppRecord, a: Activity, root: string): Promise<ThreadRead> {
+    const failed = (why: string): ThreadRead => {
+      console.warn(`[teams] ${app.name}: couldn't read the thread ${root}: ${why}`);
+      return { messages: [], failed: why };
+    };
     const teamId = a.channelData?.team?.aadGroupId;
     const channelId = a.channelData?.channel?.id;
-    if (!teamId || !channelId || !app.secret) return [];
+    if (!teamId || !channelId) return failed("the message names no team or channel");
+    if (!app.secret) return failed("the app has no secret");
     const token = await this.botGraphToken(app);
-    if (!token) return [];
+    if (!token) return failed("no Graph token for the app");
     type GraphMessage = { id?: string; from?: { user?: { displayName?: string }; application?: { id?: string; displayName?: string } }; body?: { content?: string }; attachments?: { name?: string }[]; createdDateTime?: string };
-    const get = async (path: string) => {
-      const res = await this.fetch(`${this.graph}${path}`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15_000) }).catch(() => null);
-      return res?.ok ? ((await res.json().catch(() => null)) as GraphMessage & { value?: GraphMessage[] }) : null;
+    const get = async (path: string): Promise<{ ok: true; v: GraphMessage & { value?: GraphMessage[] } } | { ok: false; why: string }> => {
+      const res = await this.fetch(`${this.graph}${path}`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15_000) }).catch((err: Error) => err);
+      if (res instanceof Error) return { ok: false, why: res.name === "TimeoutError" ? "Graph timed out" : `Graph unreachable (${res.message})` };
+      if (!res.ok) {
+        const err = (await res.json().catch(() => null)) as { error?: { code?: string; message?: string } } | null;
+        return { ok: false, why: `Graph ${res.status}${err?.error?.code ? ` ${err.error.code}` : ""}${err?.error?.message ? `: ${err.error.message.slice(0, 200)}` : ""}` };
+      }
+      const v = (await res.json().catch(() => null)) as (GraphMessage & { value?: GraphMessage[] }) | null;
+      return v ? { ok: true, v } : { ok: false, why: "Graph answered no JSON" };
     };
     const base = `/teams/${encodeURIComponent(teamId)}/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(root)}`;
     const [first, replies] = await Promise.all([get(base), get(`${base}/replies?$top=${THREAD_MAX}`)]);
-    const all = [...(first ? [first] : []), ...[...(replies?.value ?? [])].sort((x, y) => String(x.createdDateTime).localeCompare(String(y.createdDateTime)))].filter((m) => m.id !== a.id);
-    return all.map((m) => ({
-      who: m.from?.application?.id === app.appId ? "you" : (m.from?.user?.displayName ?? m.from?.application?.displayName ?? "someone"),
-      text: `${teamsToPlain(m.body?.content ?? "")}${m.attachments?.some((x) => x.name) ? ` [${m.attachments.filter((x) => x.name).map((x) => x.name).join(", ")}]` : ""}`,
-      at: Date.parse(m.createdDateTime ?? "") || 0,
-    }));
+    // Both refused: nothing of the thread. One refused: read what came, and say what didn't.
+    if (!first.ok && !replies.ok) return failed(first.why === replies.why ? first.why : `${first.why}; replies: ${replies.why}`);
+    const all = [...(first.ok ? [first.v] : []), ...[...(replies.ok ? (replies.v.value ?? []) : [])].sort((x, y) => String(x.createdDateTime).localeCompare(String(y.createdDateTime)))].filter((m) => m.id !== a.id);
+    const partly = !first.ok ? `its first post: ${first.why}` : !replies.ok ? `its replies: ${replies.why}` : null;
+    if (partly) console.warn(`[teams] ${app.name}: read the thread ${root} only in part (${all.length} messages); couldn't read ${partly}`);
+    else console.log(`[teams] ${app.name}: read ${all.length} earlier messages of the thread ${root}`);
+    return {
+      messages: all.map((m) => ({
+        who: m.from?.application?.id === app.appId ? "you" : (m.from?.user?.displayName ?? m.from?.application?.displayName ?? "someone"),
+        text: `${teamsToPlain(m.body?.content ?? "")}${m.attachments?.some((x) => x.name) ? ` [${m.attachments.filter((x) => x.name).map((x) => x.name).join(", ")}]` : ""}`,
+        at: Date.parse(m.createdDateTime ?? "") || 0,
+      })),
+    };
   }
 
   /** The question waiting in this chat or thread, if any (24 hours at most). */
