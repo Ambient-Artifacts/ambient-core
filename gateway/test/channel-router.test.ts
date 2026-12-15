@@ -1,7 +1,7 @@
 // The flow every messaging channel shares (channels/router.ts), against a stand-in platform: what
 // the team's Amb gets, what's said back, and that a turn is written down until it's answered.
 import { describe, expect, it } from "vitest";
-import { answerInTeamChannel, messageBot, resumeTeamTurn, type BotChannelPort, type BotWakeDeps, type TeamChannelPort } from "../src/channels/router.ts";
+import { answerBotQuestion, answerInTeamChannel, messageBot, resumeTeamTurn, sayRunWords, type AnswerPort, type BotChannelPort, type BotWakeDeps, type RunReplies, type RunWordsPort, type TeamChannelPort } from "../src/channels/router.ts";
 import type { AmbDoorDeps, TeamTurnPayload } from "../src/channels/amb-doors.ts";
 
 const team = { kind: "team" as const, teamId: "t1" };
@@ -165,5 +165,109 @@ describe("a message to a bot", () => {
     expect(g.woken).toEqual([]);
     await messageBot(g.d, team, "bot1", p, { who: "Lena", where: "in a direct message", text: "", offered: [] });
     expect(g.body().t).toMatch(/^Lena wrote to you on Fakechat \(in a direct message\): \n\n/);
+  });
+});
+
+describe("an answer to a bot's question", () => {
+  function answerPort() {
+    const log: string[] = [];
+    const p: AnswerPort = {
+      noAdder: "no one added me",
+      forget: async () => void log.push("forget"),
+      markAnswered: async (a, by) => void log.push(`marked ${a} ${by}`),
+      say: async (t) => void log.push(`say ${t}`),
+    };
+    return { p, log };
+  }
+
+  it("answered: filed as the person who added it, closed, and marked with the answer", async () => {
+    const { p, log } = answerPort();
+    const filed: unknown[] = [];
+    expect(await answerBotQuestion(async (...a) => (filed.push(a), "answered"), "u1", "bot1", "q1", "Yes", "Lena", p)).toBe("answered");
+    expect(filed).toEqual([["u1", "bot1", "q1", "Yes"]]);
+    expect(log).toEqual(["forget", "marked Yes Lena"]);
+  });
+
+  it("gone: closed, and marked as no longer asked", async () => {
+    const { p, log } = answerPort();
+    expect(await answerBotQuestion(async () => "gone", "u1", "bot1", "q1", "Yes", "Lena", p)).toBe("gone");
+    expect(log).toEqual(["forget", "marked null null"]);
+  });
+
+  it("refused, or no one to answer as: said, and still open", async () => {
+    const { p, log } = answerPort();
+    expect(await answerBotQuestion(async () => ({ error: "too late" }), "u1", "bot1", "q1", "Yes", "Lena", p)).toBe("failed");
+    expect(await answerBotQuestion(async () => "answered", undefined, "bot1", "q1", "Yes", "Lena", p)).toBe("failed");
+    expect(await answerBotQuestion(async () => Promise.reject(new Error("boom")), "u1", "bot1", "q1", "Yes", "Lena", p)).toBe("failed");
+    expect(log).toEqual(["say too late", "say no one added me", "say boom"]);
+  });
+});
+
+describe("a run speaks", () => {
+  type T = { th: string; at: number; runId?: string };
+  type A = { q: string; th: string; at: number };
+  function runPort(start: RunReplies<T, A>, opts: { replaces?: boolean; open?: boolean } = {}) {
+    let rec: RunReplies<T, A> = start;
+    const log: string[] = [];
+    const p: RunWordsPort<T, A> = {
+      load: async () => rec,
+      update: async (change) => {
+        const next = change(rec);
+        if (next) rec = next;
+      },
+      open: async () => opts.open ?? true,
+      post: async (t, text) => void log.push(`post ${t.th} ${text}`),
+      ask: async (t, q) => (log.push(`ask ${t.th} ${q.text}`), { q: q.id, th: t.th, at: 100 }),
+      sendFiles: async (ts) => void log.push(`files ${ts.map((t) => t.th).join(",")}`),
+      replaces: (a, t) => (opts.replaces ?? false) && a.th === t.th,
+    };
+    return { p, log, rec: () => rec };
+  }
+  const start = (): RunReplies<T, A> => ({ targets: [{ th: "a", at: 1, runId: "r1" }, { th: "b", at: 1, runId: "r1" }, { th: "c", at: 1, runId: "r2" }], run: { id: "r1", hash: "h1" }, asks: [{ q: "old", th: "a", at: 50 }] });
+
+  it("says its words in the threads its run answers, only there, and its files after", async () => {
+    const { p, log } = runPort(start());
+    await sayRunWords(p, new Map(), "hi", false, { hash: "h1" }, undefined, () => 100);
+    expect(log).toEqual(["post a hi", "post b hi", "files a,b"]);
+  });
+
+  it("its last word isn't said again when it already said it, and then its threads let go", async () => {
+    const posted = new Map<string, { texts: string[]; at: number }>();
+    const { p, log, rec } = runPort(start());
+    await sayRunWords(p, posted, "done", false, { id: "r1" }, undefined, () => 100);
+    await sayRunWords(p, posted, "done", true, { id: "r1" }, undefined, () => 100);
+    expect(log.filter((l) => l.startsWith("post"))).toEqual(["post a done", "post b done"]);
+    expect(rec().targets.map((t) => t.th)).toEqual(["c"]);
+    expect(rec().run).toBeUndefined();
+    expect(rec().asks).toEqual([{ q: "old", th: "a", at: 50 }]);
+    expect(posted.has("r1")).toBe(false);
+  });
+
+  it("a question goes to each thread and stays open; it replaces an open one in the same thread only where the platform says so", async () => {
+    const q = { id: "q2", text: "Ship?", choices: ["Yes"] };
+    const adds = runPort(start());
+    await sayRunWords(adds.p, new Map(), "", false, { id: "r1" }, q, () => 100);
+    expect(adds.log).toEqual(["ask a Ship?", "ask b Ship?", "files a,b"]);
+    expect(adds.rec().asks!.map((a) => `${a.q}@${a.th}`)).toEqual(["old@a", "q2@a", "q2@b"]);
+    const one = runPort(start(), { replaces: true });
+    await sayRunWords(one.p, new Map(), "", false, { id: "r1" }, q, () => 100);
+    expect(one.rec().asks!.map((a) => `${a.q}@${a.th}`)).toEqual(["q2@a", "q2@b"]);
+  });
+
+  it("an open question older than a day goes when a new one comes", async () => {
+    const { p, rec } = runPort(start());
+    await sayRunWords(p, new Map(), "", false, { id: "r1" }, { id: "q2", text: "?", choices: [] }, () => 50 + 24 * 3600_000);
+    expect(rec().asks!.map((a) => a.q)).toEqual(["q2", "q2"]);
+  });
+
+  it("nothing for a run it can't place, a run with no threads, or an app that's gone", async () => {
+    const unknown = runPort(start());
+    await sayRunWords(unknown.p, new Map(), "hi", true, { hash: "other" }, undefined);
+    const noThreads = runPort(start());
+    await sayRunWords(noThreads.p, new Map(), "hi", true, { id: "r9" }, undefined);
+    const closed = runPort(start(), { open: false });
+    await sayRunWords(closed.p, new Map(), "hi", true, { id: "r1" }, undefined);
+    expect([...unknown.log, ...noThreads.log, ...closed.log]).toEqual([]);
+    expect(closed.rec().targets).toHaveLength(3);
   });
 });

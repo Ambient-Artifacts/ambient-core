@@ -26,10 +26,9 @@ import type { Owner, RoutineKeys } from "../routines/keys.ts";
 import type { Attachments } from "./attachments.ts";
 import { download, leftLine, takeFiles, threadSoFar, THREAD_MAX, type OfferedFile, type ThreadMessage } from "../channels/channel-files.ts";
 import { AMB, forAmb, type AmbDoorDeps } from "../channels/amb-doors.ts";
-import { answerInTeamChannel, messageBot } from "../channels/router.ts";
+import { answerBotQuestion, answerInTeamChannel, ASK_FOR_MS, messageBot, sayRunWords, TARGETS_MAX } from "../channels/router.ts";
 import type { AmbChannel, OutFile } from "../channels/reach.ts";
 import { onlyLine, type BotAskers } from "./askers.ts";
-import { alreadyPosted, remember } from "./chat-style.ts";
 
 const WORKSPACE = "slack:workspace";
 const APP = "slack:app";
@@ -39,8 +38,6 @@ const STATE_TTL_MS = 60 * 60_000;
 const RENEW_BEFORE_MS = 15 * 60_000;
 /** An answer goes back to Slack only for a message this recent (a later scheduled run doesn't). */
 const REPLY_FOR_MS = 6 * 60 * 60_000;
-/** At most this many Slack threads wait for a bot's answer. */
-const TARGETS_MAX = 10;
 /** Slack's limit for an app's name. */
 const NAME_MAX = 35;
 /** A Slack message's text is cut at 40,000; long answers go out in parts well below that. */
@@ -119,9 +116,6 @@ interface AppRecord {
 
 /** The manifest's version: an app with an older one is brought up to date before it needs it. */
 const MANIFEST_V = 2;
-/** A question's buttons and replies answer it for this long. */
-const ASK_FOR_MS = 24 * 3600_000;
-
 /** A question of a bot's in a Slack thread, until it's answered. */
 interface Ask {
   q: string;
@@ -752,17 +746,17 @@ export class SlackApps {
     }
   }
 
-  /** Answers the bot's question as the person who added it; the buttons then say what was answered. */
+  /** Answers the bot's question as the person who added it; the buttons then say what was answered (channels/router.ts). */
   private async answerAsk(owner: Owner, routineId: string, app: AppRecord, ask: Ask, text: string, by: string): Promise<"answered" | "gone" | "failed"> {
     const token = app.botToken!;
-    const out = app.adderUid && this.d.answer ? await this.d.answer(app.adderUid, routineId, ask.q, text).catch((err: Error) => ({ error: err.message })) : { error: "This bot doesn't know whose answers to take. Add it to Slack again from Ambient." };
-    if (out === "answered" || out === "gone") {
-      await this.replies(owner, routineId, (cur) => ({ ...cur, asks: (cur.asks ?? []).filter((x) => x.q !== ask.q) }));
-      if (ask.msgTs) await this.replaceButtons(token, ask.channel, ask.msgTs, ask.text, out === "answered" ? text : null, out === "answered" ? by : null);
-      return out;
-    }
-    await this.post(token, ask.channel, ask.thread, out.error, true).catch(() => undefined);
-    return "failed";
+    return answerBotQuestion(this.d.answer, app.adderUid, routineId, ask.q, text, by, {
+      noAdder: "This bot doesn't know whose answers to take. Add it to Slack again from Ambient.",
+      forget: async () => void (await this.replies(owner, routineId, (cur) => ({ ...cur, asks: (cur.asks ?? []).filter((x) => x.q !== ask.q) }))),
+      markAnswered: async (answer, who) => {
+        if (ask.msgTs) await this.replaceButtons(token, ask.channel, ask.msgTs, ask.text, answer, who);
+      },
+      say: (why) => this.post(token, ask.channel, ask.thread, why, true).catch(() => undefined),
+    });
   }
 
   private async replaceButtons(token: string, channel: string, ts: string, question: string, answer: string | null, by: string | null): Promise<void> {
@@ -1022,36 +1016,34 @@ export class SlackApps {
    * closes its threads.
    */
   said(owner: Owner, routineId: string, text: string, final: boolean, run: { id?: string; hash?: string }, files: { name: string; type: string; data: string }[] = [], question?: { id: string; text: string; choices: string[] }): void {
+    let app: AppRecord | null = null;
+    let current: Promise<AppRecord> | null = null;
+    // The rest is every platform's (channels/router.ts).
     this.track(
-      (async () => {
-        const r = await this.get<Replies>(owner, REPLY, routineId);
-        if (!r?.targets?.length) return;
-        const runId = run.id ?? (run.hash && r.run?.hash === run.hash ? r.run.id : undefined);
-        if (!runId) return;
-        const mine = r.targets.filter((t) => t.runId === runId);
-        if (!mine.length) return;
-        const app = await this.get<AppRecord>(owner, APP, routineId);
-        if (!app?.botToken) return;
-        if (question) {
-          // Its question with its answers as buttons; a click or a reply in the thread answers it.
-          const current = await this.ensureManifest(owner, routineId, app);
-          const asks: Ask[] = [];
-          for (const t of mine) {
-            const msgTs = await this.postQuestion(current.botToken!, t.channel, t.ts, question.text, question.choices, (o) => ({ k: "q", q: question.id, o }));
-            asks.push({ q: question.id, channel: t.channel, thread: t.ts, ...(msgTs ? { msgTs } : {}), text: question.text, at: this.now() });
-          }
-          const now = this.now();
-          await this.replies(owner, routineId, (cur) => ({ ...cur, asks: [...(cur.asks ?? []).filter((a) => now - a.at < ASK_FOR_MS), ...asks].slice(-TARGETS_MAX) }));
-        } else if (text.trim() && !(final && alreadyPosted(this.posted, runId, text))) {
-          for (const t of mine) await this.post(app.botToken, t.channel, t.ts, text);
-          if (!final) remember(this.posted, runId, text, this.now());
-        }
-        for (const f of files) for (const t of mine) await this.upload(app, t.channel, t.ts, f);
-        if (final) {
-          this.posted.delete(runId);
-          await this.replies(owner, routineId, (cur) => ({ targets: cur.targets.filter((t) => t.runId !== runId), ...(cur.run && cur.run.id !== runId ? { run: cur.run } : {}), ...(cur.asks ? { asks: cur.asks } : {}) }));
-        }
-      })(),
+      sayRunWords<Target, Ask>(
+        {
+          load: () => this.get<Replies>(owner, REPLY, routineId),
+          update: (change) => this.replies(owner, routineId, change),
+          open: async () => !!(app = await this.get<AppRecord>(owner, APP, routineId))?.botToken,
+          post: (t, said) => this.post(app!.botToken!, t.channel, t.ts, said),
+          ask: async (t, q) => {
+            // Its question with its answers as buttons; a click or a reply in the thread answers it.
+            const ready = await (current ??= this.ensureManifest(owner, routineId, app!));
+            const msgTs = await this.postQuestion(ready.botToken!, t.channel, t.ts, q.text, q.choices, (o) => ({ k: "q", q: q.id, o }));
+            return { q: q.id, channel: t.channel, thread: t.ts, ...(msgTs ? { msgTs } : {}), text: q.text, at: this.now() };
+          },
+          sendFiles: async (threads) => {
+            for (const f of files) for (const t of threads) await this.upload(app!, t.channel, t.ts, f);
+          },
+          replaces: () => false,
+        },
+        this.posted,
+        text,
+        final,
+        run,
+        question,
+        () => this.now(),
+      ),
     );
   }
 }
