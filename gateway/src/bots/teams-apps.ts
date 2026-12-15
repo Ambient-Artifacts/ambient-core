@@ -28,7 +28,7 @@ import { sealMessage } from "./messages.ts";
 import { snippet, splitText } from "./slack-apps.ts";
 import { pngSize, teamsPackage } from "./teams-package.ts";
 import type { Attachments, FileRef } from "./attachments.ts";
-import { download, FILES_BYTES_MAX, leftLine, takeFiles, threadSoFar, THREAD_MAX, type OfferedFile, type ThreadMessage } from "../channels/channel-files.ts";
+import { download, FILES_BYTES_MAX, leftLine, takeFiles, threadSoFar, THREAD_MAX, UNREAD_THREAD, type OfferedFile, type ThreadMessage, type ThreadRead } from "../channels/channel-files.ts";
 import { AMB, forAmb, type AmbDoorDeps, type TeamTurnPayload } from "../channels/amb-doors.ts";
 import { CORRECTION_TEXT, correctionCard, correctionChoice, type CorrectionChoice, type Decided, type Lang } from "../channels/teams-corrections.ts";
 import type { AmbChannel, OutFile, Question } from "../channels/reach.ts";
@@ -58,10 +58,6 @@ const SECRET_LIFE_MS = 2 * 365 * 24 * 3600_000;
 const RESOURCE_GROUP = "ambient-bots";
 const LOCATION = "westeurope";
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** A channel thread as read from Graph: its earlier messages, or why it couldn't be read. */
-type ThreadRead = { messages: ThreadMessage[]; failed?: string };
-/** Goes with a message when its thread couldn't be read, so the answer asks instead of guessing. */
-const UNREAD_THREAD = "\n\n(This message is in a thread, but its earlier messages couldn't be read this time. If it refers to something said earlier in the thread, say you can't see the thread right now and ask, rather than guessing or searching for it.)";
 
 /** What Ambient's setup app asks the admin for, once (Microsoft Graph, delegated). */
 export const TEAMS_GRAPH_SCOPES = [
