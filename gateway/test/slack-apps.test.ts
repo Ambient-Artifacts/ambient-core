@@ -5,9 +5,10 @@
 import { createHmac } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { TeamAmb } from "../src/bots/team-amb.ts";
 import { markdownToSlack, slackToPlain, splitText } from "../src/bots/slack-apps.ts";
-import { appCall, appHeaders, mcpClient, signIn, startStack, text, type AppSession, type Stack } from "./helpers.ts";
+import { appCall, appHeaders, INVITE, mcpClient, signIn, startStack, text, type AppSession, type Stack } from "./helpers.ts";
 
 const info = { hostname: "srv-slack", os: "Linux 6.8", runner: "0.14.0", claude: "2.1.326 (Claude Code)" };
 const SIGNING = "signing-secret-1";
@@ -45,6 +46,8 @@ const sendEvent = async (payload: unknown, opts: { secret?: string; path?: strin
   return { status: res.status, json: (await res.json()) as Record<string, unknown> };
 };
 const posts = () => calls.filter((c) => c.method === "chat.postMessage");
+/** What changed in Slack since `from` (posts, edits, reactions, uploads), not the lookups a refactor may reorder or cache. */
+const effects = (from: number) => calls.slice(from).filter((c) => /^(chat\.(postMessage|update)|reactions\.add|files\.)/.test(c.method)).map((c) => ({ method: c.method, auth: c.auth, args: c.args }));
 
 beforeAll(async () => {
   slack = createServer((req, res) => {
@@ -233,6 +236,48 @@ describe("a bot's own Slack app", () => {
     await hostCall(host, "POST", `/v1/host/runs/${next.run.id}`, { status: "succeeded", summary: "Nightly audit done." });
     await s.folders.slack!.idle();
     expect(posts()).toHaveLength(before);
+  });
+
+  // Pinned for the channel refactor (team wiki product/architecture.md, "Channels"): the exact
+  // message a bot gets and every change in Slack. A refactor that changes these isn't a refactor.
+  it("pinned: a channel mention reaches the bot word for word, and its answer goes back exactly so", async () => {
+    const from = calls.length;
+    await sendEvent({ type: "event_callback", event_id: "EvPin1", event: { type: "app_mention", user: "U_LENA", text: "<@U_BOT> is *the export* ok? <https://x.dev/e|log>", channel: "C9", ts: "1700000000.0101" } });
+    await s.folders.slack!.idle();
+    const thread = (await call("GET", `/v1/app/routines/${bot}/thread`)).json.messages as { author: string | null; text: string }[];
+    expect(thread.filter((m) => m.author === "Slack").at(-1)!.text).toMatchInlineSnapshot(`
+      "Lena (your owner) wrote to you on Slack (in a channel): is *the export* ok? log (https://x.dev/e)
+
+      (Your answer goes back to that Slack thread on its own. Write like a colleague in chat: short, a few lines at most, one message. No headings, no apologies or explanations of your setup unless asked; ask one question if you need something.)"
+    `);
+    const start = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string } };
+    await hostCall(host, "POST", `/v1/host/runs/${start.run.id}`, { status: "succeeded", summary: "**No**: it [failed](https://x.dev/run/7) at 03:10.\n\n- retry at 04:00" });
+    await s.folders.slack!.idle();
+    expect(effects(from)).toMatchInlineSnapshot(`
+      [
+        {
+          "args": {
+            "channel": "C9",
+            "name": "eyes",
+            "timestamp": "1700000000.0101",
+          },
+          "auth": "Bearer xoxb-chatty",
+          "method": "reactions.add",
+        },
+        {
+          "args": {
+            "channel": "C9",
+            "text": "*No*: it <https://x.dev/run/7|failed> at 03:10.
+
+      - retry at 04:00",
+            "thread_ts": "1700000000.0101",
+            "unfurl_links": false,
+          },
+          "auth": "Bearer xoxb-chatty",
+          "method": "chat.postMessage",
+        },
+      ]
+    `);
   });
 
   it("answers only from the run that took the Slack message: a run already going stays out of Slack", async () => {
@@ -655,5 +700,413 @@ describe("text between Slack and a bot", () => {
     const parts = splitText(`${"a".repeat(3000)}\n${"b".repeat(3000)}`);
     expect(parts).toHaveLength(2);
     expect(parts[0]).toBe("a".repeat(3000));
+  });
+});
+
+// Pinned for the channel refactor (team wiki product/architecture.md, "Channels"): what Slack hands
+// a team's Amb (who, which conversation, the text, the thread) and every change in Slack after.
+describe("pinned: a team's Ambient in a Slack channel", () => {
+  let ambHook = "";
+  let teamId = "";
+  let uid = "";
+  const asked: unknown[][] = [];
+  const norm = (v: unknown) => JSON.parse(JSON.stringify(v).replaceAll(teamId, "<team>").replaceAll(uid, "<lena>")) as unknown;
+
+  beforeAll(async () => {
+    await call("POST", "/v1/app/teams/join", { code: INVITE });
+    await s.t.run(async (ctx) => {
+      for (const m of await ctx.db.query("members").collect()) await ctx.db.patch(m._id, { role: "admin" });
+    });
+    uid = lena.user.uid;
+    expect((await call("PUT", "/v1/app/slack?team=acme", { refreshToken: "xoxe-1-refresh-team" })).status).toBe(200);
+    const add = await call("POST", "/v1/app/slack/ambient?team=acme", {});
+    expect(add.status, JSON.stringify(add.json)).toBe(200);
+    ambHook = hookPath();
+    await fetch(`${s.origin}/v1/slack/installed?code=good-code&state=${encodeURIComponent(new URL(String(add.json.url)).searchParams.get("state")!)}`, { redirect: "manual" });
+    teamId = String(await s.t.run(async (ctx) => (await ctx.db.query("teams").first())!._id));
+  });
+
+  const answerWith = (answer: (args: unknown[]) => Promise<{ text: string }>) => {
+    asked.length = 0;
+    return vi.spyOn(TeamAmb.prototype, "turn").mockImplementation(async (...args: unknown[]) => {
+      asked.push(args);
+      return answer(args);
+    });
+  };
+
+  it("a mention in a thread: the team's Amb gets the asker, the thread's lane, the text and the thread so far; its answer goes into the thread", async () => {
+    let during = -1;
+    const spy = answerWith(async () => {
+      during = (await s.t.run(async (ctx) => ctx.db.query("turns").collect())).length;
+      return { text: "**Klaus** said no: [the page](https://x.dev/p)." };
+    });
+    try {
+      const from = calls.length;
+      await sendEvent({ type: "event_callback", event_id: "EvPinA1", event: { type: "app_mention", user: "U_LENA", text: "<@U_BOT> did you take *their* answers?", channel: "C7", ts: "1700000000.7", thread_ts: "1700000000.5" } }, { path: ambHook });
+      await s.folders.slack!.idle();
+      expect(norm(asked)).toMatchInlineSnapshot(`
+        [
+          [
+            "<team>",
+            {
+              "name": "Lena Vogel",
+              "uid": "<lena>",
+            },
+            "slack:C7:1700000000.5",
+            "did you take *their* answers?",
+            [],
+            [
+              {
+                "at": 1700000000500,
+                "text": "the export is broken again",
+                "who": "Max",
+              },
+              {
+                "at": 1700000000600,
+                "text": "since this morning, see the screenshot [error.png]",
+                "who": "Lena",
+              },
+              {
+                "at": 1700000000650,
+                "text": "I looked at it yesterday",
+                "who": "you",
+              },
+            ],
+          ],
+        ]
+      `);
+      expect(effects(from)).toMatchInlineSnapshot(`
+        [
+          {
+            "args": {
+              "channel": "C7",
+              "name": "eyes",
+              "timestamp": "1700000000.7",
+            },
+            "auth": "Bearer xoxb-chatty",
+            "method": "reactions.add",
+          },
+          {
+            "args": {
+              "channel": "C7",
+              "text": "*Klaus* said no: <https://x.dev/p|the page>.",
+              "thread_ts": "1700000000.5",
+              "unfurl_links": false,
+            },
+            "auth": "Bearer xoxb-chatty",
+            "method": "chat.postMessage",
+          },
+        ]
+      `);
+      // Written down while it ran (a restart answers it after all), gone once answered.
+      expect(during).toBe(1);
+      expect((await s.t.run(async (ctx) => ctx.db.query("turns").collect())).length).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("a mention at the top of a channel: its own thread, nothing before it", async () => {
+    const spy = answerWith(async () => ({ text: "Nothing new." }));
+    try {
+      const from = calls.length;
+      await sendEvent({ type: "event_callback", event_id: "EvPinA2", event: { type: "app_mention", user: "U_LENA", text: "<@U_BOT> anything new?", channel: "C7", ts: "1700000001.0001" } }, { path: ambHook });
+      await s.folders.slack!.idle();
+      expect(norm(asked)).toMatchInlineSnapshot(`
+        [
+          [
+            "<team>",
+            {
+              "name": "Lena Vogel",
+              "uid": "<lena>",
+            },
+            "slack:C7:1700000001.0001",
+            "anything new?",
+            [],
+            [],
+          ],
+        ]
+      `);
+      expect(effects(from)).toMatchInlineSnapshot(`
+        [
+          {
+            "args": {
+              "channel": "C7",
+              "name": "eyes",
+              "timestamp": "1700000001.0001",
+            },
+            "auth": "Bearer xoxb-chatty",
+            "method": "reactions.add",
+          },
+          {
+            "args": {
+              "channel": "C7",
+              "text": "Nothing new.",
+              "thread_ts": "1700000001.0001",
+              "unfurl_links": false,
+            },
+            "auth": "Bearer xoxb-chatty",
+            "method": "chat.postMessage",
+          },
+        ]
+      `);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("an answer that fails is said in the thread", async () => {
+    const spy = answerWith(async () => {
+      throw new Error("the computer is offline");
+    });
+    try {
+      const from = calls.length;
+      await sendEvent({ type: "event_callback", event_id: "EvPinA3", event: { type: "app_mention", user: "U_LENA", text: "<@U_BOT> hello?", channel: "C7", ts: "1700000002.0001" } }, { path: ambHook });
+      await s.folders.slack!.idle();
+      expect(effects(from)).toMatchInlineSnapshot(`
+        [
+          {
+            "args": {
+              "channel": "C7",
+              "name": "eyes",
+              "timestamp": "1700000002.0001",
+            },
+            "auth": "Bearer xoxb-chatty",
+            "method": "reactions.add",
+          },
+          {
+            "args": {
+              "channel": "C7",
+              "text": "That didn't work just now (the computer is offline).",
+              "thread_ts": "1700000002.0001",
+              "unfurl_links": false,
+            },
+            "auth": "Bearer xoxb-chatty",
+            "method": "chat.postMessage",
+          },
+        ]
+      `);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("a turn a restart left unanswered: answered again and posted in its thread", async () => {
+    const spy = answerWith(async () => ({ text: "Sorry, *late*: yes." }));
+    try {
+      const owner = { kind: "team" as const, teamId };
+      const payload = { teamId, asker: { uid, name: "Lena Vogel" }, conversation: "slack:C7:1700000003.0001", text: "still there?", thread: [{ who: "Max", text: "anyone?", at: 1700000002900 }], to: { slack: { channel: "C7", thread: "1700000003.0001" } } };
+      await s.turns.enqueue(owner, "team-amb", payload);
+      await s.t.run(async (ctx) => {
+        for (const r of await ctx.db.query("turns").collect()) await ctx.db.patch(r._id, { createdAt: r.createdAt - 60_000 });
+      });
+      const from = calls.length;
+      expect(await s.turns.recover()).toBe(1);
+      expect(norm(asked)).toMatchInlineSnapshot(`
+        [
+          [
+            "<team>",
+            {
+              "name": "Lena Vogel",
+              "uid": "<lena>",
+            },
+            "slack:C7:1700000003.0001",
+            "still there?",
+            [],
+            [
+              {
+                "at": 1700000002900,
+                "text": "anyone?",
+                "who": "Max",
+              },
+            ],
+          ],
+        ]
+      `);
+      expect(effects(from)).toMatchInlineSnapshot(`
+        [
+          {
+            "args": {
+              "channel": "C7",
+              "text": "Sorry, *late*: yes.",
+              "thread_ts": "1700000003.0001",
+              "unfurl_links": false,
+            },
+            "auth": "Bearer xoxb-chatty",
+            "method": "chat.postMessage",
+          },
+        ]
+      `);
+      expect((await s.t.run(async (ctx) => ctx.db.query("turns").collect())).length).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("Amb's decision as buttons in the person's direct chat; a click files the answer and the buttons say so", async () => {
+    // Lena's direct chat with it is her Slack door, and Amb reaches her there first.
+    await sendEvent({ type: "event_callback", event_id: "EvPinD0", event: { type: "message", channel_type: "im", user: "U_LENA", text: "hi", channel: "DP", ts: "1800000095.0001" } }, { path: ambHook });
+    await s.folders.slack!.idle();
+    // Only MCP sets a Slack or Teams reach today; the app's route takes app or imessage (REACH in amb-settings.ts).
+    const pat = String((await call("POST", "/v1/app/pats", { label: "pin reach" })).json.token);
+    const mcp = await mcpClient(`${s.origin}/mcp`, pat);
+    expect(text(await mcp.callTool({ name: "ambient_settings", arguments: { reach: "slack" } }))).toContain("first in Slack");
+    const from = calls.length;
+    // Out of the app's 90 seconds (an earlier test had Amb's chat open there), so Slack hears of it.
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 120_000 });
+    let d: { id: string };
+    try {
+      d = await s.decisions.propose(uid, { routineId: bot, bot: "Chatty", settings: { enabled: false }, why: "It's noisy." });
+      for (let i = 0; i < 50 && !calls.slice(from).some((c) => c.method === "chat.postMessage" && c.args.channel === "DP"); i++) await new Promise((r) => setTimeout(r, 20));
+    } finally {
+      vi.useRealTimers();
+    }
+    const ids = (v: unknown) => JSON.parse(JSON.stringify(v).replaceAll(String(d.id), "<decision>")) as unknown;
+    expect(ids(effects(from))).toMatchInlineSnapshot(`
+      [
+        {
+          "args": {
+            "blocks": [
+              {
+                "text": {
+                  "text": "Should I change Chatty's settings (enabled)? It's noisy.
+
+      {"enabled":false}",
+                  "type": "mrkdwn",
+                },
+                "type": "section",
+              },
+              {
+                "elements": [
+                  {
+                    "action_id": "choice-0",
+                    "text": {
+                      "text": "Apply",
+                      "type": "plain_text",
+                    },
+                    "type": "button",
+                    "value": "{"k":"d","d":"<decision>","o":"Apply"}",
+                  },
+                  {
+                    "action_id": "choice-1",
+                    "text": {
+                      "text": "Not now",
+                      "type": "plain_text",
+                    },
+                    "type": "button",
+                    "value": "{"k":"d","d":"<decision>","o":"Not now"}",
+                  },
+                ],
+                "type": "actions",
+              },
+              {
+                "elements": [
+                  {
+                    "text": "Or reply in this thread.",
+                    "type": "mrkdwn",
+                  },
+                ],
+                "type": "context",
+              },
+            ],
+            "channel": "DP",
+            "text": "Should I change Chatty's settings (enabled)? It's noisy.
+
+      {"enabled":false}",
+            "unfurl_links": false,
+          },
+          "auth": "Bearer xoxb-chatty",
+          "method": "chat.postMessage",
+        },
+      ]
+    `);
+    const card = calls.slice(from).find((c) => c.method === "chat.postMessage" && c.args.channel === "DP")!;
+    const notNow = (card.args.blocks as unknown as { type: string; elements?: { text?: { text: string }; value?: string }[] }[]).flatMap((b) => b.elements ?? []).find((e) => e.text?.text === "Not now")!.value!;
+    const interactPath = new URL((manifest.settings as { interactivity: { request_url: string } }).interactivity.request_url).pathname;
+    const click = calls.length;
+    const ts = String(Math.floor(Date.now() / 1000));
+    const body = new URLSearchParams({ payload: JSON.stringify({ type: "block_actions", user: { id: "U_LENA" }, channel: { id: "DP" }, message: { ts: "1800000000.0099", text: String(card.args.text) }, actions: [{ action_id: "choice-1", value: notNow }] }) }).toString();
+    const sig = `v0=${createHmac("sha256", SIGNING).update(`v0:${ts}:${body}`).digest("hex")}`;
+    expect((await fetch(`${s.origin}${interactPath}`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "x-slack-signature": sig, "x-slack-request-timestamp": ts }, body })).status).toBe(200);
+    await s.folders.slack!.idle();
+    expect(ids(effects(click))).toMatchInlineSnapshot(`
+      [
+        {
+          "args": {
+            "blocks": [
+              {
+                "text": {
+                  "text": "Should I change Chatty's settings (enabled)? It's noisy.
+
+      {"enabled":false}",
+                  "type": "mrkdwn",
+                },
+                "type": "section",
+              },
+              {
+                "elements": [
+                  {
+                    "text": "✓ *Not now* · Lena Vogel",
+                    "type": "mrkdwn",
+                  },
+                ],
+                "type": "context",
+              },
+            ],
+            "channel": "DP",
+            "text": "Should I change Chatty's settings (enabled)? It's noisy.
+
+      {"enabled":false}",
+            "ts": "1800000000.0099",
+          },
+          "auth": "Bearer xoxb-chatty",
+          "method": "chat.update",
+        },
+      ]
+    `);
+    expect((await s.decisions.list(uid)).find((x) => x.id === d.id)).toBeUndefined();
+    await mcp.callTool({ name: "ambient_settings", arguments: { reach: "app" } });
+    await mcp.close();
+  });
+
+  it("a click on a decision that's gone: the buttons say so", async () => {
+    const interactPath = new URL((manifest.settings as { interactivity: { request_url: string } }).interactivity.request_url).pathname;
+    const from = calls.length;
+    const ts = String(Math.floor(Date.now() / 1000));
+    const body = new URLSearchParams({ payload: JSON.stringify({ type: "block_actions", user: { id: "U_LENA" }, channel: { id: "D9" }, message: { ts: "1800000090.0001", text: "Ship 2.3 today?" }, actions: [{ action_id: "choice-0", value: JSON.stringify({ k: "d", d: "gone-decision", o: "Yes" }) }] }) }).toString();
+    const sig = `v0=${createHmac("sha256", SIGNING).update(`v0:${ts}:${body}`).digest("hex")}`;
+    expect((await fetch(`${s.origin}${interactPath}`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "x-slack-signature": sig, "x-slack-request-timestamp": ts }, body })).status).toBe(200);
+    await s.folders.slack!.idle();
+    expect(effects(from)).toMatchInlineSnapshot(`
+      [
+        {
+          "args": {
+            "blocks": [
+              {
+                "text": {
+                  "text": "Ship 2.3 today?",
+                  "type": "mrkdwn",
+                },
+                "type": "section",
+              },
+              {
+                "elements": [
+                  {
+                    "text": "Already answered, or no longer asked.",
+                    "type": "mrkdwn",
+                  },
+                ],
+                "type": "context",
+              },
+            ],
+            "channel": "D9",
+            "text": "Ship 2.3 today?",
+            "ts": "1800000090.0001",
+          },
+          "auth": "Bearer xoxb-chatty",
+          "method": "chat.update",
+        },
+      ]
+    `);
   });
 });
