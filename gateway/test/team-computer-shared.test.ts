@@ -199,4 +199,20 @@ describe("a bot's conversation", () => {
     await runOn(two.token, { status: "failed", exitCode: 1, summary: "Claude Code ended with exit code 1 (error_during_execution).\n\nNo conversation found with session ID: sess-two", sessionId: "sess-two" });
     expect(await session(id)).toBeNull();
   });
+
+  it("starts afresh on another runtime: Codex can't resume Claude Code's session", async () => {
+    const tom = (await signIn(s, "apple-tom-runtime", "Tom Lang")).access_token;
+    const one = await connect(tom, "Tom one");
+    const made = await appCall(s, tom, "POST", "/v1/app/routines", { name: "Notes", prompt: "x", schedule: weekly, computer: one.id, bot: HOST });
+    const id = (made.json.routine as Routine).id;
+    const run = await hostCall(one.token, "POST", `/v1/host/routines/${id}/runs`);
+    expect(run.status, JSON.stringify(run.json)).toBe(200);
+    expect((await hostCall(one.token, "POST", `/v1/host/runs/${(run.json.run as { id: string }).id}`, { status: "failed", exitCode: 1, summary: "Claude Code ended with exit code 1.\n\nNot logged in · Please run /login", sessionId: "sess-claude" })).status).toBeLessThan(300);
+    expect(await session(id)).toBe("sess-claude");
+    // Another setting leaves the conversation where it is.
+    expect((await appCall(s, tom, "PATCH", `/v1/app/routines/${id}`, { bot: { ...HOST, report: "every_run" } })).status).toBe(200);
+    expect(await session(id)).toBe("sess-claude");
+    expect((await appCall(s, tom, "PATCH", `/v1/app/routines/${id}`, { bot: { ...HOST, runtime: "codex" } })).status).toBe(200);
+    expect(await session(id)).toBeNull();
+  });
 });

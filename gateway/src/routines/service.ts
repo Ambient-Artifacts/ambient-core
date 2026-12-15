@@ -13,7 +13,7 @@ import { createHash, randomBytes, randomInt } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { BotInput, ModelChoice, RoutineSchedule, botLook, botSettings, modelRuntime, botState, describeSchedule, nextRun, onCalendar, storedModel, unseenNews, type BotColor, type BotSettings, type BotShape, type BotState, type BotWear } from "@brain/spec";
+import { BOT_DEFAULTS, BotInput, ModelChoice, RoutineSchedule, botLook, botSettings, modelRuntime, botState, describeSchedule, nextRun, onCalendar, storedModel, unseenNews, type BotColor, type BotSettings, type BotShape, type BotState, type BotWear } from "@brain/spec";
 import { MESSAGE_PURPOSE, claudeFix, claudeLimit, limitNote, openaiProblem, openMessage, resultHash, sealMessage, type ClaudeFix, type MessageBody } from "../bots/messages.ts";
 import { api, type Control } from "../control.ts";
 import { sha256Hex } from "../crypto.ts";
@@ -782,6 +782,12 @@ export class RoutineService {
     // Every routine is a bot (docs/bots.md, "Loops are bots"): one made without bot settings gets
     // a new bot's defaults.
     if (!input.bot) input = { ...input, bot: {} };
+    // Nobody chose what runs it: Codex on a computer where only Codex is signed in (a Claude Code
+    // bot there fails its first run with "Not logged in"). A model or a browser says Claude Code.
+    if (input.bot && input.bot.runtime === undefined && !input.bot.model && !input.bot.browser) {
+      const runtime = defaultRuntime(await this.newBotComputer(actor, input.team ?? null, hostId));
+      if (runtime !== BOT_DEFAULTS.runtime) input = { ...input, bot: { ...input.bot, runtime } };
+    }
     // A bot of one's own without a computer would only ever sit there asleep: Convex gives it
     // its owner's only computer or their team's, or refuses it (bot_needs_computer).
     if (!team && hostId === null) throw refused("bot_needs_computer");
@@ -807,6 +813,18 @@ export class RoutineService {
     // books its wake-ups. One with a schedule waits for it.
     if (input.bot && input.schedule.every === "needed" && (input.enabled ?? true)) await this.firstRun(owner, String(out.routine.id));
     return this.get(actor, String(out.routine.id));
+  }
+
+  /**
+   * The computer a new bot will run on, as far as the gateway can tell before it's made: its
+   * team's, the one named, or its owner's only ready one. Undefined when Convex picks among several.
+   */
+  private async newBotComputer(actor: Actor, team: string | null, hostId: string | null | undefined): Promise<Computer | undefined> {
+    const { computers } = await this.list(actor);
+    if (team) return computers.find((c) => c.team?.slug === team);
+    if (hostId) return computers.find((c) => c.id === hostId);
+    const own = computers.filter((c) => !c.team && c.ready);
+    return own.length === 1 ? own[0] : undefined;
   }
 
   /** A bot without a schedule's first run, at once: it plans its work and books its wake-ups. */
@@ -1565,6 +1583,20 @@ export function loadInstaller(dir: string, origin: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** Whether Codex can run on a computer: it's signed in there, or a stored OpenAI key is in use. */
+export function codexReady(c: Pick<Computer, "openaiAccount"> | undefined): boolean {
+  const a = c?.openaiAccount;
+  return Boolean(a && (a.signedIn === "chatgpt" || a.signedIn === "api_key" || (a.use === "key" && a.key)));
+}
+
+/**
+ * What a new bot runs on when nobody chose: Claude Code, or Codex on a computer where Codex is
+ * signed in and Claude Code is known not to be. Not known (null) counts as Claude Code.
+ */
+export function defaultRuntime(c: Pick<Computer, "openaiAccount" | "claudeSignedIn"> | undefined): BotSettings["runtime"] {
+  return c && c.claudeSignedIn === false && codexReady(c) ? "codex" : BOT_DEFAULTS.runtime;
 }
 
 /** A bot's own model must be its runtime's (a Claude model can't run in Codex, nor the other way). */

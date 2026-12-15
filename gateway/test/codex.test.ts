@@ -4,6 +4,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { BotInput, botSettings, modelRuntime } from "@brain/spec";
 import { claudeFix, openaiProblem } from "../src/bots/messages.ts";
+import { codexReady, defaultRuntime } from "../src/routines/service.ts";
 import { appCall, mcpClient, signIn, startStack, text, type AppSession, type Stack } from "./helpers.ts";
 
 const daily = { every: "day", time: "09:00", timezone: "Europe/Vienna" };
@@ -61,6 +62,36 @@ describe("a bot's runtime and model", () => {
     expect(wrong.json.error).toBe("model_runtime");
     // A computer's default model is Claude Code's.
     expect((await call("PUT", `/v1/app/computers/${computerId}/model`, { model: "gpt-5.5" })).json.error).toBe("claude_model_only");
+  });
+});
+
+describe("what a new bot runs on when nobody chose", () => {
+  const computerOf = (claudeSignedIn: boolean | null, signedIn: "chatgpt" | "api_key" | "none" | null, key = false) => ({ claudeSignedIn, openaiAccount: { use: key ? ("key" as const) : ("plan" as const), key: key ? { by: "Lena", at: 1 } : null, signedIn } });
+
+  it("is Codex only where Codex is signed in and Claude Code is known not to be", () => {
+    expect(defaultRuntime(computerOf(false, "chatgpt"))).toBe("codex");
+    expect(defaultRuntime(computerOf(false, "none", true))).toBe("codex");
+    expect(defaultRuntime(computerOf(false, "none"))).toBe("claude-code");
+    expect(defaultRuntime(computerOf(true, "chatgpt"))).toBe("claude-code");
+    // Not known yet (an older runner, or no sync since the gateway started): as before.
+    expect(defaultRuntime(computerOf(null, "chatgpt"))).toBe("claude-code");
+    expect(defaultRuntime(undefined)).toBe("claude-code");
+    expect(codexReady(computerOf(true, "api_key"))).toBe(true);
+  });
+
+  it("makes a Codex bot on a computer with only a Codex sign-in, and keeps what was chosen", async () => {
+    const tessa = await signIn(s, "apple-tessa-codex-only", "Tessa Kern");
+    const code = String((await call("POST", "/v1/app/computers", { name: "Codex box" }, tessa)).json.code);
+    const setup = await hostCall("", "POST", "/v1/host/setup", { code, info: { ...info, codexLogin: "chatgpt", claudeSignedIn: false } });
+    const box = (setup.json.computer as { id: string }).id;
+    const make = async (bot?: Record<string, unknown>) => ((await call("POST", "/v1/app/routines", { name: "Helper", prompt: "Help.", schedule: daily, computer: box, ...(bot ? { bot } : {}) }, tessa)).json.routine as { bot: { runtime: string } }).bot.runtime;
+    expect(await make()).toBe("codex");
+    expect(await make({ report: "every_run" })).toBe("codex");
+    expect(await make({ runtime: "claude-code" })).toBe("claude-code");
+    expect(await make({ model: { model: "claude-opus-5-5" } })).toBe("claude-code");
+    // Claude signs in there: new bots are Claude Code's again.
+    await hostCall(String(setup.json.token), "POST", "/v1/host/sync", { info: { ...info, codexLogin: "chatgpt", claudeSignedIn: true } });
+    expect(await make()).toBe("claude-code");
   });
 });
 

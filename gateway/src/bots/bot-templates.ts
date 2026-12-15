@@ -6,7 +6,7 @@ import type { Owner } from "../routines/keys.ts";
 import { z } from "zod";
 import { TEMPLATE_ROLE } from "./github-apps.ts";
 import { BotInput, type BotColor, type BotFace, type BotWear, type RoutineSchedule } from "@brain/spec";
-import { RoutineError, type Actor, type Routine, type RoutineService } from "../routines/service.ts";
+import { RoutineError, codexReady, defaultRuntime, type Actor, type Routine, type RoutineService } from "../routines/service.ts";
 import type { Author, BotFolder } from "./folder.ts";
 import type { GitHubEvents, WatchMode } from "./github.ts";
 import type { BotLearning } from "./learning.ts";
@@ -38,7 +38,7 @@ export interface BotTemplate {
   category: "engineering" | "quality" | "monitoring" | "knowledge";
   /** Services it works through (ids from the service catalog, mcp-catalog.ts); the person connects and grants them. */
   connections?: string[];
-  /** "auto": Codex when the computer has a Codex sign-in (a second model's eyes), else Claude Code. */
+  /** "auto": Codex when the computer has a Codex sign-in (a second model's eyes). Otherwise Claude Code, or Codex where only Codex is signed in. */
   runtime: "claude-code" | "auto";
   github: WatchMode[];
   secrets: { name: string; why: string }[];
@@ -421,8 +421,8 @@ export async function createFromTemplate(
   const { computers } = await d.routines.list(actor);
   const team = input.team ?? null;
   const target = team ? computers.find((c) => c.team?.slug === team) : input.computer ? computers.find((c) => c.id === input.computer || c.name.toLowerCase() === input.computer!.toLowerCase()) : computers.filter((c) => !c.team && c.ready).length === 1 ? computers.find((c) => !c.team && c.ready) : undefined;
-  const codex = target?.openaiAccount && (target.openaiAccount.signedIn === "chatgpt" || target.openaiAccount.signedIn === "api_key" || (target.openaiAccount.use === "key" && target.openaiAccount.key));
-  const runtime = t.runtime === "auto" && codex ? "codex" : "claude-code";
+  // "auto" takes Codex wherever it's signed in; any other template only where Claude Code isn't.
+  const runtime = t.runtime === "auto" && codexReady(target) ? "codex" : defaultRuntime(target);
   const bot: BotInput = { face: input.look?.face ?? t.face, color: input.look?.color ?? t.color, wear: input.look?.wear ?? t.wear, runtime, isolation: "container", secrets: t.secrets.map((s) => s.name), report: t.report, delegate: t.delegate } as BotInput;
   const routine = await d.routines.create(
     actor,
