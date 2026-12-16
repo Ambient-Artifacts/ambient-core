@@ -51,6 +51,12 @@ export interface GatewayConfig {
   /** Sign in with Google: the apps' OAuth client ids in Google Cloud (the first is the one the apps use). */
   googleClientIds?: string[];
   /**
+   * Gmail, Google Calendar and Google Drive under Connections: Ambient's Google OAuth client of
+   * type Web application (not the apps' sign-in client). Optional: without it those services
+   * aren't offered.
+   */
+  googleServices?: { clientId: string; clientSecret: string };
+  /**
    * "Connect Microsoft 365": Ambient's own multi-tenant Microsoft app (a confidential client of
    * its own, not the apps' sign-in app) and its credential. Optional: without it, teams connect
    * their own Entra app.
@@ -149,6 +155,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
     appUpdateUrl: env.BRAIN_APP_UPDATE_URL || undefined,
     microsoftClientIds: env.BRAIN_MICROSOFT_CLIENT_IDS?.split(",").map((s) => s.trim()).filter(Boolean),
     googleClientIds: env.BRAIN_GOOGLE_CLIENT_IDS?.split(",").map((s) => s.trim()).filter(Boolean),
+    googleServices: loadGoogleServices(env),
     microsoftConnect: loadMicrosoftConnect(env),
     adminCodes: env.BRAIN_ADMIN_CODES === "true",
     signups: parseSignups(env.BRAIN_SIGNUPS),
@@ -169,6 +176,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
           }
         : undefined,
   };
+}
+
+/** Ambient's Google client for Gmail, Calendar and Drive, when both settings are there (one without the other is a mistake: said at start). */
+export function loadGoogleServices(env: Record<string, string | undefined>): { clientId: string; clientSecret: string } | undefined {
+  const clientId = env.BRAIN_GOOGLE_SERVICES_CLIENT_ID?.trim();
+  const clientSecret = env.BRAIN_GOOGLE_SERVICES_SECRET?.trim();
+  if (!clientId && !clientSecret) return undefined;
+  if (!clientId || !clientSecret) throw new Error("BRAIN_GOOGLE_SERVICES_CLIENT_ID and BRAIN_GOOGLE_SERVICES_SECRET go together");
+  return { clientId, clientSecret };
 }
 
 /** Ambient's GitHub App, when all four settings are there (a half-set App is a mistake: said at start). */

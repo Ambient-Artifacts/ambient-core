@@ -24,7 +24,7 @@ import { randomBytes } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { auth, discoverOAuthServerInfo, extractWWWAuthenticateParams, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
-import { CATALOG, CATEGORIES, type CatalogEntry } from "./mcp-catalog.ts";
+import { CATALOG, CATEGORIES, type CatalogEntry, type RegisteredApp } from "./mcp-catalog.ts";
 import type { OAuthClientInformationMixed, OAuthClientMetadata, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { isPrivateAddress } from "@brain/wiki";
 import { api, type Control } from "../control.ts";
@@ -92,9 +92,26 @@ interface SignInState {
   /** How Ambient shows the service who it is at the token endpoint: "none" where the service takes clients without a secret, else with the secret it gave. */
   method?: string;
   client?: OAuthClientInformationMixed;
+  /** Ambient's app registered by hand at the service (Google), in place of `client`: its id and secret stay in the server's configuration. */
+  app?: RegisteredApp;
   tokens?: OAuthTokens;
   verifier?: string;
 }
+
+/** An app Ambient registered by hand at a service: its client, and what its sign-in page needs besides. */
+export interface AppClient {
+  clientId: string;
+  clientSecret: string;
+}
+
+/**
+ * What a registered app's sign-in page is asked for besides the usual: Google gives a token to
+ * renew the sign-in with only when asked for offline access, and again on a later sign-in only
+ * when the person is asked to allow it again.
+ */
+const APP_AUTH_PARAMS: Record<RegisteredApp, Record<string, string>> = {
+  google: { access_type: "offline", prompt: "consent" },
+};
 
 /** A sign-in on its way: what it will connect (or which connection it renews), until the person is sent back. */
 interface Pending extends SignInState {
@@ -169,7 +186,7 @@ class SignIn implements OAuthClientProvider {
 
   constructor(
     private box: SignInState,
-    private o: { redirectUrl: string; state?: string; interactive: boolean; save: () => Promise<void> },
+    private o: { redirectUrl: string; state?: string; interactive: boolean; save: () => Promise<void>; app?: { client: OAuthClientInformationMixed; authParams: Record<string, string> } },
   ) {}
 
   get redirectUrl(): string {
@@ -185,10 +202,12 @@ class SignIn implements OAuthClientProvider {
   }
 
   clientInformation(): OAuthClientInformationMixed | undefined {
-    return this.box.client;
+    return this.o.app?.client ?? this.box.client;
   }
 
   async saveClientInformation(client: OAuthClientInformationMixed): Promise<void> {
+    // A registered app's client is never kept with a sign-in.
+    if (this.o.app) return;
     this.box.client = client;
     await this.o.save();
   }
@@ -205,6 +224,7 @@ class SignIn implements OAuthClientProvider {
 
   redirectToAuthorization(url: URL): void {
     if (!this.o.interactive) throw new McpConnectionError("signin_required", "The sign-in at this service ran out. Sign in again under Connections.", 409);
+    for (const [k, v] of Object.entries(this.o.app?.authParams ?? {})) url.searchParams.set(k, v);
     this.link = url;
   }
 
@@ -228,6 +248,8 @@ export class McpConnections {
       fetchImpl?: typeof fetch;
       /** Tests: a stand-in server on 127.0.0.1, and http. */
       allowLocal?: boolean;
+      /** Ambient's apps registered by hand at services (Google): a catalogue entry that needs one that isn't here isn't offered. */
+      apps?: Partial<Record<RegisteredApp, AppClient>>;
       /** Tests: the catalogue (mcp-catalog.ts otherwise). */
       catalog?: CatalogEntry[];
       /** Tests: how a name is looked up (the system's resolver otherwise). */
@@ -379,11 +401,25 @@ export class McpConnections {
     };
   }
 
+  /** A registered app as the SDK's client (with its secret, sent in the token request's body), or undefined when it isn't set up here. */
+  private app(app: RegisteredApp | undefined): { client: OAuthClientInformationMixed; authParams: Record<string, string> } | undefined {
+    const a = app ? this.d.apps?.[app] : undefined;
+    if (!app || !a) return undefined;
+    return { client: { client_id: a.clientId, client_secret: a.clientSecret, token_endpoint_auth_method: "client_secret_post", redirect_uris: [this.redirectUrl] }, authParams: APP_AUTH_PARAMS[app] };
+  }
+
+  /** The app a sign-in was made with, or an error saying it isn't set up on this server (anymore). */
+  private needApp(app: RegisteredApp): { client: OAuthClientInformationMixed; authParams: Record<string, string> } {
+    const out = this.app(app);
+    if (!out) throw new McpConnectionError("not_offered", "This server isn't set up to connect that service.", 404);
+    return out;
+  }
+
   private async client(c: Pick<Stored, "url" | "key" | "header" | "oauth">, save: () => Promise<void> = async () => undefined): Promise<Client> {
     const url = await this.checkUrl(c.url);
     const headers: Record<string, string> = c.key ? (c.header ? { [c.header]: c.key } : { authorization: `Bearer ${c.key}` }) : {};
     // Signed in at the service: the SDK sends the token, renews it when it ran out (and `save` keeps the new one).
-    const authProvider = c.oauth ? new SignIn(c.oauth, { redirectUrl: this.redirectUrl, interactive: false, save }) : undefined;
+    const authProvider = c.oauth ? new SignIn(c.oauth, { redirectUrl: this.redirectUrl, interactive: false, save, ...(c.oauth.app ? { app: this.needApp(c.oauth.app) } : {}) }) : undefined;
     const transport = new StreamableHTTPClientTransport(url, { requestInit: { headers }, fetch: this.guarded(), ...(authProvider ? { authProvider } : {}) });
     const client = new Client({ name: "ambient", version: "1.0.0" });
     await client.connect(transport, { timeout: CONNECT_TIMEOUT_MS });
@@ -424,8 +460,9 @@ export class McpConnections {
     return (await this.all(owner)).map(view);
   }
 
+  /** The catalogue, without the services whose registered app isn't set up on this server. */
   private get entries(): CatalogEntry[] {
-    return this.d.catalog ?? CATALOG;
+    return (this.d.catalog ?? CATALOG).filter((x) => !x.app || this.app(x.app));
   }
 
   /**
@@ -469,6 +506,9 @@ export class McpConnections {
     if (header && !/^[A-Za-z0-9-]{1,64}$/.test(header)) throw new McpConnectionError("bad_request", "That isn't a header's name.");
     const existing = await this.all(owner);
     if (existing.length >= 50) throw new McpConnectionError("too_many", "That's 50 connections; remove one first.");
+    // A service signed in to with Ambient's own app: straight to its sign-in page. (Google's
+    // servers list their tools to anyone, so asking for them first would "connect" with no sign-in.)
+    if (entry?.app) return { signIn: { url: await this.beginSignIn(owner, { name, url, catalog: entry.id, app: entry.app, ...(entry.scope ? { scope: entry.scope } : {}) }) } };
     const slug = await this.freeSlug(owner, name);
     let tools: McpTool[];
     try {
@@ -503,9 +543,10 @@ export class McpConnections {
    * lets clients do that, and returns the link to its sign-in page. What's needed to finish is
    * kept by `state` for half an hour. Throws when the service offers no such sign-in.
    */
-  private async beginSignIn(owner: Owner, what: { name: string; url: string; connectionId?: string; catalog?: string; client?: OAuthClientInformationMixed; method?: string }): Promise<string> {
-    const pending: Pending = { state: randomBytes(24).toString("base64url"), name: what.name, url: what.url, ...(what.connectionId ? { connectionId: what.connectionId } : {}), ...(what.catalog ? { catalog: what.catalog } : {}), ...(what.client ? { client: what.client } : {}), ...(what.method ? { method: what.method } : {}), exp: this.now() + PENDING_TTL_MS };
-    const provider = new SignIn(pending, { redirectUrl: this.redirectUrl, state: pending.state, interactive: true, save: async () => undefined });
+  private async beginSignIn(owner: Owner, what: { name: string; url: string; connectionId?: string; catalog?: string; client?: OAuthClientInformationMixed; method?: string; app?: RegisteredApp; scope?: string }): Promise<string> {
+    const app = what.app ? this.needApp(what.app) : undefined;
+    const pending: Pending = { state: randomBytes(24).toString("base64url"), name: what.name, url: what.url, ...(what.connectionId ? { connectionId: what.connectionId } : {}), ...(what.catalog ? { catalog: what.catalog } : {}), ...(what.app ? { app: what.app, method: "client_secret_post" } : what.client ? { client: what.client } : {}), ...(what.method && !what.app ? { method: what.method } : {}), exp: this.now() + PENDING_TTL_MS };
+    const provider = new SignIn(pending, { redirectUrl: this.redirectUrl, state: pending.state, interactive: true, save: async () => undefined, ...(app ? { app } : {}) });
     // What the server says when it turns a request away: where its sign-in is described, and
     // which permissions to ask for (Notion: "default", Linear: "read write").
     const hint = await this.guarded()(what.url, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }), signal: AbortSignal.timeout(CONNECT_TIMEOUT_MS) })
@@ -518,7 +559,7 @@ export class McpConnections {
       const methods = info?.authorizationServerMetadata?.token_endpoint_auth_methods_supported;
       pending.method = !methods || methods.includes("none") ? "none" : methods.includes("client_secret_post") ? "client_secret_post" : "client_secret_basic";
     }
-    const result = await auth(provider, { serverUrl: what.url, fetchFn: this.guarded(), ...(hint.resourceMetadataUrl ? { resourceMetadataUrl: hint.resourceMetadataUrl } : {}), ...(hint.scope ? { scope: hint.scope } : {}) });
+    const result = await auth(provider, { serverUrl: what.url, fetchFn: this.guarded(), ...(hint.resourceMetadataUrl ? { resourceMetadataUrl: hint.resourceMetadataUrl } : {}), ...(what.scope || hint.scope ? { scope: what.scope || hint.scope } : {}) });
     if (result !== "REDIRECT" || !provider.link) throw new McpConnectionError("no_sign_in", "The service didn't offer a sign-in.", 400);
     await this.writePending(owner, pending);
     await this.setStateOwner(pending.state, owner);
@@ -529,7 +570,8 @@ export class McpConnections {
   async signInAgain(owner: Owner, id: string): Promise<{ url: string }> {
     const c = await this.need(owner, id);
     if (!c.oauth) throw new McpConnectionError("not_a_sign_in", `${c.name} is connected with a key, not a sign-in.`, 400);
-    return { url: await this.beginSignIn(owner, { name: c.name, url: c.url, connectionId: c.id, ...(c.oauth.client ? { client: c.oauth.client } : {}), ...(c.oauth.method ? { method: c.oauth.method } : {}) }) };
+    const entry = c.oauth.app ? (this.d.catalog ?? CATALOG).find((x) => x.id === c.catalog) : undefined;
+    return { url: await this.beginSignIn(owner, { name: c.name, url: c.url, connectionId: c.id, ...(c.oauth.app ? { app: c.oauth.app, ...(entry?.scope ? { scope: entry.scope } : {}) } : {}), ...(c.oauth.client ? { client: c.oauth.client } : {}), ...(c.oauth.method ? { method: c.oauth.method } : {}) }) };
   }
 
   /**
@@ -544,15 +586,16 @@ export class McpConnections {
     // Used once, whatever comes of it.
     await this.setStateOwner(state, null);
     await this.writePending(owner, pending, true);
-    const box: SignInState = { ...(pending.method ? { method: pending.method } : {}), ...(pending.client ? { client: pending.client } : {}), ...(pending.verifier ? { verifier: pending.verifier } : {}) };
-    const provider = new SignIn(box, { redirectUrl: this.redirectUrl, state, interactive: false, save: async () => undefined });
+    const box: SignInState = { ...(pending.method ? { method: pending.method } : {}), ...(pending.client ? { client: pending.client } : {}), ...(pending.app ? { app: pending.app } : {}), ...(pending.verifier ? { verifier: pending.verifier } : {}) };
+    const app = pending.app ? this.needApp(pending.app) : undefined;
+    const provider = new SignIn(box, { redirectUrl: this.redirectUrl, state, interactive: false, save: async () => undefined, ...(app ? { app } : {}) });
     try {
       const result = await auth(provider, { serverUrl: pending.url, authorizationCode: code, fetchFn: this.guarded() });
       if (result !== "AUTHORIZED" || !box.tokens) throw new Error("no sign-in came back");
     } catch (err) {
       throw new McpConnectionError("sign_in_failed", `The service didn't complete the sign-in: ${(err as Error).message.slice(0, 200)}.`, 400);
     }
-    const oauth: SignInState = { ...(box.method ? { method: box.method } : {}), ...(box.client ? { client: box.client } : {}), tokens: box.tokens };
+    const oauth: SignInState = { ...(box.method ? { method: box.method } : {}), ...(box.client ? { client: box.client } : {}), ...(box.app ? { app: box.app } : {}), tokens: box.tokens };
     const now = this.now();
     const before = pending.connectionId ? await this.read(owner, pending.connectionId) : null;
     const base: Stored = before?.id

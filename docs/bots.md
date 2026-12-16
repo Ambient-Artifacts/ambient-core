@@ -1559,9 +1559,15 @@ a bot's run ──▶ POST /v1/bot/mcp/:id (its run token) ──▶ the gateway
   service (`signIn: "key"`, with `key: { url, help }`: where to make it and what to give it).
   GitHub is one of those (`api.githubcopilot.com/mcp/` with a fine-grained token): that's how Amb
   gets GitHub, since the bots' GitHub App tokens are only for bot runs. Connecting one without a
-  token answers 400 `needs_key` with where to make it; nothing is tried at the service. Services
-  that want an app registered by hand and take no personal token (Asana, HubSpot, Slack, Box)
-  aren't there. A connection remembers its entry (`catalog`),
+  token answers 400 `needs_key` with where to make it; nothing is tried at the service. Gmail,
+  Google Calendar and Google Drive (Google's own MCP servers, `*mcp.googleapis.com/mcp/v1`) take
+  only an app registered by hand: their entries name it (`app: "google"`) and the permissions to
+  ask for (`scope`), Ambient signs in with its Google client from the server's configuration
+  (`BRAIN_GOOGLE_SERVICES_*`, [configuration.md](configuration.md)), asking Google for offline
+  access so the sign-in renews, and keeps only the tokens with the connection, never the client's
+  secret. Where that client isn't set up, those entries aren't offered. Other services that want
+  an app registered by hand and take no personal token (Asana, HubSpot, Slack, Box) aren't
+  there. A connection remembers its entry (`catalog`),
   which is how the app finds its logo; the app holds the logos, by id. Asking for a service that's
   connected gives that connection back, never a second one.
 - **Clients with a secret.** Most services take Ambient as a client without a secret. Where the
