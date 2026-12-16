@@ -165,3 +165,9 @@ export interface ThreadMessage {
   text: string;
   at: number;
 }
+
+/** What a thread is about, in a few words (its first message). */
+export function snippet(text: string, max = 48): string {
+  const t = text.replace(/\s+/g, " ").trim();
+  return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t || "a thread";
+}

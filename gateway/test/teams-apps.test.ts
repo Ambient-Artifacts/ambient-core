@@ -72,7 +72,7 @@ const microsoft: typeof fetch = async (input, init) => {
     if (method === "DELETE") return json(200, {});
     return json(404, { error: { code: "NotFound" } });
   }
-  if (url.hostname === "graph.microsoft.com" && auth === "Bearer bot-token" && url.pathname.includes("/messages/root-9")) {
+  if (url.hostname === "graph.microsoft.com" && auth === "Bearer bot-token" && /\/messages\/root-[89]/.test(url.pathname)) {
     // The bot's own app reads its channel's thread (resource-specific consent).
     if (url.pathname.endsWith("/replies")) {
       return json(200, { value: [
@@ -441,6 +441,100 @@ describe("a bot's own Teams app", () => {
     expect(Buffer.from(await got.arrayBuffer()).equals(PDF)).toBe(true);
     expect((await fetch(link.replace(/files\/[^.]+/, "files/forged"))).status).toBe(404);
     await hostCall(host, "POST", `/v1/host/runs/${start.run.id}`, { status: "succeeded", summary: "" });
+    await s.folders.teams!.idle();
+  });
+
+  it("pinned: a mention in a thread reaches the bot with the thread so far, in that thread's lane, with its card", async () => {
+    await send(activity({ id: "pin-thr", text: "<at>Chatty</at> and now?", conversation: { id: "19:chan@thread.tacv2;messageid=root-9", conversationType: "channel", tenantId: TENANT }, entities: [{ type: "mention", mentioned: { id: `28:${BOT_APP}` } }], channelData: { tenant: { id: TENANT }, team: { id: "19:team@thread.tacv2", name: "Engineering", aadGroupId: "group-1" }, channel: { id: "19:chan@thread.tacv2", name: "anomalies" } } }));
+    const thread = (await call("GET", `/v1/app/routines/${bot}/thread`)).json.messages as { author: string | null; text: string; lane: string | null; place: unknown }[];
+    const m = thread.filter((x) => x.author === "Teams").at(-1)!;
+    expect({ text: m.text, lane: m.lane, place: m.place }).toMatchInlineSnapshot(`
+      {
+        "lane": "teams:19:chan@thread.tacv2;messageid=root-9",
+        "place": {
+          "label": "Engineering › anomalies › Weihnachtsgeschenke: please check the list",
+          "url": "https://teams.microsoft.com/l/message/19%3Achan%40thread.tacv2/root-9?tenantId=aaaaaaaa-0000-0000-0000-000000000001&groupId=group-1&parentMessageId=root-9",
+        },
+        "text": "Lena Vogel (your owner) wrote to you on Microsoft Teams (in Engineering › anomalies): and now?
+
+      The thread so far (oldest first):
+      - Klaus Example: Weihnachtsgeschenke: please check the list
+      - you: I counted 96 rows.
+      - Sonja Example: the total is 35, the list has 60
+      - Lena Vogel: which is right?
+
+      (Your answer goes back to that Teams thread on its own. Write like a colleague in chat: short, a few lines at most, one message. No headings, no apologies or explanations of your setup unless asked; ask one question if you need something.)",
+      }
+    `);
+    const drain = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string } };
+    await hostCall(host, "POST", `/v1/host/runs/${drain.run.id}`, { status: "succeeded", summary: "" });
+    await s.folders.teams!.idle();
+  });
+
+  it("pinned: the next mention in that thread resumes its session, with only what's new", async () => {
+    const mention = (id: string, text: string) => activity({ id, text: `<at>Chatty</at> ${text}`, conversation: { id: "19:chan@thread.tacv2;messageid=root-8", conversationType: "channel", tenantId: TENANT }, entities: [{ type: "mention", mentioned: { id: `28:${BOT_APP}` } }], channelData: { tenant: { id: TENANT }, team: { id: "19:team@thread.tacv2", name: "Engineering", aadGroupId: "group-1" }, channel: { id: "19:chan@thread.tacv2", name: "anomalies" } } });
+    await send(mention("pin-lane-1", "and the totals?"));
+    let start = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string }; resume: { sessionId: string | null; message: string } | null };
+    await hostCall(host, "POST", `/v1/host/runs/${start.run.id}`, { status: "succeeded", summary: "Totals look right.", sessionId: "teams-thread-1" });
+    await s.folders.teams!.idle();
+    await send(mention("pin-lane-2", "thanks, and March?"));
+    start = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as typeof start;
+    expect({ sessionId: start.resume?.sessionId, message: start.resume?.message?.replace(/It's now [^,]+, \d\d:\d\d in /, "It's now <time> in ") }).toMatchInlineSnapshot(`
+      {
+        "message": "Lena Vogel (your owner) wrote to you on Microsoft Teams (in Engineering › anomalies): thanks, and March?
+
+      (Your answer goes back to that Teams thread on its own. Write like a colleague in chat: short, a few lines at most, one message. No headings, no apologies or explanations of your setup unless asked; ask one question if you need something.)
+
+      It's now <time> in Europe/Vienna, where your wake-ups' times are. You have no wake-ups booked.",
+        "sessionId": "teams-thread-1",
+      }
+    `);
+    await hostCall(host, "POST", `/v1/host/runs/${start.run.id}`, { status: "succeeded", summary: "March too.", sessionId: "teams-thread-1" });
+    await s.folders.teams!.idle();
+  });
+
+  it("pinned: a direct message reaches the bot in its main lane, with no card", async () => {
+    await send(activity({ id: "pin-dm", text: "<p>status?</p>" }));
+    const thread = (await call("GET", `/v1/app/routines/${bot}/thread`)).json.messages as { author: string | null; text: string; lane: string | null; place: unknown }[];
+    const m = thread.filter((x) => x.author === "Teams").at(-1)!;
+    expect({ text: m.text, lane: m.lane, place: m.place }).toMatchInlineSnapshot(`
+      {
+        "lane": null,
+        "place": null,
+        "text": "Lena Vogel (your owner) wrote to you on Microsoft Teams (in a direct message): status?
+
+      (Your answer goes back to that Teams thread on its own. Write like a colleague in chat: short, a few lines at most, one message. No headings, no apologies or explanations of your setup unless asked; ask one question if you need something.)",
+      }
+    `);
+    const drain = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string } };
+    await hostCall(host, "POST", `/v1/host/runs/${drain.run.id}`, { status: "succeeded", summary: "" });
+    await s.folders.teams!.idle();
+  });
+
+  it("pinned: a paused bot says so in the thread", async () => {
+    expect((await call("PATCH", `/v1/app/routines/${bot}`, { enabled: false })).status).toBe(200);
+    sent = [];
+    updated = [];
+    await send(activity({ id: "pin-paused", text: "<at>Chatty</at> you there?", conversation: { id: "19:chan@thread.tacv2", conversationType: "channel", tenantId: TENANT }, entities: [{ type: "mention", mentioned: { id: `28:${BOT_APP}` } }], channelData: { tenant: { id: TENANT }, team: { id: "19:team@thread.tacv2", name: "Engineering" }, channel: { id: "19:chan@thread.tacv2", name: "anomalies" } } }));
+    expect({ sent, updated }).toMatchInlineSnapshot(`
+      {
+        "sent": [
+          {
+            "body": {
+              "text": "I'm paused in Ambient right now, so I won't get to this until I'm switched back on.",
+              "textFormat": "markdown",
+              "type": "message",
+            },
+            "conv": "19:chan@thread.tacv2;messageid=pin-paused",
+          },
+        ],
+        "updated": [],
+      }
+    `);
+    expect((await call("PATCH", `/v1/app/routines/${bot}`, { enabled: true })).status).toBe(200);
+    // Switched back on, its next run takes the message ("until I'm switched back on").
+    const drain = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string } };
+    await hostCall(host, "POST", `/v1/host/runs/${drain.run.id}`, { status: "succeeded", summary: "Back." });
     await s.folders.teams!.idle();
   });
 

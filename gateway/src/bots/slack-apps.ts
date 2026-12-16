@@ -23,14 +23,13 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { api, type Control } from "../control.ts";
 import type { MasterKey } from "../crypto.ts";
 import type { Owner, RoutineKeys } from "../routines/keys.ts";
-import { sealMessage } from "./messages.ts";
-import type { Attachments, FileRef } from "./attachments.ts";
+import type { Attachments } from "./attachments.ts";
 import { download, leftLine, takeFiles, threadSoFar, THREAD_MAX, type OfferedFile, type ThreadMessage } from "../channels/channel-files.ts";
 import { AMB, forAmb, type AmbDoorDeps } from "../channels/amb-doors.ts";
-import { answerInTeamChannel } from "../channels/router.ts";
+import { answerInTeamChannel, messageBot } from "../channels/router.ts";
 import type { AmbChannel, OutFile } from "../channels/reach.ts";
 import { onlyLine, type BotAskers } from "./askers.ts";
-import { alreadyPosted, CHAT_STYLE, remember } from "./chat-style.ts";
+import { alreadyPosted, remember } from "./chat-style.ts";
 
 const WORKSPACE = "slack:workspace";
 const APP = "slack:app";
@@ -641,45 +640,42 @@ export class SlackApps {
     const who = isOwner ? `${person.name} (your owner)` : person.name;
     const channelName = dm ? undefined : app.channels?.find((c) => c.id === e.channel)?.name;
     const where = dm ? "in a direct message" : underOwnPost ? `in the thread under your post${channelName ? ` in #${channelName}` : ""}` : channelName ? `in #${channelName}` : "in a channel";
-    // Its files, kept in its thread like a file sent from the app: its run gets them on disk.
     const canRead = SlackApps.canFiles(app);
     const token = app.botToken;
-    const { files: incoming, left } = await takeFiles(
-      offered.map((f): OfferedFile => ({
+    const channel = e.channel;
+    // The rest is every platform's (channels/router.ts).
+    await messageBot(this.d, owner, routineId, {
+      kind: "slack",
+      words: { platform: "Slack", author: "Slack", thread: "Slack thread" },
+      readThread: async () => (e.thread_ts && e.thread_ts !== e.ts ? this.threadMessages(app, channel, e.thread_ts, e.ts!) : []),
+      reply: (said) => this.post(token, channel, thread, said, true),
+      rememberReply: async () => {
+        await this.replies(owner, routineId, (r) => {
+          const now = this.now();
+          // Old ones nobody answered go; the newest stay.
+          const kept = r.targets.filter((t) => now - t.at <= REPLY_FOR_MS && !(t.channel === channel && t.ts === thread && !t.runId));
+          return { ...r, targets: [...kept, { channel, ts: thread, at: now }].slice(-TARGETS_MAX) };
+        });
+      },
+      seen: () => void this.call("reactions.add", token, { channel, timestamp: e.ts, name: "eyes" }).catch(() => undefined),
+      place: async (about) => {
+        const link = await this.call<{ permalink?: string }>("chat.getPermalink", token, { channel, message_ts: thread }, { form: true }).catch(() => null);
+        return { label: `${channelName ? `#${channelName}` : "Slack"} › ${about}`, ...(link?.ok && link.permalink ? { url: link.permalink } : {}) };
+      },
+    }, {
+      who,
+      where,
+      text: text ? slackToPlain(text) : undefined,
+      offered: offered.map((f): OfferedFile => ({
         name: f.name ?? f.title ?? "file",
         type: f.mimetype,
         size: f.size,
         fetch: canRead && (f.url_private_download ?? f.url_private) ? () => download(this.d.fetchImpl ?? fetch, (f.url_private_download ?? f.url_private)!, { authorization: `Bearer ${token}` }) : null,
         why: canRead ? "Slack gave no link to it" : "this bot's Slack app may not open files yet; its owner taps Allow again on its Slack page in Ambient",
       })),
-    );
-    const files: FileRef[] = incoming.length && this.d.attachments ? await this.d.attachments.save(owner, { routineId }, incoming) : [];
-    const said = text ? slackToPlain(text) : `sent ${files.length === 1 ? "a file" : "files"}`;
-    // A channel thread is a lane of its own (a DM is the main lane): resumed when it writes again,
-    // with only what people said there since it last answered; new, with the whole thread so far.
-    const lane = dm ? undefined : `slack:${e.channel}:${thread}`;
-    const known = lane ? await this.d.lanes?.get(owner, routineId, lane).catch(() => null) : null;
-    const earlier = e.thread_ts && e.thread_ts !== e.ts ? await this.threadMessages(app, e.channel, e.thread_ts, e.ts) : [];
-    const before = known?.session ? threadSoFar(earlier.filter((m) => m.at > (known.seen ?? 0) && m.who !== "you"), "Said in the thread since you last answered:") : threadSoFar(earlier);
-    const body = `${who} wrote to you on Slack (${where}): ${said}${leftLine(left)}${before}\n\n(Your answer goes back to that Slack thread on its own. ${CHAT_STYLE})`;
-    await this.replies(owner, routineId, (r) => {
-      const now = this.now();
-      // Old ones nobody answered go; the newest stay.
-      const kept = r.targets.filter((t) => now - t.at <= REPLY_FOR_MS && !(t.channel === e.channel && t.ts === thread && !t.runId));
-      return { ...r, targets: [...kept, { channel: e.channel!, ts: thread, at: now }].slice(-TARGETS_MAX) };
-    });
-    void this.call("reactions.add", app.botToken, { channel: e.channel, timestamp: e.ts, name: "eyes" }).catch(() => undefined);
-    // Its place, for the thread's card in the app: the channel, what the thread is about, a link.
-    let place: { label: string; url?: string } | undefined;
-    if (lane) {
-      const root = earlier[0]?.text ?? said;
-      const link = await this.call<{ permalink?: string }>("chat.getPermalink", app.botToken, { channel: e.channel, message_ts: thread }, { form: true }).catch(() => null);
-      place = { label: `${channelName ? `#${channelName}` : "Slack"} › ${snippet(root)}`, ...(link?.ok && link.permalink ? { url: link.permalink } : {}) };
-    }
-    const sealed = await sealMessage(this.d.keys, owner, { text: body, ...(files.length ? { files } : {}), ...(lane ? { lane } : {}), ...(place ? { place } : {}) });
-    const out = (await this.d.control.m(api.bots.wake, { id: routineId, iv: sealed.iv, ct: sealed.ct, authorName: "Slack", run: true, now: this.now() })) as { ok: boolean; hostId?: string | null; enabled?: boolean };
-    if (out.ok && out.enabled && out.hostId) this.d.startNow?.(String(out.hostId), routineId);
-    if (out.ok && !out.enabled) await this.post(app.botToken, e.channel, thread, "I'm paused in Ambient right now, so I won't get to this until I'm switched back on.", true);
+      // A channel thread is a lane of its own (a DM is the main lane).
+      ...(dm ? {} : { lane: `slack:${channel}:${thread}` }),
+    }, () => this.now());
   }
 
   // ---- buttons (Slack's interactivity) ----
@@ -1113,12 +1109,6 @@ interface SlackEvent {
   channel?: string;
   ts?: string;
   thread_ts?: string;
-}
-
-/** What a thread is about, in a few words (its first message). */
-export function snippet(text: string, max = 48): string {
-  const t = text.replace(/\s+/g, " ").trim();
-  return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t || "a thread";
 }
 
 /** Slack's markup in a message, as plain text for the bot (<url|label>, <#C1|name>, &amp;). */
