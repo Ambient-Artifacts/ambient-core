@@ -9,12 +9,16 @@ import type { RoutineKeys } from "../routines/keys.ts";
 
 export const NOTIFY = ["important", "never"] as const;
 export type Notify = (typeof NOTIFY)[number];
-/** Where Amb can write first: the app, or a channel (channels/reach.ts). */
-export const REACH = ["app", "imessage"] as const;
+/**
+ * Where Amb can write first: the app, or a channel (channels/reach.ts). The app's route and the
+ * MCP tool both take this list, so they can't drift apart (2026-12-15: the route took only app and
+ * imessage while the tool and the app's picker offered Slack and Teams too).
+ */
+export const REACH = ["app", "imessage", "slack", "teams"] as const;
 
 export interface AmbSettingsView {
   notify: Notify;
-  /** Where Amb writes first: "app" (a push), or a channel the person connected ("imessage"). */
+  /** Where Amb writes first: "app" (a push), or a channel the person connected ("imessage", "slack", "teams"). */
   reach: string;
   /** A browser in their chat with Amb (never on a Full root computer); off by default. */
   browser: boolean;
