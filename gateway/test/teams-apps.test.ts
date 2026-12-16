@@ -2,7 +2,8 @@
 // an admin connects the company once (sign-in, Azure subscription, resource group), a bot gets
 // its app registration, Azure Bot and Teams app in one call, a message from its owner starts a
 // run whose answer goes back to the Teams thread, and news goes to the one channel chosen.
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { TeamAmb } from "../src/bots/team-amb.ts";
 import { InboundError, type Activity } from "../src/msteams/botframework.ts";
 import { pngSize, teamsManifest, unzip, zip } from "../src/bots/teams-package.ts";
 import { teamsToPlain } from "../src/bots/teams-apps.ts";
@@ -321,6 +322,46 @@ describe("a bot's own Teams app", () => {
     expect(sent).toHaveLength(before);
   });
 
+  // Pinned for the channel refactor (team wiki product/architecture.md, "Channels"): the exact
+  // message a bot gets and every message sent to Teams. A refactor that changes these isn't a refactor.
+  it("pinned: a channel mention reaches the bot word for word, and its answer goes back exactly so", async () => {
+    sent = [];
+    updated = [];
+    await send(activity({
+      id: "root-pin",
+      text: "<at>Chatty</at> is <b>the export</b> ok? <a href=\"https://x.dev/e\">log</a>",
+      conversation: { id: "19:chan@thread.tacv2", conversationType: "channel", tenantId: TENANT },
+      entities: [{ type: "mention", mentioned: { id: `28:${BOT_APP}` } }],
+      channelData: { tenant: { id: TENANT }, team: { id: "19:team@thread.tacv2", name: "Engineering" }, channel: { id: "19:chan@thread.tacv2", name: "anomalies" } },
+    }));
+    const thread = (await call("GET", `/v1/app/routines/${bot}/thread`)).json.messages as { author: string | null; text: string }[];
+    expect(thread.filter((m) => m.author === "Teams").at(-1)!.text).toMatchInlineSnapshot(`
+      "Lena Vogel (your owner) wrote to you on Microsoft Teams (in Engineering › anomalies): is the export ok? log (https://x.dev/e)
+
+      (Your answer goes back to that Teams thread on its own. Write like a colleague in chat: short, a few lines at most, one message. No headings, no apologies or explanations of your setup unless asked; ask one question if you need something.)"
+    `);
+    const start = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string } };
+    await hostCall(host, "POST", `/v1/host/runs/${start.run.id}`, { status: "succeeded", summary: "**No**: it [failed](https://x.dev/run/7) at 03:10.\n\n- retry at 04:00" });
+    await s.folders.teams!.idle();
+    expect({ sent, updated }).toMatchInlineSnapshot(`
+      {
+        "sent": [
+          {
+            "body": {
+              "text": "**No**: it [failed](https://x.dev/run/7) at 03:10.
+
+      - retry at 04:00",
+              "textFormat": "markdown",
+              "type": "message",
+            },
+            "conv": "19:chan@thread.tacv2;messageid=root-pin",
+          },
+        ],
+        "updated": [],
+      }
+    `);
+  });
+
   it("asks with a card: a button answers as its owner, the card shows the answer, others can't", async () => {
     sent = [];
     await send(activity({ text: "can we ship the release?" }));
@@ -614,5 +655,410 @@ describe("Ambient for a team in Teams", () => {
     expect(String(updated.at(-1)?.body.text)).toBe("Diese Frage ist schon beantwortet.");
     expect(correctionNotes().length).toBe(notes.length);
     await mcp.close();
+  });
+});
+
+// Pinned for the channel refactor (team wiki product/architecture.md, "Channels"): what Teams hands
+// a team's Amb (who, which conversation, the text, the thread) and every message sent after. Runs
+// after "Ambient for a team in Teams", which made the team's Ambient app (in German).
+describe("pinned: a team's Ambient in a Teams channel", () => {
+  let ambHook = "";
+  let teamId = "";
+  const asked: unknown[][] = [];
+  const norm = (v: unknown) => JSON.parse(JSON.stringify(v).replaceAll(teamId, "<team>").replaceAll(lena.user.uid, "<lena>")) as unknown;
+  const mention = { type: "mention", mentioned: { id: `28:${BOT_APP}` } };
+  const channelData = { tenant: { id: TENANT }, team: { id: "19:team@thread.tacv2", name: "ALEAS nAIxt", aadGroupId: "group-1" }, channel: { id: "19:brain@thread.tacv2", name: "Brain Updates" } };
+
+  beforeAll(async () => {
+    const botPut = seen.filter((c) => c.method === "PUT" && /\/botServices\/[^/?]+\?/.test(c.url)).at(-1)!;
+    ambHook = new URL((JSON.parse(String(botPut.body)) as { properties: { endpoint: string } }).properties.endpoint).pathname;
+    teamId = String(await s.t.run(async (ctx) => (await ctx.db.query("teams").first())!._id));
+  });
+
+  const answerWith = (answer: () => Promise<{ text: string }>) => {
+    asked.length = 0;
+    sent = [];
+    updated = [];
+    return vi.spyOn(TeamAmb.prototype, "turn").mockImplementation(async (...args: unknown[]) => {
+      asked.push(args);
+      return answer();
+    });
+  };
+
+  it("a mention in a thread: the team's Amb gets the asker, the thread's lane, the text and the thread so far; its answer goes into the thread", async () => {
+    let during = -1;
+    const spy = answerWith(async () => {
+      during = (await s.t.run(async (ctx) => ctx.db.query("turns").collect())).length;
+      return { text: "**Klaus** hat abgelehnt: [Seite](https://x.dev/p)." };
+    });
+    try {
+      await send(activity({ id: "pin-now", text: "<at>Ambient</at> hast du <i>ihre</i> Antworten aufgenommen?", conversation: { id: "19:brain@thread.tacv2;messageid=root-9", conversationType: "channel", tenantId: TENANT }, entities: [mention], channelData }), undefined, ambHook);
+      expect(norm(asked)).toMatchInlineSnapshot(`
+        [
+          [
+            "<team>",
+            {
+              "name": "Lena Vogel",
+              "uid": "<lena>",
+            },
+            "teams:19:brain@thread.tacv2;messageid=root-9",
+            "hast du ihre Antworten aufgenommen?",
+            [],
+            [
+              {
+                "at": 1795420800000,
+                "text": "Weihnachtsgeschenke: please check the list",
+                "who": "Klaus Example",
+              },
+              {
+                "at": 1795420860000,
+                "text": "I counted 96 rows.",
+                "who": "you",
+              },
+              {
+                "at": 1795420920000,
+                "text": "the total is 35, the list has 60",
+                "who": "Sonja Example",
+              },
+              {
+                "at": 1795420980000,
+                "text": "which is right?",
+                "who": "Lena Vogel",
+              },
+            ],
+          ],
+        ]
+      `);
+      expect({ sent, updated }).toMatchInlineSnapshot(`
+        {
+          "sent": [
+            {
+              "body": {
+                "text": "**Klaus** hat abgelehnt: [Seite](https://x.dev/p).",
+                "textFormat": "markdown",
+                "type": "message",
+              },
+              "conv": "19:brain@thread.tacv2;messageid=root-9",
+            },
+          ],
+          "updated": [],
+        }
+      `);
+      // Written down while it ran (a restart answers it after all), gone once answered.
+      expect(during).toBe(1);
+      expect((await s.t.run(async (ctx) => ctx.db.query("turns").collect())).length).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("a mention whose thread Graph won't give: today the Amb gets an empty thread and nothing says so (2026-12-14)", async () => {
+    const spy = answerWith(async () => ({ text: "Welche Antworten meinst du?" }));
+    try {
+      await send(activity({ id: "now-2", text: "<at>Ambient</at> hast du die Antworten aufgenommen?", conversation: { id: "19:brain@thread.tacv2;messageid=root-gone", conversationType: "channel", tenantId: TENANT }, entities: [mention], channelData }), undefined, ambHook);
+      expect(norm(asked)).toMatchInlineSnapshot(`
+        [
+          [
+            "<team>",
+            {
+              "name": "Lena Vogel",
+              "uid": "<lena>",
+            },
+            "teams:19:brain@thread.tacv2;messageid=root-gone",
+            "hast du die Antworten aufgenommen?",
+            [],
+            [],
+          ],
+        ]
+      `);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("a mention at the top of a channel: its own thread, nothing before it", async () => {
+    const spy = answerWith(async () => ({ text: "Nichts Neues." }));
+    try {
+      await send(activity({ id: "top-1", text: "<at>Ambient</at> was gibt's Neues?", conversation: { id: "19:brain@thread.tacv2", conversationType: "channel", tenantId: TENANT }, entities: [mention], channelData }), undefined, ambHook);
+      expect(norm(asked)).toMatchInlineSnapshot(`
+        [
+          [
+            "<team>",
+            {
+              "name": "Lena Vogel",
+              "uid": "<lena>",
+            },
+            "teams:19:brain@thread.tacv2;messageid=top-1",
+            "was gibt's Neues?",
+            [],
+            [],
+          ],
+        ]
+      `);
+      expect({ sent, updated }).toMatchInlineSnapshot(`
+        {
+          "sent": [
+            {
+              "body": {
+                "text": "Nichts Neues.",
+                "textFormat": "markdown",
+                "type": "message",
+              },
+              "conv": "19:brain@thread.tacv2;messageid=top-1",
+            },
+          ],
+          "updated": [],
+        }
+      `);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("an answer that fails is said in the thread, in the app's language", async () => {
+    const spy = answerWith(async () => {
+      throw new Error("the computer is offline");
+    });
+    try {
+      await send(activity({ id: "now-3", text: "<at>Ambient</at> hallo?", conversation: { id: "19:brain@thread.tacv2;messageid=root-9", conversationType: "channel", tenantId: TENANT }, entities: [mention], channelData }), undefined, ambHook);
+      expect({ sent, updated }).toMatchInlineSnapshot(`
+        {
+          "sent": [
+            {
+              "body": {
+                "text": "Das hat gerade nicht geklappt (the computer is offline).",
+                "textFormat": "markdown",
+                "type": "message",
+              },
+              "conv": "19:brain@thread.tacv2;messageid=root-9",
+            },
+          ],
+          "updated": [],
+        }
+      `);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("a turn a restart left unanswered: answered again and posted in its thread", async () => {
+    const spy = answerWith(async () => ({ text: "Sorry, spät: ja." }));
+    try {
+      const owner = { kind: "team" as const, teamId };
+      const conv = "19:brain@thread.tacv2;messageid=root-9";
+      const payload = { teamId, asker: { uid: lena.user.uid, name: "Lena Vogel" }, conversation: `teams:${conv}`, text: "noch da?", thread: [{ who: "Max", text: "jemand?", at: 1795420990000 }], to: { teams: { serviceUrl: SERVICE, conv } } };
+      await s.turns.enqueue(owner, "team-amb", payload);
+      await s.t.run(async (ctx) => {
+        for (const r of await ctx.db.query("turns").collect()) await ctx.db.patch(r._id, { createdAt: r.createdAt - 60_000 });
+      });
+      expect(await s.turns.recover()).toBe(1);
+      expect(norm(asked)).toMatchInlineSnapshot(`
+        [
+          [
+            "<team>",
+            {
+              "name": "Lena Vogel",
+              "uid": "<lena>",
+            },
+            "teams:19:brain@thread.tacv2;messageid=root-9",
+            "noch da?",
+            [],
+            [
+              {
+                "at": 1795420990000,
+                "text": "jemand?",
+                "who": "Max",
+              },
+            ],
+          ],
+        ]
+      `);
+      expect({ sent, updated }).toMatchInlineSnapshot(`
+        {
+          "sent": [
+            {
+              "body": {
+                "text": "Sorry, spät: ja.",
+                "textFormat": "markdown",
+                "type": "message",
+              },
+              "conv": "19:brain@thread.tacv2;messageid=root-9",
+            },
+          ],
+          "updated": [],
+        }
+      `);
+      expect((await s.t.run(async (ctx) => ctx.db.query("turns").collect())).length).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("Amb's decision as a card in the person's direct chat; a click files the answer and the card says so", async () => {
+    // Lena's direct chat with it is her Teams door, and Amb reaches her there first.
+    await send(activity({ id: "dm-pin", text: "hallo", conversation: { id: "a:amb-dp", conversationType: "personal", tenantId: TENANT } }), undefined, ambHook);
+    // Only MCP sets a Slack or Teams reach today; the app's route takes app or imessage (REACH in amb-settings.ts).
+    const pat = String((await call("POST", "/v1/app/pats", { label: "pin reach" })).json.token);
+    const mcp = await mcpClient(`${s.origin}/mcp`, pat);
+    expect(text(await mcp.callTool({ name: "ambient_settings", arguments: { reach: "teams" } }))).toContain("first in Microsoft Teams");
+    sent = [];
+    updated = [];
+    // Out of the app's 90 seconds (an earlier test had Amb's chat open there), so Teams hears of it.
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 120_000 });
+    let d: { id: string };
+    try {
+      d = await s.decisions.propose(lena.user.uid, { routineId: bot, bot: "Chatty", settings: { enabled: false }, why: "It's noisy." });
+      for (let i = 0; i < 50 && !sent.some((m) => m.conv === "a:amb-dp"); i++) await new Promise((r) => setTimeout(r, 20));
+    } finally {
+      vi.useRealTimers();
+    }
+    const ids = (v: unknown) => JSON.parse(JSON.stringify(v).replaceAll(String(d.id), "<decision>")) as unknown;
+    expect(ids(sent)).toMatchInlineSnapshot(`
+      [
+        {
+          "body": {
+            "attachments": [
+              {
+                "content": {
+                  "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+                  "actions": [
+                    {
+                      "data": {
+                        "ambient": "decision",
+                        "d": "<decision>",
+                        "o": "Apply",
+                        "q": "Should I change Chatty's settings (enabled)? It's noisy.
+
+      {"enabled":false}",
+                      },
+                      "title": "Apply",
+                      "type": "Action.Submit",
+                    },
+                    {
+                      "data": {
+                        "ambient": "decision",
+                        "d": "<decision>",
+                        "o": "Not now",
+                        "q": "Should I change Chatty's settings (enabled)? It's noisy.
+
+      {"enabled":false}",
+                      },
+                      "title": "Not now",
+                      "type": "Action.Submit",
+                    },
+                    {
+                      "data": {
+                        "ambient": "decision",
+                        "d": "<decision>",
+                        "q": "Should I change Chatty's settings (enabled)? It's noisy.
+
+      {"enabled":false}",
+                      },
+                      "title": "Send",
+                      "type": "Action.Submit",
+                    },
+                  ],
+                  "body": [
+                    {
+                      "text": "Should I change Chatty's settings (enabled)? It's noisy.
+
+      {"enabled":false}",
+                      "type": "TextBlock",
+                      "wrap": true,
+                    },
+                    {
+                      "id": "other",
+                      "isMultiline": true,
+                      "maxLength": 4000,
+                      "placeholder": "Or write something else",
+                      "type": "Input.Text",
+                    },
+                  ],
+                  "type": "AdaptiveCard",
+                  "version": "1.5",
+                },
+                "contentType": "application/vnd.microsoft.card.adaptive",
+              },
+            ],
+            "summary": "Should I change Chatty's settings (enabled)? It's noisy.
+
+      {"enabled":false}",
+            "type": "message",
+          },
+          "conv": "a:amb-dp",
+        },
+      ]
+    `);
+    const card = (sent.find((m) => m.conv === "a:amb-dp")!.body.attachments as { content: { actions: { title: string; data?: Record<string, string> }[] } }[])[0]!.content;
+    sent = [];
+    await send(activity({ id: "click-pin", value: card.actions.find((a) => a.title === "Not now")!.data, replyToId: "card-pin", conversation: { id: "a:amb-dp", conversationType: "personal", tenantId: TENANT } }), undefined, ambHook);
+    expect(ids({ sent, updated })).toMatchInlineSnapshot(`
+      {
+        "sent": [],
+        "updated": [
+          {
+            "body": {
+              "attachments": [
+                {
+                  "content": {
+                    "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+                    "body": [
+                      {
+                        "text": "Should I change Chatty's settings (enabled)? It's noisy.
+
+      {"enabled":false}",
+                        "type": "TextBlock",
+                        "weight": "Bolder",
+                        "wrap": true,
+                      },
+                      {
+                        "color": "Good",
+                        "text": "✓ Not now",
+                        "type": "TextBlock",
+                        "wrap": true,
+                      },
+                      {
+                        "isSubtle": true,
+                        "size": "Small",
+                        "text": "Answered by Lena Vogel",
+                        "type": "TextBlock",
+                        "wrap": true,
+                      },
+                    ],
+                    "type": "AdaptiveCard",
+                    "version": "1.5",
+                  },
+                  "contentType": "application/vnd.microsoft.card.adaptive",
+                },
+              ],
+              "id": "card-pin",
+              "type": "message",
+            },
+            "conv": "a:amb-dp",
+            "id": "card-pin",
+          },
+        ],
+      }
+    `);
+    expect((await s.decisions.list(lena.user.uid)).find((x) => x.id === d.id)).toBeUndefined();
+    await mcp.callTool({ name: "ambient_settings", arguments: { reach: "app" } });
+    await mcp.close();
+  });
+
+  it("says hello in a direct chat when it's added there", async () => {
+    sent = [];
+    await send(activity({ type: "conversationUpdate", conversation: { id: "a:amb-hello", conversationType: "personal", tenantId: TENANT }, membersAdded: [{ id: `28:${BOT_APP}` }] } as never), undefined, ambHook);
+    expect(sent).toMatchInlineSnapshot(`
+      [
+        {
+          "body": {
+            "text": "Hallo, ich bin Ambient. Schreib mir hier wie in der Ambient-App: Es ist dieselbe Unterhaltung. In einem Channel erwähnst du mich, dann antworte ich aus dem Brain deines Teams.",
+            "textFormat": "markdown",
+            "type": "message",
+          },
+          "conv": "a:amb-hello",
+        },
+      ]
+    `);
   });
 });
