@@ -8,7 +8,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { appJwt } from "../src/bots/github-app.ts";
-import { loadGitHubApp } from "../src/config.ts";
+import { loadGitHubApp, loadGoogleServices } from "../src/config.ts";
 import { appCall, mcpClient, signIn, startStack, text, type AppSession, type Stack } from "./helpers.ts";
 
 const daily = { every: "day", time: "09:00", timezone: "Europe/Vienna" };
@@ -98,6 +98,12 @@ describe("the App's settings", () => {
   it("are all four or none", () => {
     expect(loadGitHubApp({})).toBeUndefined();
     expect(() => loadGitHubApp({ BRAIN_GITHUB_APP_ID: "1" })).toThrow(/together/);
+  });
+
+  it("Ambient's Google client for Gmail, Calendar and Drive is both settings or none", () => {
+    expect(loadGoogleServices({})).toBeUndefined();
+    expect(() => loadGoogleServices({ BRAIN_GOOGLE_SERVICES_CLIENT_ID: "x.apps.googleusercontent.com" })).toThrow(/together/);
+    expect(loadGoogleServices({ BRAIN_GOOGLE_SERVICES_CLIENT_ID: "x.apps.googleusercontent.com", BRAIN_GOOGLE_SERVICES_SECRET: "s" })).toEqual({ clientId: "x.apps.googleusercontent.com", clientSecret: "s" });
   });
 
   it("sign the App's JWT the way GitHub checks it", () => {

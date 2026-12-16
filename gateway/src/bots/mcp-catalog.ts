@@ -3,9 +3,10 @@
 // entry is here when its server answers over Streamable HTTP and either needs no sign-in, offers
 // MCP's OAuth with dynamic client registration and PKCE (checked against each server's public
 // metadata, 2026-11-21), or takes a token the person makes at the service (`signIn: "key"`, with
-// where to make it: GitHub, 2026-11-23). Services that want an app registered by hand first and
-// take no personal token (Asana, HubSpot, Slack, Box) aren't here; anything else connects by its
-// address.
+// where to make it: GitHub, 2026-11-23). Services that want an app registered by hand first are
+// here only where Ambient has that app (`app`: Google, 2026-12-16, its client set by the server's
+// configuration; an entry whose app isn't set up isn't offered). Others of that kind (Asana,
+// HubSpot, Slack, Box) aren't here; anything else connects by its address.
 //
 // The app holds the logos, by `id`; a new entry shows with its initials until the app has one.
 
@@ -26,7 +27,17 @@ export interface CatalogEntry {
   signIn: "oauth" | "none" | "key";
   /** For "key": the page where the token is made, and what to give it, in a sentence. */
   key?: { url: string; help: string };
+  /**
+   * For "oauth" at a service that registers no clients on the fly: the app Ambient registered
+   * there by hand (its client id and secret are the server's configuration, never stored with a
+   * connection), and the permissions to ask for, as the service names them.
+   */
+  app?: RegisteredApp;
+  scope?: string;
 }
+
+/** The services where Ambient has an app registered by hand. */
+export type RegisteredApp = "google";
 
 export const CATEGORIES: { id: CatalogCategory; name: string }[] = [
   { id: "work", name: "Work and docs" },
@@ -39,9 +50,15 @@ export const CATEGORIES: { id: CatalogCategory; name: string }[] = [
 
 const e = (id: string, name: string, url: string, about: string, category: CatalogCategory, signIn: "oauth" | "none" = "oauth"): CatalogEntry => ({ id, name, url, about, category, signIn });
 /** A service reached with a token the person makes there (its OAuth needs an app registered by hand). */
+/** A service whose sign-in takes only an app Ambient registered there by hand, asking for `scope`. */
+const r = (id: string, name: string, url: string, about: string, category: CatalogCategory, app: RegisteredApp, scope: string): CatalogEntry => ({ id, name, url, about, category, signIn: "oauth", app, scope });
 const k = (id: string, name: string, url: string, about: string, category: CatalogCategory, key: { url: string; help: string }): CatalogEntry => ({ id, name, url, about, category, signIn: "key", key });
 
 export const CATALOG: CatalogEntry[] = [
+  // Google's own MCP servers (checked 2026-12-16): Google's sign-in, with Ambient's Google app.
+  r("gmail", "Gmail", "https://gmailmcp.googleapis.com/mcp/v1", "Read, search, draft and send email", "work", "google", "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.settings.basic"),
+  r("googlecalendar", "Google Calendar", "https://calendarmcp.googleapis.com/mcp/v1", "Events, calendars and free times", "work", "google", "https://www.googleapis.com/auth/calendar"),
+  r("googledrive", "Google Drive", "https://drivemcp.googleapis.com/mcp/v1", "Files, folders and comments", "work", "google", "https://www.googleapis.com/auth/drive"),
   e("notion", "Notion", "https://mcp.notion.com/mcp", "Read, search and write pages and databases", "work"),
   e("atlassian", "Jira and Confluence", "https://mcp.atlassian.com/v1/mcp", "Issues, sprints and wiki pages", "work"),
   e("linear", "Linear", "https://mcp.linear.app/mcp", "Issues, projects and cycles", "work"),

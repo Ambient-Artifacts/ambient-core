@@ -69,7 +69,7 @@ async function signInService(req: import("node:http").IncomingMessage, res: impo
     return json(200, { resource: `${base}/oauth`, authorization_servers: [base] });
   }
   if (url.pathname === "/.well-known/oauth-authorization-server") {
-    return json(200, { issuer: base, authorization_endpoint: `${base}/authorize`, token_endpoint: `${base}/token`, registration_endpoint: `${base}/register`, response_types_supported: ["code"], grant_types_supported: ["authorization_code", "refresh_token"], code_challenge_methods_supported: ["S256"], token_endpoint_auth_methods_supported: secretOnly ? ["client_secret_post", "client_secret_basic"] : ["none"] });
+    return json(200, { issuer: base, authorization_endpoint: `${base}/authorize`, token_endpoint: `${base}/token`, registration_endpoint: `${base}/register`, response_types_supported: ["code"], grant_types_supported: ["authorization_code", "refresh_token"], code_challenge_methods_supported: ["S256"], token_endpoint_auth_methods_supported: secretOnly ? ["client_secret_post", "client_secret_basic"] : ["none", "client_secret_post"] });
   }
   if (url.pathname.startsWith("/.well-known/")) return json(404, { error: "not_found" });
   if (url.pathname === "/register" && req.method === "POST") {
@@ -81,6 +81,8 @@ async function signInService(req: import("node:http").IncomingMessage, res: impo
     const form = new URLSearchParams(raw);
     tokenRequests.push(form);
     if (secretOnly && form.get("client_secret") !== "s3cret-from-service") return json(401, { error: "invalid_client" });
+    // Ambient's own app, registered by hand: only with its secret.
+    if (form.get("client_id") === "ambient-web" && form.get("client_secret") !== "app-s3cret") return json(401, { error: "invalid_client" });
     if (form.get("grant_type") === "authorization_code") {
       if (form.get("code") !== "good-code" || !form.get("code_verifier")) return json(400, { error: "invalid_grant" });
     } else if (form.get("grant_type") === "refresh_token") {
@@ -489,6 +491,12 @@ describe("services by name: the catalogue", () => {
     expect((await catalog()).services.find((x) => x.id === "code")!.connection).toMatchObject({ needsSignIn: false });
   });
 
+  it("the real catalogue's services with Ambient's own app name the permissions they ask for", () => {
+    const apps = CATALOG.filter((x) => x.app);
+    expect(apps.map((x) => x.id)).toEqual(["gmail", "googlecalendar", "googledrive"]);
+    for (const x of apps) expect(x.signIn === "oauth" && !!x.scope, x.id).toBe(true);
+  });
+
   it("the real catalogue's token services say where the token is made", () => {
     const keyed = CATALOG.filter((x) => x.signIn === "key");
     expect(keyed.map((x) => x.id)).toContain("github");
@@ -523,6 +531,61 @@ describe("services by name: the catalogue", () => {
       expect((await catalog()).services.find((x) => x.id === "designs")!.connection).not.toBeNull();
     } finally {
       secretOnly = false;
+    }
+  });
+
+  it("a service that takes only Ambient's own app (Google) signs in with it, and is offered only where it's set up", async () => {
+    const d = (s.folders.mcp as unknown as { d: { catalog: Record<string, unknown>[]; apps?: unknown } }).d;
+    d.catalog.push({ id: "mail", name: "Mail", url: `${base()}/oauth?for=mail`, about: "Email", category: "work", signIn: "oauth", app: "google", scope: "mail.read mail.send" });
+    try {
+      // Not set up on this server: not offered, and not connectable by its id.
+      expect((await catalog()).services.some((x) => x.id === "mail")).toBe(false);
+      expect((await call("POST", "/v1/app/mcp-connections", { catalog: "mail" })).status).toBe(404);
+
+      d.apps = { google: { clientId: "ambient-web", clientSecret: "app-s3cret", tokenEndpoint: `${base()}/token` } };
+      // Its address is the catalogue's: one given with it is ignored, so the app can't be pointed elsewhere.
+      const elsewhere = await call("POST", "/v1/app/mcp-connections", { catalog: "mail", url: `${base()}/oauth?for=elsewhere` });
+      expect(new URL(String((elsewhere.json.signIn as { url: string }).url)).searchParams.get("client_id")).toBe("ambient-web");
+      expect(JSON.stringify(elsewhere.json)).not.toContain("elsewhere");
+      expect((await catalog()).services.find((x) => x.id === "mail")).toMatchObject({ signIn: "oauth", connection: null });
+      const registeredBefore = registered.length;
+      const out = await call("POST", "/v1/app/mcp-connections", { catalog: "mail" });
+      expect(out.status, JSON.stringify(out.json)).toBe(200);
+      const link = new URL(String((out.json.signIn as { url: string }).url));
+      // The app's client, the entry's permissions, and a sign-in that can be renewed: no client registered on the fly.
+      expect(link.searchParams.get("client_id")).toBe("ambient-web");
+      expect(link.searchParams.get("scope")).toBe("mail.read mail.send");
+      expect(link.searchParams.get("access_type")).toBe("offline");
+      expect(link.searchParams.get("prompt")).toBe("consent");
+      expect(registered.length).toBe(registeredBefore);
+      expect(JSON.stringify(out.json)).not.toContain("app-s3cret");
+      const done = await back(link.searchParams.get("state")!);
+      expect(done.status, await done.clone().text()).toBe(200);
+      // The secret went to the token endpoint only.
+      expect(tokenRequests.at(-1)!.get("client_secret")).toBe("app-s3cret");
+      const mine = (await catalog()).services.find((x) => x.id === "mail")!;
+      expect(mine.connection).toMatchObject({ needsSignIn: false });
+      expect(JSON.stringify((await call("GET", "/v1/app/mcp-connections")).json)).not.toContain("app-s3cret");
+
+      // Renewing, and signing in again, use the app from the configuration, never a kept copy.
+      const id = mine.connection!.id;
+      valid.clear();
+      expect((await call("POST", `/v1/app/mcp-connections/${id}/refresh`)).status).toBe(200);
+      expect(tokenRequests.at(-1)!.get("grant_type")).toBe("refresh_token");
+      expect(tokenRequests.at(-1)!.get("client_secret")).toBe("app-s3cret");
+      const again = new URL(String(((await call("POST", `/v1/app/mcp-connections/${id}/sign-in`)).json.signIn as { url: string }).url));
+      expect(again.searchParams.get("client_id")).toBe("ambient-web");
+      expect(again.searchParams.get("scope")).toBe("mail.read mail.send");
+
+      // A token endpoint that isn't the app's own never gets the secret.
+      d.apps = { google: { clientId: "ambient-web", clientSecret: "app-s3cret", tokenEndpoint: "https://oauth2.example.com/token" } };
+      const asked = tokenRequests.length;
+      const stray = await back(again.searchParams.get("state")!);
+      expect(stray.status).toBe(400);
+      expect(tokenRequests.length).toBe(asked);
+    } finally {
+      d.catalog.pop();
+      d.apps = undefined;
     }
   });
 
