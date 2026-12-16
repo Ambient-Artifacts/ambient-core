@@ -23,6 +23,7 @@ import { Agent, fetch as pinnedFetch } from "undici";
 import { randomBytes } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { auth, discoverOAuthServerInfo, extractWWWAuthenticateParams, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 import { CATALOG, CATEGORIES, type CatalogEntry, type RegisteredApp } from "./mcp-catalog.ts";
 import type { OAuthClientInformationMixed, OAuthClientMetadata, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
@@ -44,6 +45,15 @@ const DESCRIPTION_MAX = 2_000;
 const SCHEMA_MAX = 20_000;
 const CONNECT_TIMEOUT_MS = 20_000;
 const CALL_TIMEOUT_MS = 120_000;
+/** A call that waits on its owner's confirmation (elicitation) may take this long in all. */
+const CALL_WITH_CONFIRMATION_MAX_MS = 30 * 60_000;
+
+/**
+ * A service asks, in the middle of a tool call, for its user's confirmation (MCP form
+ * elicitation: Google's Gmail does it before it hands over mail with personal data). Whoever
+ * called answers it: the relay asks the bot's owner. The answer goes back to the service as is.
+ */
+export type Confirm = (req: { message: string; schema: Record<string, unknown> }) => Promise<{ action: "accept" | "decline" | "cancel"; content?: Record<string, unknown> }>;
 /** Names a run's own servers have: a connection can't take them. */
 const RESERVED = new Set(["ambient", "ambient-bot"]);
 
@@ -451,13 +461,21 @@ export class McpConnections {
     return out;
   }
 
-  private async client(c: Pick<Stored, "url" | "key" | "header" | "oauth">, save: () => Promise<void> = async () => undefined): Promise<Client> {
+  private async client(c: Pick<Stored, "url" | "key" | "header" | "oauth">, save: () => Promise<void> = async () => undefined, confirm?: Confirm): Promise<Client> {
     const url = await this.checkUrl(c.url);
     const headers: Record<string, string> = c.key ? (c.header ? { [c.header]: c.key } : { authorization: `Bearer ${c.key}` }) : {};
     // Signed in at the service: the SDK sends the token, renews it when it ran out (and `save` keeps the new one).
     const authProvider = c.oauth ? new SignIn(c.oauth, { redirectUrl: this.redirectUrl, interactive: false, save, ...(c.oauth.app ? { app: this.needApp(c.oauth.app, c.url) } : {}) }) : undefined;
     const transport = new StreamableHTTPClientTransport(url, { requestInit: { headers }, fetch: this.guarded(), ...(authProvider ? { authProvider } : {}) });
-    const client = new Client({ name: "ambient", version: "1.0.0" });
+    // Only a caller that can bring a confirmation to a person says it can (form elicitation):
+    // a service then asks instead of holding things back.
+    const client = new Client({ name: "ambient", version: "1.0.0" }, confirm ? { capabilities: { elicitation: { form: {} } } } : undefined);
+    if (confirm) {
+      client.setRequestHandler(ElicitRequestSchema, async (req) => {
+        const p = req.params as { message: string; requestedSchema?: Record<string, unknown> };
+        return confirm({ message: p.message, schema: p.requestedSchema ?? {} });
+      });
+    }
     await client.connect(transport, { timeout: CONNECT_TIMEOUT_MS });
     return client;
   }
@@ -698,17 +716,37 @@ export class McpConnections {
   }
 
   /** Calls one of the server's tools with the connection's key; the server's own result goes back. */
-  async call(owner: Owner, id: string, who: { routineId: string } | { amb: true }, tool: string, args: Record<string, unknown>): Promise<{ content: unknown[]; isError?: boolean; structuredContent?: unknown }> {
+  async call(owner: Owner, id: string, who: { routineId: string } | { amb: true }, tool: string, args: Record<string, unknown>, confirm?: Confirm): Promise<{ content: unknown[]; isError?: boolean; structuredContent?: unknown }> {
     const c = /^[0-9a-f]{16}$/.test(id) ? await this.read(owner, id) : null;
     if (!c?.id || ("amb" in who ? !c.amb : !c.bots.includes(who.routineId))) throw new McpConnectionError("not_granted", "This connection isn't given to you anymore.", 403);
     if (!c.tools.some((t) => t.name === tool)) throw new McpConnectionError("no_such_tool", `${c.name} has no tool called ${tool}.`, 404);
     return this.withSignIn(owner, c, async () => {
       // A renewed sign-in is kept at once, so the next call (and the next run) starts with it.
-      const client = await this.client(c, () => this.write(owner, c));
+      // The call's own clock stops while the service waits on its owner's confirmation, and
+      // starts over once they answered; the whole call still ends at CALL_WITH_CONFIRMATION_MAX_MS.
+      const stop = new AbortController();
+      let clock: ReturnType<typeof setTimeout> | undefined;
+      const tick = () => {
+        clearTimeout(clock);
+        clock = setTimeout(() => stop.abort(new Error(`${c.name} didn't answer in time.`)), CALL_TIMEOUT_MS);
+      };
+      const asking: Confirm | undefined = confirm
+        ? async (req) => {
+            clearTimeout(clock);
+            try {
+              return await confirm(req);
+            } finally {
+              tick();
+            }
+          }
+        : undefined;
+      const client = await this.client(c, () => this.write(owner, c), asking);
+      tick();
       try {
-        const out = await client.callTool({ name: tool, arguments: args }, undefined, { timeout: CALL_TIMEOUT_MS });
+        const out = await client.callTool({ name: tool, arguments: args }, undefined, { timeout: confirm ? CALL_WITH_CONFIRMATION_MAX_MS : CALL_TIMEOUT_MS, signal: stop.signal });
         return { content: (out.content as unknown[]) ?? [], ...(out.isError ? { isError: true } : {}), ...(out.structuredContent !== undefined ? { structuredContent: out.structuredContent } : {}) };
       } finally {
+        clearTimeout(clock);
         await client.close().catch(() => undefined);
       }
     });

@@ -32,7 +32,7 @@ import { dirname, join, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
-const VERSION = "0.22.0";
+const VERSION = "0.22.1";
 const DEFAULT_SERVER = "https://mcp.ambientartifacts.si";
 
 // Tests point it elsewhere, so a runner installed on the same machine never leaks into them.
@@ -1759,9 +1759,11 @@ const ADAPTERS = {
           "-c", `mcp_servers.ambient.url=${toml(`${cfg.server}/mcp`)}`,
           "-c", 'mcp_servers.ambient.bearer_token_env_var="AMBIENT_RUN_TOKEN"',
         );
-        // The services this bot was given, at the gateway, with the run's token as well.
+        // The services this bot was given, at the gateway, with the run's token as well. A call
+        // may wait on its owner's confirmation (Gmail asks before it hands over personal data):
+        // the gateway allows such a call 30 minutes in all, so Codex waits as long.
         for (const c of opts.granted ?? []) {
-          flags.push("-c", `mcp_servers.${c.name}.url=${toml(c.url)}`, "-c", `mcp_servers.${c.name}.bearer_token_env_var="AMBIENT_RUN_TOKEN"`, "-c", `mcp_servers.${c.name}.tool_timeout_sec=180`);
+          flags.push("-c", `mcp_servers.${c.name}.url=${toml(c.url)}`, "-c", `mcp_servers.${c.name}.bearer_token_env_var="AMBIENT_RUN_TOKEN"`, "-c", `mcp_servers.${c.name}.tool_timeout_sec=1800`);
         }
       }
       if (resume?.sessionId) return { args: ["exec", "resume", ...flags, resume.sessionId, "-"], stdin: resume.message };

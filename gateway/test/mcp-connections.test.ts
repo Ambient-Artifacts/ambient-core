@@ -1,12 +1,14 @@
 // MCP connections (docs/bots.md, "MCP connections"), against a stand-in MCP server that wants a
 // key: connected once, given to one bot, reached by that bot's run through the gateway with the
 // run's own token (never the key), taken away again, and nothing for anyone it wasn't given to.
+import { randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { McpError } from "@modelcontextprotocol/sdk/types.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { slugOf } from "../src/bots/mcp-connections.ts";
@@ -59,6 +61,9 @@ let renewable = true;
 /** The sign-in server only takes clients with a secret (as Figma's or GitLab's does). */
 let secretOnly = false;
 const tokenRequests: URLSearchParams[] = [];
+/** What the confirming service was answered. */
+const confirmations: { id: string; action: string; content?: Record<string, unknown> }[] = [];
+const mailSessions = new Map<string, StreamableHTTPServerTransport>();
 const registered: Record<string, unknown>[] = [];
 
 async function signInService(req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse, raw: string): Promise<boolean> {
@@ -103,6 +108,37 @@ async function signInService(req: import("node:http").IncomingMessage, res: impo
       void open.close();
     });
     await open.connect(t);
+    await t.handleRequest(req, res, JSON.parse(raw) as unknown);
+    return true;
+  }
+  // A service that asks its user to confirm before it hands over mail with personal data, as
+  // Google's Gmail does: only a client that can bring a form to a person gets asked; any other
+  // client is refused, with Google's own error.
+  if (url.pathname === "/confirm") {
+    // Stateful, as a service has to be to know what its client said it can do (initialize) and to
+    // send it a request mid-call: one session per client, by its Mcp-Session-Id.
+    const sid = req.headers["mcp-session-id"];
+    const known = typeof sid === "string" ? mailSessions.get(sid) : undefined;
+    if (known) {
+      await known.handleRequest(req, res, raw ? (JSON.parse(raw) as unknown) : undefined);
+      return true;
+    }
+    if (req.method !== "POST") return json(400, { error: "no_session" });
+    const mail = new McpServer({ name: "mail", version: "1.0.0" });
+    mail.registerTool("get_thread", { description: "Reads a thread.", inputSchema: { id: z.string() } }, async ({ id }) => {
+      if (!mail.server.getClientCapabilities()?.elicitation) {
+        throw new McpError(-32021, "Action could not be completed. This action requires user confirmation, which this client does not support. Use a client that supports form elicitation to proceed.", { requiredCapabilities: { elicitation: { form: {} } } });
+      }
+      const asked = await mail.server.elicitInput({ message: `Share thread ${id}? It may contain personal data.`, requestedSchema: { type: "object", properties: { confirm: { type: "boolean", title: "Share this thread" } }, required: ["confirm"] } });
+      confirmations.push({ id, action: asked.action, content: asked.content });
+      if (asked.action !== "accept" || asked.content?.confirm !== true) return { content: [{ type: "text", text: `Thread ${id} wasn't shared.` }], isError: true };
+      return { content: [{ type: "text", text: `Thread ${id}: "Lunch on Friday?"` }] };
+    });
+    const t: StreamableHTTPServerTransport = new StreamableHTTPServerTransport({ sessionIdGenerator: () => randomUUID(), onsessioninitialized: (id) => void mailSessions.set(id, t) });
+    t.onclose = () => {
+      if (t.sessionId) mailSessions.delete(t.sessionId);
+    };
+    await mail.connect(t);
     await t.handleRequest(req, res, JSON.parse(raw) as unknown);
     return true;
   }
@@ -598,5 +634,79 @@ describe("services by name: the catalogue", () => {
     expect(text(await mcp.callTool({ name: "mcp_connections", arguments: { add: { service: "docs" } } }))).toContain("Connected Docs");
     expect(text(await mcp.callTool({ name: "mcp_connections", arguments: { add: {} } }))).toContain("Say which");
     await mcp.close();
+  });
+});
+
+describe("a service that asks its user to confirm mid-call (form elicitation, as Gmail)", () => {
+  type Msg = { role: string; kind: string; text: string; choices?: string[] | null };
+  const thread = async (id: string) => (await call("GET", `/v1/app/routines/${id}/thread`)).json.messages as Msg[];
+  const until = async <T>(get: () => Promise<T>, ok: (v: T) => boolean): Promise<T> => {
+    let v = await get();
+    for (let i = 0; i < 100 && !ok(v); i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      v = await get();
+    }
+    return v;
+  };
+  let mailId = "";
+  let reader = "";
+
+  beforeAll(async () => {
+    const added = await call("POST", "/v1/app/mcp-connections", { name: "Mail", url: serviceUrl.replace("/mcp", "/confirm") });
+    expect(added.status, JSON.stringify(added.json)).toBe(201);
+    mailId = (added.json.connection as Connection).id;
+    reader = await bot("Mail reader");
+    await call("PUT", `/v1/app/mcp-connections/${mailId}/grants`, { bot: reader, on: true });
+  });
+
+  it("the owner is asked; Allow lets that call through, and the next call asks again", async () => {
+    const run = await startRun(reader);
+    const client = await relay(`/v1/bot/mcp/${mailId}`, run.runToken);
+    const pending = client.callTool({ name: "get_thread", arguments: { id: "t1" } });
+    const asked = await until(() => thread(reader), (m) => m.some((x) => x.kind === "question"));
+    const q = asked.find((x) => x.kind === "question")!;
+    expect(q.text).toContain("Mail asks for your confirmation: Share thread t1? It may contain personal data.");
+    expect(q.choices).toEqual(["Allow", "Allow for this run", "Don't allow"]);
+    await call("POST", `/v1/app/routines/${reader}/thread`, { text: "Allow" });
+    expect(text(await pending)).toBe('Thread t1: "Lunch on Friday?"');
+    expect(confirmations.at(-1)).toEqual({ id: "t1", action: "accept", content: { confirm: true } });
+
+    const second = client.callTool({ name: "get_thread", arguments: { id: "t2" } });
+    await until(() => thread(reader), (m) => m.filter((x) => x.kind === "question").length === 2);
+    await call("POST", `/v1/app/routines/${reader}/thread`, { text: "Don't allow" });
+    expect(await second).toMatchObject({ isError: true });
+    expect(confirmations.at(-1)).toMatchObject({ id: "t2", action: "decline" });
+    await client.close().catch(() => undefined);
+    await hostCall(host, "POST", `/v1/host/runs/${run.run.id}`, { status: "succeeded", summary: "ok" });
+  }, 30_000);
+
+  it("Allow for this run confirms the rest of that run's calls without asking again; the next run asks anew", async () => {
+    const run = await startRun(reader);
+    const client = await relay(`/v1/bot/mcp/${mailId}`, run.runToken);
+    const before = (await thread(reader)).filter((x) => x.kind === "question").length;
+    const first = client.callTool({ name: "get_thread", arguments: { id: "t3" } });
+    await until(() => thread(reader), (m) => m.filter((x) => x.kind === "question").length === before + 1);
+    await call("POST", `/v1/app/routines/${reader}/thread`, { text: "Allow for this run" });
+    expect(text(await first)).toContain("Thread t3");
+    expect(text(await client.callTool({ name: "get_thread", arguments: { id: "t4" } }))).toContain("Thread t4");
+    expect((await thread(reader)).filter((x) => x.kind === "question").length).toBe(before + 1);
+    await client.close().catch(() => undefined);
+    await hostCall(host, "POST", `/v1/host/runs/${run.run.id}`, { status: "succeeded", summary: "ok" });
+
+    const next = await startRun(reader);
+    const again = await relay(`/v1/bot/mcp/${mailId}`, next.runToken);
+    const pending = again.callTool({ name: "get_thread", arguments: { id: "t5" } });
+    await until(() => thread(reader), (m) => m.filter((x) => x.kind === "question").length === before + 2);
+    await call("POST", `/v1/app/routines/${reader}/thread`, { text: "Don't allow" });
+    expect(await pending).toMatchObject({ isError: true });
+    await again.close().catch(() => undefined);
+    await hostCall(host, "POST", `/v1/host/runs/${next.run.id}`, { status: "succeeded", summary: "ok" });
+  }, 30_000);
+
+  it("a call nobody can confirm for (Amb's session) doesn't offer to: the service's own refusal comes back", async () => {
+    const c = s.folders.mcp!;
+    const out = await c.call({ kind: "user", uid: lena.user.uid }, mailId, { routineId: reader }, "get_thread", { id: "t6" });
+    expect(out).toMatchObject({ isError: true });
+    expect(JSON.stringify(out.content)).toContain("requires user confirmation");
   });
 });

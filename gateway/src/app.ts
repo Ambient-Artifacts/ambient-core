@@ -32,6 +32,7 @@ import { LiveText } from "./bots/live.ts";
 import { EventHub, PollingRevisionSource, Revisions, type RevisionSource } from "./revisions.ts";
 import { hostRouter } from "./routines/route.ts";
 import { BotService } from "./bots/service.ts";
+import { McpConfirmations } from "./bots/mcp-confirm.ts";
 import { AmbientChat } from "./bots/ambient.ts";
 import { ambientHostRouter, botRunRouter, githubHookRouter, linqHookRouter, slackHookRouter, teamsHookRouter } from "./bots/route.ts";
 import { GitHubEvents } from "./bots/github.ts";
@@ -612,7 +613,7 @@ export function createApp(deps: AppDeps) {
   app.use(teamsHookRouter(() => folders.teams));
   app.use(linqHookRouter(() => folders.imessage));
   app.use(mcpSignInRouter(() => folders.mcp));
-  app.use(mcpRelayRouter({ connections: () => folders.mcp, control, ambUid: (token) => computers.uidOfToken(token), version: VERSION }));
+  app.use(mcpRelayRouter({ connections: () => folders.mcp, control, ambUid: (token) => computers.uidOfToken(token), confirmations: new McpConfirmations({ bots }), version: VERSION }));
   app.use(ambientHostRouter({ routines, directory, computers, backups: sessionBackups }));
   app.use(internalRouter({ secret: config.serviceSecret, upkeep, relay: (host, req, ms) => computers.relay(host, req, ms) }));
   app.use(sessionUploadRouter({ pats, directory, sessions }));
