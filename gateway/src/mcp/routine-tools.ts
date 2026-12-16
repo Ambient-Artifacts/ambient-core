@@ -14,7 +14,7 @@ import type { Folders } from "../bots/files.ts";
 import { FolderError, GOAL_MAX, SOUL_MAX, type Author } from "../bots/folder.ts";
 import { SlackError } from "../bots/slack-apps.ts";
 import { TeamsError } from "../bots/teams-apps.ts";
-import { AmbSettingsError } from "../bots/amb-settings.ts";
+import { AmbSettingsError, REACH } from "../bots/amb-settings.ts";
 import { IMessageError } from "../channels/imessage.ts";
 import { McpConnectionError } from "../bots/mcp-connections.ts";
 import { GitHubError } from "../bots/github.ts";
@@ -1668,7 +1668,7 @@ function registerLearningTools(
         title: "Ambient's settings",
         description:
           'Ambient\'s settings for the user. notify: whether it tells them when one of their bots needs them ("important": a failed run, a decision waiting long, an approval; "never"). reach: where it writes first when it does ("app": a push; "imessage": a text, once they connected iMessage with connect_imessage; "slack" or "teams": a direct message from Ambient there, once they wrote to it there once). An answer always goes back where they asked, whatever reach is. browser: whether Ambient has a browser in their chat (a headless Chromium in a container on its computer, never on a Full root computer; off by default); it takes effect from their next message. Change any of them only when they ask.',
-        inputSchema: { notify: z.enum(["important", "never"]).optional(), reach: z.enum(["app", "imessage", "slack", "teams"]).optional(), browser: z.boolean().optional() },
+        inputSchema: { notify: z.enum(["important", "never"]).optional(), reach: z.enum(REACH).optional(), browser: z.boolean().optional() },
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       },
       async ({ notify, reach, browser }) =>
