@@ -22,8 +22,8 @@ import { isIP } from "node:net";
 import { Agent, fetch as pinnedFetch } from "undici";
 import { randomBytes } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { ElicitRequestSchema, McpError, type JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { auth, discoverOAuthServerInfo, extractWWWAuthenticateParams, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 import { CATALOG, CATEGORIES, type CatalogEntry, type RegisteredApp } from "./mcp-catalog.ts";
 import type { OAuthClientInformationMixed, OAuthClientMetadata, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
@@ -47,6 +47,16 @@ const CONNECT_TIMEOUT_MS = 20_000;
 const CALL_TIMEOUT_MS = 120_000;
 /** A call that waits on its owner's confirmation (elicitation) may take this long in all. */
 const CALL_WITH_CONFIRMATION_MAX_MS = 30 * 60_000;
+
+/**
+ * MCP's stateless version (2026-07-28, SEP-2575): no initialize, the client's capabilities on every
+ * request, and a request for input comes back as a result (resultType "input_required") that the
+ * client sends again with the answers. Google's Gmail speaks it: there a client that said it can
+ * confirm at initialize still counts as one that can't (-32021).
+ */
+const STATELESS_VERSION = "2026-07-28";
+/** Rounds of "input required" one call may take before Ambient gives up on it. */
+const INPUT_ROUNDS_MAX = 5;
 
 /**
  * A service asks, in the middle of a tool call, for its user's confirmation (MCP form
@@ -280,6 +290,8 @@ interface AppUse {
 const sameUrl = (a: string, b: string) => a.replace(/\/$/, "") === b.replace(/\/$/, "");
 
 export class McpConnections {
+  /** Servers known not to speak the stateless version (by address): they get the older one at once. */
+  private legacy = new Set<string>();
   constructor(
     private d: {
       control: Control;
@@ -740,6 +752,18 @@ export class McpConnections {
             }
           }
         : undefined;
+      // A call that can confirm goes out in the stateless version first, where a service asks for
+      // the confirmation in its result; a server that doesn't speak it gets the older one after.
+      if (asking && !this.legacy.has(c.url)) {
+        tick();
+        try {
+          const out = await this.statelessCall(c, () => this.write(owner, c), tool, args, asking, stop.signal);
+          if (out) return out;
+          this.legacy.add(c.url);
+        } finally {
+          clearTimeout(clock);
+        }
+      }
       const client = await this.client(c, () => this.write(owner, c), asking);
       tick();
       try {
@@ -750,6 +774,87 @@ export class McpConnections {
         await client.close().catch(() => undefined);
       }
     });
+  }
+
+  /**
+   * One tools/call in MCP's stateless version (STATELESS_VERSION), with Ambient's capabilities in
+   * every request and the service's requests for confirmation answered through `confirm`, round by
+   * round. Null when the server doesn't speak that version (it refused it before doing anything);
+   * the caller then uses the older one.
+   */
+  private async statelessCall(c: Stored, save: () => Promise<void>, tool: string, args: Record<string, unknown>, confirm: Confirm, signal: AbortSignal): Promise<{ content: unknown[]; isError?: boolean; structuredContent?: unknown } | null> {
+    const url = await this.checkUrl(c.url);
+    const headers: Record<string, string> = { ...(c.key ? (c.header ? { [c.header]: c.key } : { authorization: `Bearer ${c.key}` }) : {}), "mcp-method": "tools/call", "mcp-name": tool };
+    const authProvider = c.oauth ? new SignIn(c.oauth, { redirectUrl: this.redirectUrl, interactive: false, save, ...(c.oauth.app ? { app: this.needApp(c.oauth.app, c.url) } : {}) }) : undefined;
+    const transport = new StreamableHTTPClientTransport(url, { requestInit: { headers }, fetch: this.guarded(), ...(authProvider ? { authProvider } : {}) });
+    transport.setProtocolVersion(STATELESS_VERSION);
+    const waiting = new Map<string | number, { resolve: (m: Record<string, unknown>) => void; reject: (e: Error) => void }>();
+    transport.onmessage = (m: JSONRPCMessage) => {
+      const id = (m as { id?: string | number }).id;
+      const w = id !== undefined ? waiting.get(id) : undefined;
+      if (!w) return;
+      waiting.delete(id!);
+      const e = (m as { error?: { code: number; message: string; data?: unknown } }).error;
+      if (e) w.reject(new McpError(e.code, e.message, e.data));
+      else w.resolve(((m as { result?: Record<string, unknown> }).result ?? {}) as Record<string, unknown>);
+    };
+    transport.onerror = (err) => {
+      for (const w of waiting.values()) w.reject(err);
+      waiting.clear();
+    };
+    const meta = {
+      "io.modelcontextprotocol/protocolVersion": STATELESS_VERSION,
+      "io.modelcontextprotocol/clientInfo": { name: "ambient", version: "1.0.0" },
+      "io.modelcontextprotocol/clientCapabilities": { elicitation: { form: {} } },
+    };
+    const request = (id: number, extra: Record<string, unknown>) =>
+      new Promise<Record<string, unknown>>((resolve, reject) => {
+        if (signal.aborted) return reject(signal.reason as Error);
+        const onAbort = () => {
+          waiting.delete(id);
+          reject(signal.reason as Error);
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        waiting.set(id, {
+          resolve: (r) => (signal.removeEventListener("abort", onAbort), resolve(r)),
+          reject: (e) => (signal.removeEventListener("abort", onAbort), reject(e)),
+        });
+        transport.send({ jsonrpc: "2.0", id, method: "tools/call", params: { name: tool, arguments: args, _meta: meta, ...extra } } as JSONRPCMessage).catch((err: Error) => {
+          waiting.delete(id);
+          signal.removeEventListener("abort", onAbort);
+          reject(err);
+        });
+      });
+    await transport.start();
+    try {
+      let extra: Record<string, unknown> = {};
+      for (let round = 0; round <= INPUT_ROUNDS_MAX; round++) {
+        let result: Record<string, unknown>;
+        try {
+          result = await request(round + 1, extra);
+        } catch (err) {
+          // Refused before anything was done: the server speaks an older version. (Not for the
+          // first answer's rounds: by then it spoke this one.)
+          if (round === 0 && notStateless(err)) return null;
+          throw err;
+        }
+        if (result.resultType !== "input_required") {
+          return { content: (result.content as unknown[]) ?? [], ...(result.isError ? { isError: true } : {}), ...(result.structuredContent !== undefined ? { structuredContent: result.structuredContent } : {}) };
+        }
+        const asks = (result.inputRequests ?? {}) as Record<string, { method?: string; params?: { mode?: string; message?: string; requestedSchema?: Record<string, unknown> } }>;
+        const inputResponses: Record<string, unknown> = {};
+        for (const [key, ask] of Object.entries(asks)) {
+          if (ask.method !== "elicitation/create" || (ask.params?.mode ?? "form") !== "form") {
+            throw new McpConnectionError("unsupported", `${c.name} asked for something Ambient can't give in a run (${String(ask.method ?? "unknown")}).`, 400);
+          }
+          inputResponses[key] = await confirm({ message: String(ask.params?.message ?? ""), schema: ask.params?.requestedSchema ?? {} });
+        }
+        extra = { inputResponses, ...(typeof result.requestState === "string" ? { requestState: result.requestState } : {}) };
+      }
+      throw new McpConnectionError("unreachable", `${c.name} kept asking for more and never answered.`, 400);
+    } finally {
+      await transport.close().catch(() => undefined);
+    }
   }
 
   /**
@@ -765,5 +870,25 @@ export class McpConnections {
       if (!c.needsSignIn) await this.write(owner, { ...c, needsSignIn: true }).catch(() => undefined);
       throw new McpConnectionError("signin_required", `The sign-in at ${c.name} ran out. Its owner signs in again under Connections.`, 409);
     }
+  }
+}
+
+/**
+ * Whether a server refused a stateless request because it doesn't speak that version: a JSON-RPC
+ * "unsupported version" (-32022), "invalid request" or "method not found", or an HTTP refusal
+ * whose body isn't the stateless version's own error (an older server's "no session", "not
+ * initialized"). A stateless server's other errors (a header it didn't like, a capability) aren't
+ * that, nor is a refused sign-in or the tool's own failure.
+ */
+function notStateless(err: unknown): boolean {
+  const older = (code: number) => code === -32022 || code === -32600 || code === -32601 || code === -32000;
+  if (err instanceof McpError) return older(err.code);
+  if (!(err instanceof StreamableHTTPError) || ![400, 404, 405, 406, 415].includes(err.code ?? 0)) return false;
+  const body = /\{[\s\S]*\}/.exec(err.message)?.[0];
+  try {
+    const code = (JSON.parse(body ?? "") as { error?: { code?: number } }).error?.code;
+    return typeof code === "number" ? older(code) : true;
+  } catch {
+    return true;
   }
 }

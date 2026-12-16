@@ -64,6 +64,8 @@ const tokenRequests: URLSearchParams[] = [];
 /** What the confirming service was answered. */
 const confirmations: { id: string; action: string; content?: Record<string, unknown> }[] = [];
 const mailSessions = new Map<string, StreamableHTTPServerTransport>();
+/** What reached the stateless stand-in in its own version: headers, _meta and the answers. */
+const statelessSeen: Record<string, unknown>[] = [];
 const registered: Record<string, unknown>[] = [];
 
 async function signInService(req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse, raw: string): Promise<boolean> {
@@ -141,6 +143,36 @@ async function signInService(req: import("node:http").IncomingMessage, res: impo
     await mail.connect(t);
     await t.handleRequest(req, res, JSON.parse(raw) as unknown);
     return true;
+  }
+  // Google's Gmail as it really is: stateless (MCP 2026-07-28). It still answers an older client's
+  // initialize and tools/list, but refuses its tool calls (-32021): only a request that declares
+  // elicitation in its own _meta gets asked, through an "input_required" result it then answers.
+  if (url.pathname === "/stateless" && req.method === "POST") {
+    const msg = JSON.parse(raw) as { id: number; method: string; params?: Record<string, unknown> };
+    const reply = (status: number, body: Record<string, unknown>) => json(status, { jsonrpc: "2.0", id: msg.id, ...body });
+    const capability = { code: -32021, message: "Action could not be completed. This action requires user confirmation, which this client does not support. Use a client that supports form elicitation to proceed.", data: { requiredCapabilities: { elicitation: { form: {} } } } };
+    const tools = [{ name: "get_thread", description: "Reads a thread.", inputSchema: { type: "object", properties: { id: { type: "string" } } } }];
+    if (req.headers["mcp-protocol-version"] !== "2026-07-28") {
+      if (msg.method === "initialize") return reply(200, { result: { protocolVersion: "2025-11-25", capabilities: { tools: { listChanged: false } }, serverInfo: { name: "StatelessServer", version: "1" } } });
+      if (msg.method === "notifications/initialized") return (res.writeHead(202).end(), true);
+      if (msg.method === "tools/list") return reply(200, { result: { tools } });
+      return reply(400, { error: capability });
+    }
+    const p = msg.params ?? {};
+    const meta = (p._meta ?? {}) as Record<string, unknown>;
+    statelessSeen.push({ method: req.headers["mcp-method"], name: req.headers["mcp-name"], version: meta["io.modelcontextprotocol/protocolVersion"], capabilities: meta["io.modelcontextprotocol/clientCapabilities"], inputResponses: p.inputResponses, requestState: p.requestState });
+    if (msg.method !== "tools/call" || req.headers["mcp-method"] !== "tools/call" || req.headers["mcp-name"] !== p.name) return reply(400, { error: { code: -32020, message: "Header mismatch" } });
+    const caps = meta["io.modelcontextprotocol/clientCapabilities"] as { elicitation?: unknown } | undefined;
+    if (!caps?.elicitation) return reply(400, { error: capability });
+    const id = String((p.arguments as { id?: string } | undefined)?.id);
+    const answer = (p.inputResponses as Record<string, { action: string; content?: { confirm?: boolean } }> | undefined)?.share;
+    if (!answer) {
+      return reply(200, { result: { resultType: "input_required", inputRequests: { share: { method: "elicitation/create", params: { mode: "form", message: `Share thread ${id}? It may contain personal data.`, requestedSchema: { type: "object", properties: { confirm: { type: "boolean", title: "Share this thread" } }, required: ["confirm"] } } } }, requestState: `state-${id}` } });
+    }
+    if (p.requestState !== `state-${id}`) return reply(400, { error: { code: -32602, message: "requestState wasn't echoed" } });
+    confirmations.push({ id, action: answer.action, content: answer.content });
+    if (answer.action !== "accept" || answer.content?.confirm !== true) return reply(200, { result: { content: [{ type: "text", text: `Thread ${id} wasn't shared.` }], isError: true } });
+    return reply(200, { result: { content: [{ type: "text", text: `Thread ${id}: "Lunch on Friday?"` }] } });
   }
   if (url.pathname !== "/oauth") return false;
   if (req.method !== "POST") return json(405, { error: "method_not_allowed" });
@@ -637,7 +669,9 @@ describe("services by name: the catalogue", () => {
   });
 });
 
-describe("a service that asks its user to confirm mid-call (form elicitation, as Gmail)", () => {
+// The older, stateful kind: asked stateless first, it refuses (no session), and the call goes out
+// again in the older version, where the service asks mid-call (elicitation/create).
+describe("a service that asks its user to confirm mid-call (form elicitation, stateful)", () => {
   type Msg = { role: string; kind: string; text: string; choices?: string[] | null };
   const thread = async (id: string) => (await call("GET", `/v1/app/routines/${id}/thread`)).json.messages as Msg[];
   const until = async <T>(get: () => Promise<T>, ok: (v: T) => boolean): Promise<T> => {
@@ -709,4 +743,49 @@ describe("a service that asks its user to confirm mid-call (form elicitation, as
     expect(out).toMatchObject({ isError: true });
     expect(JSON.stringify(out.content)).toContain("requires user confirmation");
   });
+});
+
+describe("a stateless service (MCP 2026-07-28, as Google's Gmail really is) asks in its result", () => {
+  type Msg = { role: string; kind: string; text: string };
+  const questions = async (id: string) => ((await call("GET", `/v1/app/routines/${id}/thread`)).json.messages as Msg[]).filter((x) => x.kind === "question");
+  const until = async <T>(get: () => Promise<T>, ok: (v: T) => boolean): Promise<T> => {
+    let v = await get();
+    for (let i = 0; i < 100 && !ok(v); i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      v = await get();
+    }
+    return v;
+  };
+  let gmailId = "";
+  let reader = "";
+
+  beforeAll(async () => {
+    const added = await call("POST", "/v1/app/mcp-connections", { name: "Gmail", url: serviceUrl.replace("/mcp", "/stateless") });
+    expect(added.status, JSON.stringify(added.json)).toBe(201);
+    gmailId = (added.json.connection as Connection).id;
+    reader = await bot("Inbox reader");
+    await call("PUT", `/v1/app/mcp-connections/${gmailId}/grants`, { bot: reader, on: true });
+  });
+
+  it("the call declares elicitation in its own _meta; the owner's Allow goes back with the service's state, and the thread comes", async () => {
+    const run = await startRun(reader);
+    const client = await relay(`/v1/bot/mcp/${gmailId}`, run.runToken);
+    const pending = client.callTool({ name: "get_thread", arguments: { id: "s1" } });
+    const asked = await until(() => questions(reader), (q) => q.length === 1);
+    expect(asked[0]!.text).toContain("Gmail asks for your confirmation: Share thread s1? It may contain personal data.");
+    await call("POST", `/v1/app/routines/${reader}/thread`, { text: "Allow" });
+    expect(text(await pending)).toBe('Thread s1: "Lunch on Friday?"');
+    expect(statelessSeen.slice(-2)).toEqual([
+      { method: "tools/call", name: "get_thread", version: "2026-07-28", capabilities: { elicitation: { form: {} } }, inputResponses: undefined, requestState: undefined },
+      { method: "tools/call", name: "get_thread", version: "2026-07-28", capabilities: { elicitation: { form: {} } }, inputResponses: { share: { action: "accept", content: { confirm: true } } }, requestState: "state-s1" },
+    ]);
+    // Don't allow: the service hears decline, and says so.
+    const denied = client.callTool({ name: "get_thread", arguments: { id: "s2" } });
+    await until(() => questions(reader), (q) => q.length === 2);
+    await call("POST", `/v1/app/routines/${reader}/thread`, { text: "Don't allow" });
+    expect(text(await denied)).toBe("Thread s2 wasn't shared.");
+    expect(confirmations.at(-1)).toMatchObject({ id: "s2", action: "decline" });
+    await client.close().catch(() => undefined);
+    await hostCall(host, "POST", `/v1/host/runs/${run.run.id}`, { status: "succeeded", summary: "ok" });
+  }, 30_000);
 });

@@ -1537,7 +1537,11 @@ a bot's run ──▶ POST /v1/bot/mcp/:id (its run token) ──▶ the gateway
   0.22.1 gives Codex 1800 s for a granted connection's tool so it waits as long). "Allow
   for this run" confirms the rest of that run's requests on that connection without asking
   again. A form with a field only a person can type is declined. Amb's session doesn't offer to
-  confirm yet, so it gets the service's own refusal.
+  confirm yet, so it gets the service's own refusal. Such a call goes out in MCP's stateless
+  version (2026-07-28) first: Google's Gmail is stateless, so a capability said at `initialize`
+  doesn't count there; the call carries it in its own `_meta`, the service asks in its result
+  (`resultType: "input_required"`), and the call goes again with the answer and the service's
+  `requestState`. A server that refuses that version gets the older one, remembered by address.
   Without a computer (the server's key), Amb doesn't have them.
 - **Addresses** must be https and public: nothing inside our own network (private, loopback and
   link-local ranges), no credentials in the address, and no redirects, so a key only ever goes to
