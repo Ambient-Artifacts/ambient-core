@@ -642,6 +642,283 @@ describe("a bot's own Slack app", () => {
     await s.folders.slack!.idle();
   });
 
+  // Pinned for the channel refactor (step 4: questions, buttons, a run's words and files).
+  it("pinned: a run's words and files, its questions as buttons, every kind of answer, and its last word", async () => {
+    await sendEvent({ type: "event_callback", event_id: "EvPinQ0", event: { type: "message", channel_type: "im", user: "U_LENA", text: "plan for 2.4?", channel: "D6", ts: "1800000060.0001" } });
+    await s.folders.slack!.idle();
+    const start = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string }; runToken: string };
+    const interactPath = new URL((manifest.settings as { interactivity: { request_url: string } }).interactivity.request_url).pathname;
+    const click = async (user: string, value: string) => {
+      const body = new URLSearchParams({ payload: JSON.stringify({ type: "block_actions", user: { id: user }, channel: { id: "D6" }, message: { ts: "1800000061.0001", thread_ts: "1800000060.0001", text: "Ship 2.4 today?" }, actions: [{ action_id: "choice-0", value }] }) }).toString();
+      const ts = String(Math.floor(Date.now() / 1000));
+      const sig = `v0=${createHmac("sha256", SIGNING).update(`v0:${ts}:${body}`).digest("hex")}`;
+      await fetch(`${s.origin}${interactPath}`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "x-slack-signature": sig, "x-slack-request-timestamp": ts }, body });
+      await s.folders.slack!.idle();
+    };
+    let ids: string[] = [];
+    const step = async (act: () => Promise<unknown>) => {
+      const from = calls.length;
+      await act();
+      await s.folders.slack!.idle();
+      // The stand-in Slack numbers its posts across the whole file: masked, so the pin doesn't move when a test is added before it.
+      return JSON.parse(ids.reduce((t, id, i) => t.replaceAll(id, `<q${i + 1}>`), JSON.stringify(effects(from))).replace(/1800000000\.000\d+/g, "<posted>")) as unknown;
+    };
+    // Mid-run: words and a file.
+    expect(await step(() => hostCall(start.runToken, "POST", "/v1/bot/reply", { text: "Looking **now**.", files: [{ name: "chart.png", type: "image/png", data: PNG.toString("base64") }] }))).toMatchInlineSnapshot(`
+      [
+        {
+          "args": {
+            "channel": "D6",
+            "text": "Looking *now*.",
+            "thread_ts": "1800000060.0001",
+            "unfurl_links": false,
+          },
+          "auth": "Bearer xoxb-chatty",
+          "method": "chat.postMessage",
+        },
+        {
+          "args": {
+            "filename": "chart.png",
+            "length": "69",
+          },
+          "auth": "Bearer xoxb-chatty",
+          "method": "files.getUploadURLExternal",
+        },
+        {
+          "args": {
+            "channel_id": "D6",
+            "files": "[{"id":"F1","title":"chart.png"}]",
+            "thread_ts": "1800000060.0001",
+          },
+          "auth": "Bearer xoxb-chatty",
+          "method": "files.completeUploadExternal",
+        },
+      ]
+    `);
+    // A question with choices: buttons.
+    let q = "";
+    const asked = await step(async () => (q = String((await hostCall(start.runToken, "POST", "/v1/bot/ask", { question: "Ship **2.4** today?", choices: ["Yes", "Not yet"] })).json.id)));
+    ids = [q];
+    expect(JSON.parse(JSON.stringify(asked).replaceAll(q, "<q1>"))).toMatchInlineSnapshot(`
+      [
+        {
+          "args": {
+            "blocks": [
+              {
+                "text": {
+                  "text": "Ship *2.4* today?",
+                  "type": "mrkdwn",
+                },
+                "type": "section",
+              },
+              {
+                "elements": [
+                  {
+                    "action_id": "choice-0",
+                    "text": {
+                      "text": "Yes",
+                      "type": "plain_text",
+                    },
+                    "type": "button",
+                    "value": "{"k":"q","q":"<q1>","o":"Yes"}",
+                  },
+                  {
+                    "action_id": "choice-1",
+                    "text": {
+                      "text": "Not yet",
+                      "type": "plain_text",
+                    },
+                    "type": "button",
+                    "value": "{"k":"q","q":"<q1>","o":"Not yet"}",
+                  },
+                ],
+                "type": "actions",
+              },
+              {
+                "elements": [
+                  {
+                    "text": "Or reply in this thread.",
+                    "type": "mrkdwn",
+                  },
+                ],
+                "type": "context",
+              },
+            ],
+            "channel": "D6",
+            "text": "Ship **2.4** today?",
+            "thread_ts": "1800000060.0001",
+            "unfurl_links": false,
+          },
+          "auth": "Bearer xoxb-chatty",
+          "method": "chat.postMessage",
+        },
+      ]
+    `);
+    const value = JSON.stringify({ k: "q", q, o: "Yes" });
+    // Someone else clicks; its owner clicks; its owner clicks again.
+    expect(await step(() => click("U_MAX", value))).toMatchInlineSnapshot(`
+      [
+        {
+          "args": {
+            "channel": "D6",
+            "text": "Only <@U_LENA> answers my questions.",
+            "thread_ts": "1800000060.0001",
+            "unfurl_links": false,
+          },
+          "auth": "Bearer xoxb-chatty",
+          "method": "chat.postMessage",
+        },
+      ]
+    `);
+    expect(await step(() => click("U_LENA", value))).toMatchInlineSnapshot(`
+      [
+        {
+          "args": {
+            "blocks": [
+              {
+                "text": {
+                  "text": "Ship 2.4 today?",
+                  "type": "mrkdwn",
+                },
+                "type": "section",
+              },
+              {
+                "elements": [
+                  {
+                    "text": "✓ *Yes* · Lena",
+                    "type": "mrkdwn",
+                  },
+                ],
+                "type": "context",
+              },
+            ],
+            "channel": "D6",
+            "text": "Ship 2.4 today?",
+            "ts": "1800000061.0001",
+          },
+          "auth": "Bearer xoxb-chatty",
+          "method": "chat.update",
+        },
+      ]
+    `);
+    expect((await hostCall(start.runToken, "GET", `/v1/bot/questions/${q}`)).json).toEqual({ answer: "Yes", author: "Lena Vogel" });
+    expect(await step(() => click("U_LENA", value))).toMatchInlineSnapshot(`
+      [
+        {
+          "args": {
+            "blocks": [
+              {
+                "text": {
+                  "text": "Ship 2.4 today?",
+                  "type": "mrkdwn",
+                },
+                "type": "section",
+              },
+              {
+                "elements": [
+                  {
+                    "text": "Already answered, or no longer asked.",
+                    "type": "mrkdwn",
+                  },
+                ],
+                "type": "context",
+              },
+            ],
+            "channel": "D6",
+            "text": "Ship 2.4 today?",
+            "ts": "1800000061.0001",
+          },
+          "auth": "Bearer xoxb-chatty",
+          "method": "chat.update",
+        },
+      ]
+    `);
+    // A question without choices, answered by a reply in the thread.
+    let q2 = "";
+    const asked2 = await step(async () => (q2 = String((await hostCall(start.runToken, "POST", "/v1/bot/ask", { question: "Notes channel?", choices: [] })).json.id)));
+    ids = [q, q2];
+    expect(JSON.parse(JSON.stringify(asked2).replaceAll(q2, "<q2>"))).toMatchInlineSnapshot(`
+      [
+        {
+          "args": {
+            "blocks": [
+              {
+                "text": {
+                  "text": "Notes channel?",
+                  "type": "mrkdwn",
+                },
+                "type": "section",
+              },
+              {
+                "elements": [
+                  {
+                    "text": "Reply in this thread.",
+                    "type": "mrkdwn",
+                  },
+                ],
+                "type": "context",
+              },
+            ],
+            "channel": "D6",
+            "text": "Notes channel?",
+            "thread_ts": "1800000060.0001",
+            "unfurl_links": false,
+          },
+          "auth": "Bearer xoxb-chatty",
+          "method": "chat.postMessage",
+        },
+      ]
+    `);
+    expect(await step(() => sendEvent({ type: "event_callback", event_id: "EvPinQ2", event: { type: "message", channel_type: "im", user: "U_LENA", text: "#releases", channel: "D6", ts: "1800000062.0001", thread_ts: "1800000060.0001" } }))).toMatchInlineSnapshot(`
+      [
+        {
+          "args": {
+            "blocks": [
+              {
+                "text": {
+                  "text": "Notes channel?",
+                  "type": "mrkdwn",
+                },
+                "type": "section",
+              },
+              {
+                "elements": [
+                  {
+                    "text": "✓ *#releases* · Lena",
+                    "type": "mrkdwn",
+                  },
+                ],
+                "type": "context",
+              },
+            ],
+            "channel": "D6",
+            "text": "Notes channel?",
+            "ts": "<posted>",
+          },
+          "auth": "Bearer xoxb-chatty",
+          "method": "chat.update",
+        },
+      ]
+    `);
+    expect((await hostCall(start.runToken, "GET", `/v1/bot/questions/${q2}`)).json).toEqual({ answer: "#releases", author: "Lena Vogel" });
+    // Its last word, and nothing after it.
+    expect(await step(() => hostCall(host, "POST", `/v1/host/runs/${start.run.id}`, { status: "succeeded", summary: "Shipped *2.4*." }))).toMatchInlineSnapshot(`
+      [
+        {
+          "args": {
+            "channel": "D6",
+            "text": "Shipped *2.4*.",
+            "thread_ts": "1800000060.0001",
+            "unfurl_links": false,
+          },
+          "auth": "Bearer xoxb-chatty",
+          "method": "chat.postMessage",
+        },
+      ]
+    `);
+    expect(await step(() => hostCall(start.runToken, "POST", "/v1/bot/reply", { text: "late" }))).toEqual([]);
+  });
+
   it("everyone in the workspace can ask it by default; guests and other workspaces only once picked", async () => {
     const said = async (t: string) => ((await call("GET", `/v1/app/routines/${bot}/thread`)).json.messages as { author: string | null; text: string }[]).filter((m) => m.author === "Slack" && m.text.includes(t));
     await sendEvent({ type: "event_callback", event_id: "EvW1", event: { type: "app_mention", user: "U_MAX", text: "<@U_BOT> what broke?", channel: "C9", ts: "1800000030.0001" } });

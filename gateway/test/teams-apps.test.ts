@@ -405,6 +405,342 @@ describe("a bot's own Teams app", () => {
     expect(sent.at(-1)).toMatchObject({ conv: "a:dm-lena", body: { text: "Shipped." } });
   });
 
+  // Pinned for the channel refactor (step 4: questions, cards, a run's words and files).
+  it("pinned: a run's words and files, its questions as cards, every kind of answer, and its last word", async () => {
+    const dm = { id: "a:dm-pinq", conversationType: "personal", tenantId: TENANT };
+    let ids: string[] = [];
+    const step = async (act: () => Promise<unknown>) => {
+      sent = [];
+      updated = [];
+      await act();
+      await s.folders.teams!.idle();
+      return JSON.parse(ids.reduce((t, id, i) => t.replaceAll(id, `<q${i + 1}>`), JSON.stringify({ sent, updated })).replace(/\/v1\/teams\/files\/[^"]+/g, "/v1/teams/files/<link>")) as unknown;
+    };
+    await send(activity({ id: "pinq-0", text: "plan for 2.4?", conversation: dm }));
+    const start = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string }; runToken: string };
+    // Mid-run: words and a file.
+    expect(await step(() => hostCall(start.runToken, "POST", "/v1/bot/reply", { text: "Looking **now**.", files: [{ name: "chart.png", type: "image/png", data: PNG.toString("base64") }] }))).toMatchInlineSnapshot(`
+      {
+        "sent": [
+          {
+            "body": {
+              "text": "Looking **now**.",
+              "textFormat": "markdown",
+              "type": "message",
+            },
+            "conv": "a:dm-pinq",
+          },
+          {
+            "body": {
+              "attachments": [
+                {
+                  "contentType": "image/png",
+                  "contentUrl": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP4//8/AAX+Av6n1qSzAAAAAElFTkSuQmCC",
+                  "name": "chart.png",
+                },
+              ],
+              "type": "message",
+            },
+            "conv": "a:dm-pinq",
+          },
+        ],
+        "updated": [],
+      }
+    `);
+    // A question with choices: a card.
+    let q = "";
+    const asked = await step(async () => (q = String((await hostCall(start.runToken, "POST", "/v1/bot/ask", { question: "Ship **2.4** today?", choices: ["Yes", "Not yet"], details: "CI is green." })).json.id)));
+    ids = [q];
+    expect(JSON.parse(JSON.stringify(asked).replaceAll(q, "<q1>"))).toMatchInlineSnapshot(`
+      {
+        "sent": [
+          {
+            "body": {
+              "attachments": [
+                {
+                  "content": {
+                    "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+                    "actions": [
+                      {
+                        "data": {
+                          "ambient": "answer",
+                          "o": "Yes",
+                          "q": "<q1>",
+                        },
+                        "title": "Yes",
+                        "type": "Action.Submit",
+                      },
+                      {
+                        "data": {
+                          "ambient": "answer",
+                          "o": "Not yet",
+                          "q": "<q1>",
+                        },
+                        "title": "Not yet",
+                        "type": "Action.Submit",
+                      },
+                      {
+                        "data": {
+                          "ambient": "answer",
+                          "q": "<q1>",
+                        },
+                        "title": "Send",
+                        "type": "Action.Submit",
+                      },
+                    ],
+                    "body": [
+                      {
+                        "text": "Ship **2.4** today?",
+                        "type": "TextBlock",
+                        "weight": "Bolder",
+                        "wrap": true,
+                      },
+                      {
+                        "isSubtle": true,
+                        "size": "Small",
+                        "text": "CI is green.",
+                        "type": "TextBlock",
+                        "wrap": true,
+                      },
+                      {
+                        "id": "other",
+                        "isMultiline": true,
+                        "maxLength": 4000,
+                        "placeholder": "Or write something else",
+                        "type": "Input.Text",
+                      },
+                    ],
+                    "type": "AdaptiveCard",
+                    "version": "1.5",
+                  },
+                  "contentType": "application/vnd.microsoft.card.adaptive",
+                },
+              ],
+              "summary": "Chatty asks: Ship **2.4** today?",
+              "type": "message",
+            },
+            "conv": "a:dm-pinq",
+          },
+        ],
+        "updated": [],
+      }
+    `);
+    const cardId = "msg-1";
+    // Someone else clicks; its owner clicks; its owner clicks again.
+    expect(await step(() => send(activity({ id: "pinq-1", from: { id: "29:x", name: "Max", aadObjectId: STRANGER }, value: { ambient: "answer", q, o: "Yes" }, replyToId: cardId, conversation: dm })))).toMatchInlineSnapshot(`
+      {
+        "sent": [
+          {
+            "body": {
+              "text": "Only Lena Vogel answers my questions.",
+              "textFormat": "markdown",
+              "type": "message",
+            },
+            "conv": "a:dm-pinq",
+          },
+        ],
+        "updated": [],
+      }
+    `);
+    expect(await step(() => send(activity({ id: "pinq-2", value: { ambient: "answer", q, o: "Yes" }, replyToId: cardId, conversation: dm })))).toMatchInlineSnapshot(`
+      {
+        "sent": [],
+        "updated": [
+          {
+            "body": {
+              "attachments": [
+                {
+                  "content": {
+                    "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+                    "body": [
+                      {
+                        "text": "Ship **2.4** today?",
+                        "type": "TextBlock",
+                        "weight": "Bolder",
+                        "wrap": true,
+                      },
+                      {
+                        "color": "Good",
+                        "text": "✓ Yes",
+                        "type": "TextBlock",
+                        "wrap": true,
+                      },
+                      {
+                        "isSubtle": true,
+                        "size": "Small",
+                        "text": "Answered by Lena Vogel",
+                        "type": "TextBlock",
+                        "wrap": true,
+                      },
+                    ],
+                    "type": "AdaptiveCard",
+                    "version": "1.5",
+                  },
+                  "contentType": "application/vnd.microsoft.card.adaptive",
+                },
+              ],
+              "id": "msg-1",
+              "type": "message",
+            },
+            "conv": "a:dm-pinq",
+            "id": "msg-1",
+          },
+        ],
+      }
+    `);
+    expect((await hostCall(start.runToken, "GET", `/v1/bot/questions/${q}`)).json).toEqual({ answer: "Yes", author: "Lena Vogel" });
+    expect(await step(() => send(activity({ id: "pinq-3", value: { ambient: "answer", q, o: "Not yet" }, replyToId: cardId, conversation: dm })))).toMatchInlineSnapshot(`
+      {
+        "sent": [],
+        "updated": [
+          {
+            "body": {
+              "attachments": [
+                {
+                  "content": {
+                    "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+                    "body": [
+                      {
+                        "isSubtle": true,
+                        "text": "Already answered, or no longer asked.",
+                        "type": "TextBlock",
+                        "wrap": true,
+                      },
+                    ],
+                    "type": "AdaptiveCard",
+                    "version": "1.5",
+                  },
+                  "contentType": "application/vnd.microsoft.card.adaptive",
+                },
+              ],
+              "id": "msg-1",
+              "type": "message",
+            },
+            "conv": "a:dm-pinq",
+            "id": "msg-1",
+          },
+        ],
+      }
+    `);
+    // A question without choices, answered by typing in the chat.
+    let q2 = "";
+    const asked2 = await step(async () => (q2 = String((await hostCall(start.runToken, "POST", "/v1/bot/ask", { question: "Notes channel?", choices: [] })).json.id)));
+    ids = [q, q2];
+    expect(JSON.parse(JSON.stringify(asked2).replaceAll(q2, "<q2>"))).toMatchInlineSnapshot(`
+      {
+        "sent": [
+          {
+            "body": {
+              "attachments": [
+                {
+                  "content": {
+                    "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+                    "actions": [
+                      {
+                        "data": {
+                          "ambient": "answer",
+                          "q": "<q2>",
+                        },
+                        "title": "Send",
+                        "type": "Action.Submit",
+                      },
+                    ],
+                    "body": [
+                      {
+                        "text": "Notes channel?",
+                        "type": "TextBlock",
+                        "weight": "Bolder",
+                        "wrap": true,
+                      },
+                      {
+                        "id": "other",
+                        "isMultiline": true,
+                        "maxLength": 4000,
+                        "placeholder": "Your answer",
+                        "type": "Input.Text",
+                      },
+                    ],
+                    "type": "AdaptiveCard",
+                    "version": "1.5",
+                  },
+                  "contentType": "application/vnd.microsoft.card.adaptive",
+                },
+              ],
+              "summary": "Chatty asks: Notes channel?",
+              "type": "message",
+            },
+            "conv": "a:dm-pinq",
+          },
+        ],
+        "updated": [],
+      }
+    `);
+    expect(await step(() => send(activity({ id: "pinq-4", text: "<p>#releases</p>", conversation: dm })))).toMatchInlineSnapshot(`
+      {
+        "sent": [],
+        "updated": [
+          {
+            "body": {
+              "attachments": [
+                {
+                  "content": {
+                    "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+                    "body": [
+                      {
+                        "text": "Notes channel?",
+                        "type": "TextBlock",
+                        "weight": "Bolder",
+                        "wrap": true,
+                      },
+                      {
+                        "color": "Good",
+                        "text": "✓ #releases",
+                        "type": "TextBlock",
+                        "wrap": true,
+                      },
+                      {
+                        "isSubtle": true,
+                        "size": "Small",
+                        "text": "Answered by Lena Vogel",
+                        "type": "TextBlock",
+                        "wrap": true,
+                      },
+                    ],
+                    "type": "AdaptiveCard",
+                    "version": "1.5",
+                  },
+                  "contentType": "application/vnd.microsoft.card.adaptive",
+                },
+              ],
+              "id": "msg-1",
+              "type": "message",
+            },
+            "conv": "a:dm-pinq",
+            "id": "msg-1",
+          },
+        ],
+      }
+    `);
+    expect((await hostCall(start.runToken, "GET", `/v1/bot/questions/${q2}`)).json).toEqual({ answer: "#releases", author: "Lena Vogel" });
+    // Its last word, and nothing after it.
+    expect(await step(() => hostCall(host, "POST", `/v1/host/runs/${start.run.id}`, { status: "succeeded", summary: "Shipped *2.4*." }))).toMatchInlineSnapshot(`
+      {
+        "sent": [
+          {
+            "body": {
+              "text": "Shipped *2.4*.",
+              "textFormat": "markdown",
+              "type": "message",
+            },
+            "conv": "a:dm-pinq",
+          },
+        ],
+        "updated": [],
+      }
+    `);
+    expect(await step(() => hostCall(start.runToken, "POST", "/v1/bot/reply", { text: "late" }))).toEqual({ sent: [], updated: [] });
+  });
+
   it("takes files sent in a chat, names the ones it can't open, and sends its own back", async () => {
     sent = [];
     await send(

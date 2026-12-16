@@ -12,12 +12,16 @@
 //                           the thread's lane) ──▶ the reply's place remembered ──▶ the bot woken
 //                           (or "paused" said in the thread)
 //
-// Step 2 of the migration moved the team Amb's channel turns here, step 3 the bots' messages;
-// questions and files follow.
+//   a bot's run speaks  ──▶ the threads that run is answering ──▶ its words (once), its files, or its
+//                           question (buttons, a card) kept as open ──▶ at its end, those threads let go
+//   an answer to it     ──▶ the bot's owner's answer ──▶ the question closed, the buttons or card say so
+//
+// Step 2 of the migration moved the team Amb's channel turns here, step 3 the bots' messages,
+// step 4 a run's words and questions and their answers.
 import { api, type Control } from "../control.ts";
 import type { Attachments, FileRef, IncomingFile } from "../bots/attachments.ts";
 import type { BotLanes } from "../bots/bot-lanes.ts";
-import { CHAT_STYLE } from "../bots/chat-style.ts";
+import { alreadyPosted, CHAT_STYLE, remember } from "../bots/chat-style.ts";
 import { sealMessage } from "../bots/messages.ts";
 import type { Owner, RoutineKeys } from "../routines/keys.ts";
 import type { AmbDoorDeps, TeamTurnPayload } from "./amb-doors.ts";
@@ -160,4 +164,107 @@ export async function messageBot(d: BotWakeDeps, owner: Owner, routineId: string
   const out = (await d.control.m(api.bots.wake, { id: routineId, iv: sealed.iv, ct: sealed.ct, authorName: port.words.author, run: true, now: now() })) as { ok: boolean; hostId?: string | null; enabled?: boolean };
   if (out.ok && out.enabled && out.hostId) d.startNow?.(String(out.hostId), routineId);
   if (out.ok && !out.enabled) await port.reply(PAUSED);
+}
+
+// ---- a bot's question, answered ----
+
+/** Files the bot's owner's answer to its open question (app.ts): answered, already gone, or why not. */
+export type BotAnswer = (uid: string, routineId: string, questionId: string, text: string) => Promise<"answered" | "gone" | { error: string }>;
+
+/** What a platform gives the router for one answer to a bot's question. */
+export interface AnswerPort {
+  /** Said when the bot doesn't know whose answers to take. */
+  readonly noAdder: string;
+  /** The question isn't open there anymore. */
+  forget(): Promise<void>;
+  /** Its buttons or card say what was answered and by whom (null: already answered, or no longer asked). */
+  markAnswered(answer: string | null, by: string | null): Promise<void>;
+  /** Says why the answer wasn't taken, where the question was asked. Never throws. */
+  say(text: string): Promise<void>;
+}
+
+/**
+ * An answer to a bot's question (a click, or a reply where it waits), filed as the person who added
+ * the bot. "gone": it was answered before, or isn't open anymore; "failed": said there, still open.
+ */
+export async function answerBotQuestion(answer: BotAnswer | undefined, adderUid: string | undefined, routineId: string, questionId: string, text: string, by: string, port: AnswerPort): Promise<"answered" | "gone" | "failed"> {
+  const out = adderUid && answer ? await answer(adderUid, routineId, questionId, text).catch((err: Error) => ({ error: err.message })) : { error: port.noAdder };
+  if (out === "answered" || out === "gone") {
+    await port.forget();
+    await port.markAnswered(out === "answered" ? text : null, out === "answered" ? by : null);
+    return out;
+  }
+  await port.say(out.error);
+  return "failed";
+}
+
+// ---- a bot's run speaks ----
+
+/** A thread a run answers: where it was asked, when, and the run that took it. */
+export interface RunTarget {
+  at: number;
+  runId?: string;
+}
+
+/** A question of the bot's still open in a thread. */
+export interface OpenAsk {
+  q: string;
+  at: number;
+}
+
+/** A bot's reply places on one platform: its threads, its current run, its open questions. */
+export interface RunReplies<T extends RunTarget, A extends OpenAsk> {
+  targets: T[];
+  run?: { id: string; hash: string };
+  asks?: A[];
+}
+
+/** What a platform gives the router to say a run's words in the threads it answers. */
+export interface RunWordsPort<T extends RunTarget, A extends OpenAsk> {
+  load(): Promise<RunReplies<T, A> | null>;
+  /** Changes the record, one change at a time per bot (null: no change). */
+  update(change: (r: RunReplies<T, A>) => RunReplies<T, A> | null): Promise<unknown>;
+  /** Whether its app can still post (false: nothing is said). */
+  open(): Promise<boolean>;
+  /** Its words in one thread. */
+  post(t: T, text: string): Promise<void>;
+  /** Its question in one thread (buttons, a card); the open question to keep. */
+  ask(t: T, question: { id: string; text: string; choices: string[]; details?: string }): Promise<A>;
+  /** Its files in these threads (none: nothing to do). */
+  sendFiles(threads: T[]): Promise<void>;
+  /** Whether a new question in `t` replaces this open one (Teams: one per chat; Slack: they add up). */
+  replaces(open: A, t: T): boolean;
+}
+
+/** How long a question's buttons or card answer it. */
+export const ASK_FOR_MS = 24 * 3600_000;
+/** At most this many threads and open questions are kept per bot. */
+export const TARGETS_MAX = 10;
+
+/**
+ * A run says something: in the threads that run is answering, its words (a final one not again if
+ * it already said it), its files, or its question (kept as open). At its end, those threads let go.
+ */
+export async function sayRunWords<T extends RunTarget, A extends OpenAsk>(port: RunWordsPort<T, A>, posted: Map<string, { texts: string[]; at: number }>, text: string, final: boolean, run: { id?: string; hash?: string }, question: { id: string; text: string; choices: string[]; details?: string } | undefined, now: () => number = Date.now): Promise<void> {
+  const r = await port.load();
+  if (!r?.targets?.length) return;
+  const runId = run.id ?? (run.hash && r.run?.hash === run.hash ? r.run.id : undefined);
+  if (!runId) return;
+  const mine = r.targets.filter((t) => t.runId === runId);
+  if (!mine.length) return;
+  if (!(await port.open())) return;
+  if (question) {
+    const asks: A[] = [];
+    for (const t of mine) asks.push(await port.ask(t, question));
+    const at = now();
+    await port.update((cur) => ({ ...cur, asks: [...(cur.asks ?? []).filter((a) => at - a.at < ASK_FOR_MS && !mine.some((t) => port.replaces(a, t))), ...asks].slice(-TARGETS_MAX) }));
+  } else if (text.trim() && !(final && alreadyPosted(posted, runId, text))) {
+    for (const t of mine) await port.post(t, text);
+    if (!final) remember(posted, runId, text, now());
+  }
+  await port.sendFiles(mine);
+  if (final) {
+    posted.delete(runId);
+    await port.update((cur) => ({ targets: cur.targets.filter((t) => t.runId !== runId), ...(cur.run && cur.run.id !== runId ? { run: cur.run } : {}), ...(cur.asks ? { asks: cur.asks } : {}) }));
+  }
 }

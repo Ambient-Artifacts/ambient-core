@@ -29,11 +29,10 @@ import { pngSize, teamsPackage } from "./teams-package.ts";
 import type { Attachments, FileRef } from "./attachments.ts";
 import { download, FILES_BYTES_MAX, leftLine, takeFiles, threadSoFar, THREAD_MAX, type OfferedFile, type ThreadMessage } from "../channels/channel-files.ts";
 import { AMB, forAmb, type AmbDoorDeps } from "../channels/amb-doors.ts";
-import { answerInTeamChannel, messageBot } from "../channels/router.ts";
+import { answerBotQuestion, answerInTeamChannel, ASK_FOR_MS, messageBot, sayRunWords, TARGETS_MAX } from "../channels/router.ts";
 import { CORRECTION_TEXT, correctionCard, correctionChoice, type CorrectionChoice, type Decided, type Lang } from "../channels/teams-corrections.ts";
 import type { AmbChannel, OutFile, Question } from "../channels/reach.ts";
 import { onlyLine, type BotAskers } from "./askers.ts";
-import { alreadyPosted, remember } from "./chat-style.ts";
 
 const TENANT = "teams:tenant";
 const APP = "teams:app";
@@ -41,9 +40,6 @@ const REPLY = "teams:reply";
 const STATE_TTL_MS = 15 * 60_000;
 /** An answer goes back to Teams only for a message this recent (a later scheduled run doesn't). */
 const REPLY_FOR_MS = 6 * 60 * 60_000;
-const TARGETS_MAX = 10;
-/** A question's card answers for this long (a run waits a few minutes, then is woken by the answer). */
-const ASK_FOR_MS = 24 * 3600_000;
 const ADAPTIVE_CARD = "application/vnd.microsoft.card.adaptive";
 const FILE_INFO = "application/vnd.microsoft.teams.file.download.info";
 const AMB_LINK = "teams:amb-link";
@@ -1173,23 +1169,18 @@ export class TeamsApps {
     await this.answerAsk(owner, routineId, app, ask, submit.text, a.from.name ?? "you", a.serviceUrl);
   }
 
-  /** Answers the question as the bot's owner; the card then says what was answered, or that it's gone. */
+  /** Answers the question as the bot's owner; the card then says what was answered, or that it's gone (channels/router.ts). */
   private async answerAsk(owner: Owner, routineId: string, app: AppRecord, ask: Ask, text: string, by: string, serviceUrl: string): Promise<"answered" | "gone" | "failed"> {
     const client = this.client(app);
-    const uid = app.adderUid;
-    const out = uid && this.d.answer ? await this.d.answer(uid, routineId, ask.q, text).catch((err: Error) => ({ error: err.message })) : { error: "This bot doesn't know whose answers to take. Add it to Teams again from Ambient." };
-    const forget = () => this.replies(owner, routineId, (cur) => ({ ...cur, asks: (cur.asks ?? []).filter((x) => !(x.q === ask.q && x.conv === ask.conv)) }));
-    if (out === "answered" || out === "gone") {
-      await forget();
-      if (ask.activityId) {
-        const card = out === "answered" ? answeredCard(ask.text, text, by) : answeredCard(ask.text, null, null);
-        await client.update(serviceUrl, ask.conv, ask.activityId, { attachments: [{ contentType: ADAPTIVE_CARD, content: card }] }).catch(() => undefined);
-      }
-      if (out === "gone" && !ask.activityId) await client.send(serviceUrl, ask.conv, { text: "That question is already answered.", textFormat: "markdown" }).catch(() => undefined);
-      return out;
-    }
-    await client.send(serviceUrl, ask.conv, { text: out.error, textFormat: "markdown" }).catch(() => undefined);
-    return "failed";
+    return answerBotQuestion(this.d.answer, app.adderUid, routineId, ask.q, text, by, {
+      noAdder: "This bot doesn't know whose answers to take. Add it to Teams again from Ambient.",
+      forget: async () => void (await this.replies(owner, routineId, (cur) => ({ ...cur, asks: (cur.asks ?? []).filter((x) => !(x.q === ask.q && x.conv === ask.conv)) }))),
+      markAnswered: async (answer, who) => {
+        if (ask.activityId) await client.update(serviceUrl, ask.conv, ask.activityId, { attachments: [{ contentType: ADAPTIVE_CARD, content: answeredCard(ask.text, answer, who) }] }).catch(() => undefined);
+        else if (answer === null) await client.send(serviceUrl, ask.conv, { text: "That question is already answered.", textFormat: "markdown" }).catch(() => undefined);
+      },
+      say: async (why) => void (await client.send(serviceUrl, ask.conv, { text: why, textFormat: "markdown" }).catch(() => undefined)),
+    });
   }
 
   /** A channel it was mentioned in: kept with its name and team, so its news can go there. */
@@ -1265,36 +1256,40 @@ export class TeamsApps {
   }
 
   said(owner: Owner, routineId: string, text: string, final: boolean, run: { id?: string; hash?: string }, question?: { id: string; text: string; choices: string[]; details?: string }, files: { ref: FileRef; data: string }[] = []): void {
+    let app: AppRecord | null = null;
+    let client: BotClient | null = null;
+    // The rest is every platform's (channels/router.ts).
     this.track(
-      (async () => {
-        const r = await this.get<Replies>(owner, REPLY, routineId);
-        if (!r?.targets?.length) return;
-        const runId = run.id ?? (run.hash && r.run?.hash === run.hash ? r.run.id : undefined);
-        if (!runId) return;
-        const mine = r.targets.filter((t) => t.runId === runId);
-        if (!mine.length) return;
-        const app = await this.get<AppRecord>(owner, APP, routineId);
-        if (!app?.secret || !app.serviceUrl) return;
-        const client = this.client(app);
-        if (question) {
-          // Its question as a card: a button per choice, and a box to write something else.
-          const asks: Ask[] = [];
-          for (const t of mine) {
-            const activityId = await client.send(app.serviceUrl, t.conv, { attachments: [{ contentType: ADAPTIVE_CARD, content: questionCard(question) }], summary: `${app.name} asks: ${question.text}`.slice(0, 200) });
-            asks.push({ q: question.id, conv: t.conv, ...(activityId ? { activityId } : {}), text: question.text, at: this.now() });
-          }
-          const now = this.now();
-          await this.replies(owner, routineId, (cur) => ({ ...cur, asks: [...(cur.asks ?? []).filter((a) => now - a.at < ASK_FOR_MS && !mine.some((t) => t.conv === a.conv)), ...asks].slice(-TARGETS_MAX) }));
-        } else if (text.trim() && !(final && alreadyPosted(this.posted, runId, text))) {
-          for (const t of mine) for (const part of splitText(text)) await client.send(app.serviceUrl, t.conv, { text: part, textFormat: "markdown" });
-          if (!final) remember(this.posted, runId, text, this.now());
-        }
-        if (files.length) for (const t of mine) await this.sendFiles(owner, routineId, client, app.serviceUrl, t.conv, files);
-        if (final) {
-          this.posted.delete(runId);
-          await this.replies(owner, routineId, (cur) => ({ targets: cur.targets.filter((t) => t.runId !== runId), ...(cur.run && cur.run.id !== runId ? { run: cur.run } : {}), ...(cur.asks ? { asks: cur.asks } : {}) }));
-        }
-      })(),
+      sayRunWords<Target, Ask>(
+        {
+          load: () => this.get<Replies>(owner, REPLY, routineId),
+          update: (change) => this.replies(owner, routineId, change),
+          open: async () => {
+            app = await this.get<AppRecord>(owner, APP, routineId);
+            if (!app?.secret || !app.serviceUrl) return false;
+            client = this.client(app);
+            return true;
+          },
+          post: async (t, said) => {
+            for (const part of splitText(said)) await client!.send(app!.serviceUrl!, t.conv, { text: part, textFormat: "markdown" });
+          },
+          ask: async (t, q) => {
+            // Its question as a card: a button per choice, and a box to write something else.
+            const activityId = await client!.send(app!.serviceUrl!, t.conv, { attachments: [{ contentType: ADAPTIVE_CARD, content: questionCard(q) }], summary: `${app!.name} asks: ${q.text}`.slice(0, 200) });
+            return { q: q.id, conv: t.conv, ...(activityId ? { activityId } : {}), text: q.text, at: this.now() };
+          },
+          sendFiles: async (threads) => {
+            if (files.length) for (const t of threads) await this.sendFiles(owner, routineId, client!, app!.serviceUrl!, t.conv, files);
+          },
+          replaces: (open, t) => open.conv === t.conv,
+        },
+        this.posted,
+        text,
+        final,
+        run,
+        question,
+        () => this.now(),
+      ),
     );
   }
 }
