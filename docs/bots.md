@@ -1684,8 +1684,9 @@ Per person, a sealed record:
 - `notify`: `"important"` (default: the heartbeat, every half hour 08–21, tells them when a bot
   failed, a decision waited over two hours, or a command waits for approval; at most six messages
   a day, none at night) or `"never"`.
-- `reach`: where Amb writes first: `"app"` (default: a push) or `"imessage"` (a text; only once
-  iMessage is connected, 400 `not_connected` before). See [Channels](#channels).
+- `reach`: where Amb writes first: `"app"` (default: a push), `"imessage"` (a text; only once
+  iMessage is connected, 400 `not_connected` before), or `"slack"` / `"teams"` (only once they
+  wrote to Ambient there in a direct message, 400 `not_connected` before). See [Channels](#channels).
 - `browser`: a browser in their chat with Amb, `false` by default. See "Amb's browser".
 
 `GET /v1/app/ambient/settings` → `{ "notify": "important", "reach": "app", "browser": false }`;
