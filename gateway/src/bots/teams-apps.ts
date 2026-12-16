@@ -29,7 +29,8 @@ import { snippet, splitText } from "./slack-apps.ts";
 import { pngSize, teamsPackage } from "./teams-package.ts";
 import type { Attachments, FileRef } from "./attachments.ts";
 import { download, FILES_BYTES_MAX, leftLine, takeFiles, threadSoFar, THREAD_MAX, type OfferedFile, type ThreadMessage } from "../channels/channel-files.ts";
-import { AMB, forAmb, type AmbDoorDeps, type TeamTurnPayload } from "../channels/amb-doors.ts";
+import { AMB, forAmb, type AmbDoorDeps } from "../channels/amb-doors.ts";
+import { answerInTeamChannel } from "../channels/router.ts";
 import { CORRECTION_TEXT, correctionCard, correctionChoice, type CorrectionChoice, type Decided, type Lang } from "../channels/teams-corrections.ts";
 import type { AmbChannel, OutFile, Question } from "../channels/reach.ts";
 import { onlyLine, type BotAskers } from "./askers.ts";
@@ -991,25 +992,19 @@ export class TeamsApps {
     if (!text && !files.length && !all.length) return;
     void client.typing(a.serviceUrl, target).catch(() => undefined);
     if (kind !== "personal") {
-      // A channel or group chat: the team's Amb, with the team's brain only.
-      if (owner.kind !== "team" || !amb.teamTurn) {
-        await client.send(a.serviceUrl, target, { text: t.channelNeedsTeam, textFormat: "markdown" });
-        return;
-      }
+      // A channel or group chat: the team's Amb, with the team's brain only (channels/router.ts).
       // Kept with its team's id: the team's loops can post there, and write to the people in it.
-      if (kind === "channel") app = await this.remember(owner, AMB, app, conv, a);
-      const before = kind === "channel" && root ? await this.threadMessages(app, a, root) : [];
-      // Written down until its answer is posted: a restart in between answers it after all.
-      const payload: TeamTurnPayload = { teamId: owner.teamId, asker: account, conversation: `teams:${target}`, text: `${text}${leftLine(all)}`, thread: before, to: { teams: { serviceUrl: a.serviceUrl, conv: target } } };
-      const turn = (await amb.turns?.enqueue(owner, "team-amb", payload as unknown as Record<string, unknown>)) ?? null;
-      const started = this.now();
-      const answer = await amb.teamTurn(owner.teamId, account, payload.conversation, payload.text, files, before).catch((err: Error) => {
-        console.warn(`[teams] ${app.name}: the team's answer failed: ${err.message}`);
-        return { text: t.failed(err.message) };
-      });
-      console.log(`[teams] ${app.name}: answered in the ${kind} after ${Math.round((this.now() - started) / 1000)} s`);
-      if (answer?.text) for (const part of splitText(answer.text)) await client.send(a.serviceUrl, target, { text: part, textFormat: "markdown" });
-      await amb.turns?.done(turn);
+      if (kind === "channel" && owner.kind === "team" && amb.teamTurn) app = await this.remember(owner, AMB, app, conv, a);
+      const known = app;
+      await answerInTeamChannel(amb, owner, {
+        kind: "teams",
+        label: known.name,
+        words: { channelNeedsTeam: t.channelNeedsTeam, failed: t.failed },
+        readThread: async () => (kind === "channel" && root ? this.threadMessages(known, a, root) : []),
+        reply: async (said) => {
+          for (const part of splitText(said)) await client.send(a.serviceUrl, target, { text: part, textFormat: "markdown" });
+        },
+      }, { asker: account, text: `${text}${leftLine(all)}`, files, conversation: `teams:${target}`, to: { teams: { serviceUrl: a.serviceUrl, conv: target } }, where: kind }, () => this.now());
       return;
     }
     // A direct chat: their own Amb, and this chat is their Teams door to it.
