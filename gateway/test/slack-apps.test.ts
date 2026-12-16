@@ -997,6 +997,9 @@ describe("a bot's own Slack app", () => {
     expect(answer!.args.thread_ts).toBeUndefined();
     const chat = (await call("GET", "/v1/app/ambient/chat")).json as { messages: { role: string; text: string; via?: string | null }[] };
     expect(chat.messages.some((m) => m.role === "user" && m.text.includes("what's waiting on me?"))).toBe(true);
+    // Having written to it in Slack, Lena can choose Slack as where Amb writes first, in the app.
+    expect((await call("PUT", "/v1/app/ambient/settings", { reach: "slack" })).json).toMatchObject({ reach: "slack" });
+    expect((await call("PUT", "/v1/app/ambient/settings", { reach: "app" })).json).toMatchObject({ reach: "app" });
     // "new chat" typed in the DM starts over, as New chat in the app.
     await sendEvent({ type: "event_callback", event_id: "EvA0", event: { type: "message", channel_type: "im", user: "U_LENA", text: "new chat", channel: "DA", ts: "1800000020.0002" } }, { path: ambHook });
     await s.folders.slack!.idle();
