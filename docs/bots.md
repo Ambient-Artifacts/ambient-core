@@ -1528,6 +1528,15 @@ a bot's run ──▶ POST /v1/bot/mcp/:id (its run token) ──▶ the gateway
   names that can't shadow the run's own servers and only addresses at the gateway's relay.
 - **Amb** gets its connections in its session on a computer, with that session's own token; a
   change takes effect with the person's next message (the session starts again and carries on).
+- **A service that asks its user to confirm mid-call** (MCP form elicitation; Google's Gmail does
+  it before it hands over mail with personal data, and holds the mail back from any client that
+  can't ask) gets the bot's owner (`bots/mcp-confirm.ts`). The gateway says it can bring a form to
+  a person only for a bot's run; the request becomes a question in the bot's thread (Allow / Allow
+  for this run / Don't allow), never answered by Ambient for them, and their answer goes back to
+  the service while the call waits (up to 10 minutes; then the service hears "cancel"). "Allow
+  for this run" confirms the rest of that run's requests on that connection without asking
+  again. A form with a field only a person can type is declined. Amb's session doesn't offer to
+  confirm yet, so it gets the service's own refusal.
   Without a computer (the server's key), Amb doesn't have them.
 - **Addresses** must be https and public: nothing inside our own network (private, loopback and
   link-local ranges), no credentials in the address, and no redirects, so a key only ever goes to

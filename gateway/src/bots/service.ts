@@ -338,7 +338,11 @@ export class BotService {
 
   /** Whether the run's question was answered (the run then carries on with it). */
   async answer(authorization: string | undefined, questionId: string): Promise<{ answer: string | null; author: string | null }> {
-    const runTokenHash = this.tokenHash(authorization);
+    return this.answerAs(this.tokenHash(authorization), questionId);
+  }
+
+  /** The same, for a run already known by its token's hash (a service's confirmation, bots/mcp-confirm.ts). */
+  async answerAs(runTokenHash: string, questionId: string): Promise<{ answer: string | null; author: string | null }> {
     const who = await this.d.routines.control.q(api.bots.runOwner, { runTokenHash });
     if (!who) throw refused("run_over", "This run is over.", 409);
     const out = await this.d.routines.control.m(api.bots.questionAnswer, { runTokenHash, questionId });

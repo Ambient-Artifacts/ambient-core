@@ -14,8 +14,9 @@ import { addressKey, strikes } from "../limiter.ts";
 import type { Owner } from "../routines/keys.ts";
 import { RUN_TOKEN_PREFIX } from "../routines/service.ts";
 import { McpConnectionError, type McpConnections } from "./mcp-connections.ts";
+import type { McpConfirmations } from "./mcp-confirm.ts";
 
-type Who = { owner: Owner; who: { routineId: string } | { amb: true } };
+type Who = { owner: Owner; who: { routineId: string } | { amb: true }; runTokenHash?: string };
 
 export function mcpRelayPath(id: string): string {
   return `/v1/bot/mcp/${id}`;
@@ -26,6 +27,8 @@ export function mcpRelayRouter(d: {
   control: Control;
   /** Whose token it is, when it's the one Amb's session on a computer holds (bots/computer.ts). */
   ambUid?: (token: string) => string | null;
+  /** A service's confirmation mid-call goes to the bot's owner (bots/mcp-confirm.ts); without it, nobody can confirm. */
+  confirmations?: McpConfirmations;
   version: string;
 }): Router {
   const r = express.Router();
@@ -45,10 +48,11 @@ export function mcpRelayRouter(d: {
     const token = authorization?.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
     if (!token) return null;
     if (token.startsWith(RUN_TOKEN_PREFIX)) {
-      const run = await d.control.q(api.bots.runOwner, { runTokenHash: sha256Hex(token) });
+      const runTokenHash = sha256Hex(token);
+      const run = await d.control.q(api.bots.runOwner, { runTokenHash });
       if (!run) return null;
       const owner: Owner = run.teamId ? { kind: "team", teamId: String(run.teamId) } : { kind: "user", uid: String(run.createdBy) };
-      return { owner, who: { routineId: String(run.routineId) } };
+      return { owner, who: { routineId: String(run.routineId) }, runTokenHash };
     }
     const uid = d.ambUid?.(token);
     return uid ? { owner: { kind: "user", uid }, who: { amb: true } } : null;
@@ -87,7 +91,9 @@ export function mcpRelayRouter(d: {
     }));
     server.setRequestHandler(CallToolRequestSchema, async (request) => {
       try {
-        const out = await connections.call(me.owner, id, me.who, request.params.name, (request.params.arguments ?? {}) as Record<string, unknown>);
+        // A bot's run can be confirmed for by its owner; Amb's session on a computer can't yet.
+        const confirm = me.runTokenHash && d.confirmations ? d.confirmations.forRun(me.runTokenHash, id, granted.name) : undefined;
+        const out = await connections.call(me.owner, id, me.who, request.params.name, (request.params.arguments ?? {}) as Record<string, unknown>, confirm);
         return out as never;
       } catch (err) {
         // The model reads why, and can say so; nothing of the key or the address is in it.
