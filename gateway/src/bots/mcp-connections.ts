@@ -57,6 +57,8 @@ const CALL_WITH_CONFIRMATION_MAX_MS = 30 * 60_000;
 const STATELESS_VERSION = "2026-07-28";
 /** Rounds of "input required" one call may take before Ambient gives up on it. */
 const INPUT_ROUNDS_MAX = 5;
+/** How long a server that refused the stateless version gets the older one without being asked again. */
+const LEGACY_TTL_MS = 60 * 60_000;
 
 /**
  * A service asks, in the middle of a tool call, for its user's confirmation (MCP form
@@ -290,8 +292,8 @@ interface AppUse {
 const sameUrl = (a: string, b: string) => a.replace(/\/$/, "") === b.replace(/\/$/, "");
 
 export class McpConnections {
-  /** Servers known not to speak the stateless version (by address): they get the older one at once. */
-  private legacy = new Set<string>();
+  /** Servers known not to speak the stateless version (by address, until when): they get the older one at once. */
+  private legacy = new Map<string, number>();
   constructor(
     private d: {
       control: Control;
@@ -754,12 +756,13 @@ export class McpConnections {
         : undefined;
       // A call that can confirm goes out in the stateless version first, where a service asks for
       // the confirmation in its result; a server that doesn't speak it gets the older one after.
-      if (asking && !this.legacy.has(c.url)) {
+      if (asking && !((this.legacy.get(c.url) ?? 0) > Date.now())) {
         tick();
         try {
           const out = await this.statelessCall(c, () => this.write(owner, c), tool, args, asking, stop.signal);
           if (out) return out;
-          this.legacy.add(c.url);
+          // Asked again after an hour: a server may learn the stateless version.
+          this.legacy.set(c.url, Date.now() + LEGACY_TTL_MS);
         } finally {
           clearTimeout(clock);
         }
@@ -874,21 +877,21 @@ export class McpConnections {
 }
 
 /**
- * Whether a server refused a stateless request because it doesn't speak that version: a JSON-RPC
- * "unsupported version" (-32022), "invalid request" or "method not found", or an HTTP refusal
- * whose body isn't the stateless version's own error (an older server's "no session", "not
- * initialized"). A stateless server's other errors (a header it didn't like, a capability) aren't
- * that, nor is a refused sign-in or the tool's own failure.
+ * Whether a server refused a stateless request because it doesn't speak that version, so the tool
+ * didn't run and the older version may be tried: "unsupported version" (-32022) or "method not
+ * found" (-32601), or an older server's own "no session" / "not initialized" refusal. Nothing else:
+ * a stateless server failing for another reason must not get the tool run twice, nor be moved to
+ * the older version (where Gmail hides mail).
  */
 function notStateless(err: unknown): boolean {
-  const older = (code: number) => code === -32022 || code === -32600 || code === -32601 || code === -32000;
-  if (err instanceof McpError) return older(err.code);
-  if (!(err instanceof StreamableHTTPError) || ![400, 404, 405, 406, 415].includes(err.code ?? 0)) return false;
+  const said = (code: number | undefined, message: string) => code === -32022 || code === -32601 || /not initiali[sz]ed|no valid session|session id|unsupported protocol version/i.test(message);
+  if (err instanceof McpError) return said(err.code, err.message);
+  if (!(err instanceof StreamableHTTPError) || ![400, 404, 405, 406].includes(err.code ?? 0)) return false;
   const body = /\{[\s\S]*\}/.exec(err.message)?.[0];
   try {
-    const code = (JSON.parse(body ?? "") as { error?: { code?: number } }).error?.code;
-    return typeof code === "number" ? older(code) : true;
+    const e = (JSON.parse(body ?? "") as { error?: { code?: number; message?: string } }).error;
+    return said(e?.code, String(e?.message ?? ""));
   } catch {
-    return true;
+    return said(undefined, err.message);
   }
 }
