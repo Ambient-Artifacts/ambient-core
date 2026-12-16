@@ -1533,7 +1533,8 @@ a bot's run ──▶ POST /v1/bot/mcp/:id (its run token) ──▶ the gateway
   can't ask) gets the bot's owner (`bots/mcp-confirm.ts`). The gateway says it can bring a form to
   a person only for a bot's run; the request becomes a question in the bot's thread (Allow / Allow
   for this run / Don't allow), never answered by Ambient for them, and their answer goes back to
-  the service while the call waits (up to 10 minutes; then the service hears "cancel"). "Allow
+  the service while the call waits (up to 10 minutes; then the service hears "cancel"; runner
+  0.22.1 gives Codex 1800 s for a granted connection's tool so it waits as long). "Allow
   for this run" confirms the rest of that run's requests on that connection without asking
   again. A form with a field only a person can type is declined. Amb's session doesn't offer to
   confirm yet, so it gets the service's own refusal.

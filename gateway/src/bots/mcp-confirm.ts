@@ -14,7 +14,11 @@ export const ALLOW = "Allow";
 export const ALLOW_RUN = "Allow for this run";
 export const DENY = "Don't allow";
 
-/** How long a call waits on the owner's answer before the service hears "cancel". */
+/**
+ * How long a call waits on the owner's answer before the service hears "cancel". Within what the
+ * run's client waits for a tool: Codex 1800 s for a granted connection (runner 0.22.1 on), Claude
+ * Code's MCP tool timeout far longer by default; and within CALL_WITH_CONFIRMATION_MAX_MS.
+ */
 const WAIT_MS = 10 * 60_000;
 const POLL_MS = 3_000;
 /** Runs that were allowed for the rest of the run: forgotten after this, whatever happens. */
