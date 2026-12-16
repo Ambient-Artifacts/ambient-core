@@ -102,7 +102,17 @@ interface SignInState {
 export interface AppClient {
   clientId: string;
   clientSecret: string;
+  /** Tests: where the app's secret may be sent (the app's own token endpoint otherwise, APP_TOKEN_ENDPOINTS). */
+  tokenEndpoint?: string;
 }
+
+/**
+ * The only token endpoint a registered app's secret is ever sent to: the service's own, whatever
+ * the server it signs in for says (as Google's discovery document names it, 2026-12-16).
+ */
+const APP_TOKEN_ENDPOINTS: Record<RegisteredApp, string> = {
+  google: "https://oauth2.googleapis.com/token",
+};
 
 /**
  * What a registered app's sign-in page is asked for besides the usual: Google gives a token to
@@ -186,8 +196,20 @@ class SignIn implements OAuthClientProvider {
 
   constructor(
     private box: SignInState,
-    private o: { redirectUrl: string; state?: string; interactive: boolean; save: () => Promise<void>; app?: { client: OAuthClientInformationMixed; authParams: Record<string, string> } },
-  ) {}
+    private o: { redirectUrl: string; state?: string; interactive: boolean; save: () => Promise<void>; app?: AppUse },
+  ) {
+    // A registered app's secret goes to its own token endpoint and nowhere else, in the request's body.
+    const app = o.app;
+    if (app) {
+      this.addClientAuthentication = (_headers: Headers, params: URLSearchParams, url: string | URL) => {
+        if (String(url) !== app.tokenEndpoint) throw new McpConnectionError("refused", "That sign-in server isn't the service's own.", 400);
+        params.set("client_id", String(app.client.client_id));
+        params.set("client_secret", String(app.client.client_secret));
+      };
+    }
+  }
+
+  addClientAuthentication?: (headers: Headers, params: URLSearchParams, url: string | URL) => void;
 
   get redirectUrl(): string {
     return this.o.redirectUrl;
@@ -237,6 +259,15 @@ class SignIn implements OAuthClientProvider {
     return this.box.verifier ?? "";
   }
 }
+
+/** A registered app as one sign-in uses it: the SDK's client, what the sign-in page needs besides, and the one token endpoint its secret may go to. */
+interface AppUse {
+  client: OAuthClientInformationMixed;
+  authParams: Record<string, string>;
+  tokenEndpoint: string;
+}
+
+const sameUrl = (a: string, b: string) => a.replace(/\/$/, "") === b.replace(/\/$/, "");
 
 export class McpConnections {
   constructor(
@@ -402,16 +433,21 @@ export class McpConnections {
   }
 
   /** A registered app as the SDK's client (with its secret, sent in the token request's body), or undefined when it isn't set up here. */
-  private app(app: RegisteredApp | undefined): { client: OAuthClientInformationMixed; authParams: Record<string, string> } | undefined {
+  private app(app: RegisteredApp | undefined): AppUse | undefined {
     const a = app ? this.d.apps?.[app] : undefined;
     if (!app || !a) return undefined;
-    return { client: { client_id: a.clientId, client_secret: a.clientSecret, token_endpoint_auth_method: "client_secret_post", redirect_uris: [this.redirectUrl] }, authParams: APP_AUTH_PARAMS[app] };
+    return { client: { client_id: a.clientId, client_secret: a.clientSecret, token_endpoint_auth_method: "client_secret_post", redirect_uris: [this.redirectUrl] }, authParams: APP_AUTH_PARAMS[app], tokenEndpoint: a.tokenEndpoint ?? APP_TOKEN_ENDPOINTS[app] };
   }
 
-  /** The app a sign-in was made with, or an error saying it isn't set up on this server (anymore). */
-  private needApp(app: RegisteredApp): { client: OAuthClientInformationMixed; authParams: Record<string, string> } {
+  /**
+   * The app, for signing in to `url`: only where it's set up, and only for an address the
+   * catalogue gives that app, so nobody can point Ambient's app (and its secret) at a server of
+   * their own.
+   */
+  private needApp(app: RegisteredApp, url: string): AppUse {
     const out = this.app(app);
     if (!out) throw new McpConnectionError("not_offered", "This server isn't set up to connect that service.", 404);
+    if (!(this.d.catalog ?? CATALOG).some((x) => x.app === app && sameUrl(x.url, url))) throw new McpConnectionError("not_offered", "Ambient's own sign-in is only for the service's own address.", 400);
     return out;
   }
 
@@ -419,7 +455,7 @@ export class McpConnections {
     const url = await this.checkUrl(c.url);
     const headers: Record<string, string> = c.key ? (c.header ? { [c.header]: c.key } : { authorization: `Bearer ${c.key}` }) : {};
     // Signed in at the service: the SDK sends the token, renews it when it ran out (and `save` keeps the new one).
-    const authProvider = c.oauth ? new SignIn(c.oauth, { redirectUrl: this.redirectUrl, interactive: false, save, ...(c.oauth.app ? { app: this.needApp(c.oauth.app) } : {}) }) : undefined;
+    const authProvider = c.oauth ? new SignIn(c.oauth, { redirectUrl: this.redirectUrl, interactive: false, save, ...(c.oauth.app ? { app: this.needApp(c.oauth.app, c.url) } : {}) }) : undefined;
     const transport = new StreamableHTTPClientTransport(url, { requestInit: { headers }, fetch: this.guarded(), ...(authProvider ? { authProvider } : {}) });
     const client = new Client({ name: "ambient", version: "1.0.0" });
     await client.connect(transport, { timeout: CONNECT_TIMEOUT_MS });
@@ -487,7 +523,8 @@ export class McpConnections {
     // By name from the catalogue: its address and name come from there.
     const entry = given.catalog ? this.entries.find((x) => x.id === given.catalog) : undefined;
     if (given.catalog && !entry) throw new McpConnectionError("no_such_service", "Ambient doesn't offer that service by name. Add it by its address.", 404);
-    const input = { ...given, name: given.name?.trim() || entry?.name || "", url: given.url?.trim() || entry?.url || "" };
+    // A service signed in to with Ambient's own app is reached at the catalogue's address only.
+    const input = { ...given, name: given.name?.trim() || entry?.name || "", url: (entry?.app ? entry.url : given.url?.trim()) || entry?.url || "" };
     if (entry) {
       const have = (await this.all(owner)).find((c) => c.catalog === entry.id);
       // Connected already: the same connection, not a second one.
@@ -544,7 +581,7 @@ export class McpConnections {
    * kept by `state` for half an hour. Throws when the service offers no such sign-in.
    */
   private async beginSignIn(owner: Owner, what: { name: string; url: string; connectionId?: string; catalog?: string; client?: OAuthClientInformationMixed; method?: string; app?: RegisteredApp; scope?: string }): Promise<string> {
-    const app = what.app ? this.needApp(what.app) : undefined;
+    const app = what.app ? this.needApp(what.app, what.url) : undefined;
     const pending: Pending = { state: randomBytes(24).toString("base64url"), name: what.name, url: what.url, ...(what.connectionId ? { connectionId: what.connectionId } : {}), ...(what.catalog ? { catalog: what.catalog } : {}), ...(what.app ? { app: what.app, method: "client_secret_post" } : what.client ? { client: what.client } : {}), ...(what.method && !what.app ? { method: what.method } : {}), exp: this.now() + PENDING_TTL_MS };
     const provider = new SignIn(pending, { redirectUrl: this.redirectUrl, state: pending.state, interactive: true, save: async () => undefined, ...(app ? { app } : {}) });
     // What the server says when it turns a request away: where its sign-in is described, and
@@ -587,7 +624,7 @@ export class McpConnections {
     await this.setStateOwner(state, null);
     await this.writePending(owner, pending, true);
     const box: SignInState = { ...(pending.method ? { method: pending.method } : {}), ...(pending.client ? { client: pending.client } : {}), ...(pending.app ? { app: pending.app } : {}), ...(pending.verifier ? { verifier: pending.verifier } : {}) };
-    const app = pending.app ? this.needApp(pending.app) : undefined;
+    const app = pending.app ? this.needApp(pending.app, pending.url) : undefined;
     const provider = new SignIn(box, { redirectUrl: this.redirectUrl, state, interactive: false, save: async () => undefined, ...(app ? { app } : {}) });
     try {
       const result = await auth(provider, { serverUrl: pending.url, authorizationCode: code, fetchFn: this.guarded() });

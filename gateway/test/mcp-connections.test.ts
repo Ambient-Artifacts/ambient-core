@@ -542,7 +542,11 @@ describe("services by name: the catalogue", () => {
       expect((await catalog()).services.some((x) => x.id === "mail")).toBe(false);
       expect((await call("POST", "/v1/app/mcp-connections", { catalog: "mail" })).status).toBe(404);
 
-      d.apps = { google: { clientId: "ambient-web", clientSecret: "app-s3cret" } };
+      d.apps = { google: { clientId: "ambient-web", clientSecret: "app-s3cret", tokenEndpoint: `${base()}/token` } };
+      // Its address is the catalogue's: one given with it is ignored, so the app can't be pointed elsewhere.
+      const elsewhere = await call("POST", "/v1/app/mcp-connections", { catalog: "mail", url: `${base()}/oauth?for=elsewhere` });
+      expect(new URL(String((elsewhere.json.signIn as { url: string }).url)).searchParams.get("client_id")).toBe("ambient-web");
+      expect(JSON.stringify(elsewhere.json)).not.toContain("elsewhere");
       expect((await catalog()).services.find((x) => x.id === "mail")).toMatchObject({ signIn: "oauth", connection: null });
       const registeredBefore = registered.length;
       const out = await call("POST", "/v1/app/mcp-connections", { catalog: "mail" });
@@ -572,6 +576,13 @@ describe("services by name: the catalogue", () => {
       const again = new URL(String(((await call("POST", `/v1/app/mcp-connections/${id}/sign-in`)).json.signIn as { url: string }).url));
       expect(again.searchParams.get("client_id")).toBe("ambient-web");
       expect(again.searchParams.get("scope")).toBe("mail.read mail.send");
+
+      // A token endpoint that isn't the app's own never gets the secret.
+      d.apps = { google: { clientId: "ambient-web", clientSecret: "app-s3cret", tokenEndpoint: "https://oauth2.example.com/token" } };
+      const asked = tokenRequests.length;
+      const stray = await back(again.searchParams.get("state")!);
+      expect(stray.status).toBe(400);
+      expect(tokenRequests.length).toBe(asked);
     } finally {
       d.catalog.pop();
       d.apps = undefined;
