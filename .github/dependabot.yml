@@ -1,5 +1,7 @@
 # Keeps the pinned image digests (Dockerfile, docker-compose.yml) and the workflows' actions
 # current: pinned so a moved tag can't change what runs, bumped here so pins don't go stale.
+# Minor and patch bumps come grouped (one PR per ecosystem a week); majors stay one PR each,
+# so the ones that can break something are still looked at on their own.
 version: 2
 updates:
   - package-ecosystem: docker
@@ -8,10 +10,19 @@ updates:
   - package-ecosystem: docker-compose
     directory: /
     schedule: { interval: weekly }
+    groups:
+      convex:
+        patterns: ["convex/*"]
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
+    groups:
+      actions:
+        update-types: [minor, patch]
   - package-ecosystem: npm
     directory: /
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    groups:
+      npm-minor-patch:
+        update-types: [minor, patch]
