@@ -212,7 +212,7 @@ describe("connecting", () => {
     const started = await call("POST", "/v1/app/imessage");
     code = String(started.json.code);
     expect(code).toMatch(/^AMB-[A-Z2-9]{6}$/);
-    expect(started.json).toMatchObject({ connected: false, number: LINE, link: `sms:${LINE}&body=${encodeURIComponent(code)}` });
+    expect(started.json).toMatchObject({ connected: false, number: LINE, link: `sms:${LINE}&body=${encodeURIComponent(`Hi Ambient 👋 ${code}`)}`, needsNumber: false });
     expect((await call("POST", "/v1/app/imessage")).json.code).toBe(code);
   });
 

@@ -1622,18 +1622,22 @@ function registerLearningTools(
       {
         title: "Ambient on iMessage",
         description:
-          "Lets the user text Ambient on iMessage: the same conversation as in the app, answered where they write. Without arguments: whether it's connected, and if not, a code and the number to text it to (good for an hour); tell them to text exactly that code to that number from their phone, and give them the link when there is one as a Markdown link, [Text the code](<link>). The number that texts the code is theirs from then on. disconnect: true forgets their number. Where Ambient writes first is a separate choice (ambient_settings, reach). Only when the user asked.",
-        inputSchema: { disconnect: z.boolean().optional() },
+          "Lets the user text Ambient on iMessage: the same conversation as in the app, answered where they write. Without arguments: whether it's connected, and if not, a code and the number to text it to (good for an hour); tell them to text exactly that code to that number from their phone, and give them the link when there is one as a Markdown link, [Text the code](<link>). The number that texts the code is theirs from then on. When the result says a number is needed (needsNumber), ask them for the mobile number they'll text from, with its country code, and call again with phone. disconnect: true forgets their number. Where Ambient writes first is a separate choice (ambient_settings, reach). Only when the user asked.",
+        inputSchema: { disconnect: z.boolean().optional(), phone: z.string().max(32).optional().describe("The mobile number they'll text from, with its country code (+43 660 1234567). Needed when the result says needsNumber.") },
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       },
-      async ({ disconnect }) =>
+      async ({ disconnect, phone }) =>
         guard(async () => {
           if (disconnect) {
             await imessage.disconnect(actor.uid);
             if (folders.ambSettings && (await folders.ambSettings.reach(actor.uid)) === imessage.kind) await folders.ambSettings.set(actor.uid, { reach: "app" });
             return result("iMessage is disconnected: their number is forgotten, and Ambient writes to them in the app.", { connected: false });
           }
-          const st = await imessage.start(actor.uid);
+          if (imessage.shared && !phone) {
+            const now = await imessage.status(actor.uid);
+            if (!now.connected && !now.code) return result("Not connected yet. Ask them for the mobile number they'll text Ambient from (with its country code), then call connect_imessage again with phone.", { ...now });
+          }
+          const st = await imessage.start(actor.uid, phone);
           if (st.connected && st.optedOut) return result(`iMessage is connected (${st.handle}), but they asked Ambient to stop texting them, so it writes in the app. It starts again as soon as they text Ambient${st.number ? ` at ${st.number}` : ""}.`, { ...st });
           if (st.connected) return result(`iMessage is connected (${st.handle}). They text Ambient${st.number ? ` at ${st.number}` : ""}; it answers there.`, { ...st });
           if (!st.number) return result("iMessage can't be connected right now: the line's number isn't known. Try again in a minute.", { ...st });

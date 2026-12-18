@@ -127,7 +127,7 @@ export interface AppDeps {
   teamsApps?: { fetchImpl?: typeof fetch; login?: string; graph?: string; arm?: string; verifier?: import("./bots/teams-apps.ts").ActivityVerifier; retryMs?: number };
   /** Tests: MCP servers on 127.0.0.1 over http may be connected. */
   mcpConnections?: { allowLocal?: boolean };
-  /** Tests: Amb's iMessage line against a stand-in Linq API. */
+  /** Tests: Amb's iMessage line against a stand-in Linq API (a Shared line's contacts too). */
   linq?: { apiBase?: string; fetchImpl?: typeof fetch };
   /** Tests: how long after a signal Amb looks at a bot (default 10 minutes). */
   learning?: { reviewAfterMs?: number };
@@ -385,7 +385,7 @@ export function createApp(deps: AppDeps) {
   if (config.linq) {
     // Voice memos become text, when a speech-to-text key is set (channels/transcribe.ts).
     const transcriber = config.transcribe ? new Transcriber({ config: config.transcribe, fetchImpl: deps.linq?.fetchImpl ?? deps.fetchImpl }) : undefined;
-    const imessage = new IMessageChannel({ control, keys: routineKeys, master: config.masterKey, config: config.linq, inbox: ambient, answer: (uid, id, answer) => answerDecision(uid, id, answer), onOptOut: (uid) => reachBackToApp(uid), ...(transcriber ? { transcribe: (bytes: Buffer, type: string) => transcriber.transcribe(bytes, type) } : {}), fetchImpl: deps.linq?.fetchImpl ?? deps.fetchImpl, apiBase: deps.linq?.apiBase });
+    const imessage = new IMessageChannel({ control, keys: routineKeys, master: config.masterKey, config: config.linq, inbox: ambient, answer: (uid, id, answer) => answerDecision(uid, id, answer), onOptOut: (uid) => reachBackToApp(uid), ...(transcriber ? { transcribe: (bytes: Buffer, type: string) => transcriber.transcribe(bytes, type) } : {}), fetchImpl: deps.linq?.fetchImpl ?? deps.fetchImpl, apiBase: deps.linq?.apiBase, contactsBase: deps.linq?.apiBase });
     folders.imessage = imessage;
     reach.add(imessage);
   }

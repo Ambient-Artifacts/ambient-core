@@ -2,7 +2,8 @@
 // person texts the line, Amb answers there, and what Amb says first can go there instead of a push.
 // It's the same conversation as in the app (AmbientChat): a text is one more message in it.
 //
-//   the app or an AI app ──▶ start(uid) ──▶ a code ("AMB-7K2Q9F") and the line's number
+//   the app or an AI app ──▶ start(uid, phone) ──▶ a code ("AMB-7K2Q9F") and the line's number
+//        (a Shared line: their number goes on the line's contacts first, at most 20)
 //   the person texts the code to the line ──▶ Linq ──▶ POST /v1/hooks/linq (signed)
 //        ──▶ the number is theirs now (they hold the phone), linked to their account
 //   a text from a linked number ──▶ Amb's chat (via "imessage") ──▶ the answer goes back as a text
@@ -10,6 +11,12 @@
 //
 // The person always writes first: a shared line may only text numbers that texted it, and holding
 // the phone is what proves the number is theirs. A number nobody linked gets no answer and no turn.
+//
+// On a Shared line (Linq's free tier, BRAIN_LINQ_ORG_ID set) the number is shared with other Linq
+// accounts, and Linq passes a text on only from numbers on this account's contacts (20 at most).
+// So connecting asks for the number they'll text from and adds it there; the code still proves
+// they hold that phone. A place is given back when they disconnect, and a number whose code ran
+// out without a text is taken off when the line is full and someone new needs the place.
 //
 // Kept in the sealed records (no table of its own): each person's link (their number, the chat),
 // sealed with their key. Finding the account for a number, or for a code, needs a lookup that
@@ -26,6 +33,12 @@ import { AUDIO_BYTES_MAX, isAudio } from "./transcribe.ts";
 const LINK = "imessage:link";
 const HANDLE = "imessage:handle";
 const CODE = "imessage:code";
+/** Lookup: a number on the Shared line's contacts, whose it is and (while nobody texted yet) until when. */
+const CONTACT = "imessage:contact";
+/** Linq's service behind its CLI, which keeps a Shared line's contacts (not in the v3 API). */
+const CONTACTS_API = "https://prod.zero-service.linqapp.com";
+/** People a Shared line takes. */
+export const CONTACTS_MAX = 20;
 const POLL = "imessage:poll";
 /** A poll's pick settles its decision for this long; an older poll is answered in words. */
 const POLL_TTL_MS = 14 * 24 * 60 * 60_000;
@@ -63,6 +76,8 @@ export interface LinqConfig {
   webhookSecret: string;
   /** The line's number (E.164), shown to people so they can text it. Asked from Linq when unset. */
   number?: string;
+  /** A Shared line (Linq's free tier): the account's org id, which its contacts are kept under. */
+  orgId?: string;
 }
 
 export function loadLinq(env: Record<string, string | undefined>): LinqConfig | undefined {
@@ -72,7 +87,15 @@ export function loadLinq(env: Record<string, string | undefined>): LinqConfig | 
   if (!apiKey || !webhookSecret) throw new Error("BRAIN_LINQ_API_KEY and BRAIN_LINQ_WEBHOOK_SECRET go together: set both or neither.");
   const number = env.BRAIN_LINQ_NUMBER?.trim();
   if (number && !/^\+[1-9][0-9]{6,14}$/.test(number)) throw new Error("BRAIN_LINQ_NUMBER must be a phone number like +14155550123.");
-  return { apiKey, webhookSecret, ...(number ? { number } : {}) };
+  const orgId = env.BRAIN_LINQ_ORG_ID?.trim();
+  return { apiKey, webhookSecret, ...(number ? { number } : {}), ...(orgId ? { orgId } : {}) };
+}
+
+/** A number as E.164 ("+43 660 123-4567", "0043 660 1234567" → "+436601234567"); null without a country code. */
+export function toE164(phone: string): string | null {
+  let p = phone.trim().replace(/[\s().\-\/]/g, "");
+  if (p.startsWith("00")) p = `+${p.slice(2)}`;
+  return /^\+[1-9][0-9]{6,14}$/.test(p) ? p : null;
 }
 
 interface Link {
@@ -99,6 +122,8 @@ interface Link {
 interface Pending {
   code: string;
   exp: number;
+  /** A Shared line: the number they said they'd text from, on the line's contacts for them. */
+  phone?: string;
 }
 
 /** A decision sent as a poll: which decision, and what each option says. */
@@ -119,6 +144,10 @@ export interface IMessageStatus {
   expiresAt: number | null;
   /** Opens Messages with the code filled in. */
   link: string | null;
+  /** A Shared line: connecting needs the number they'll text from (POST with `phone`). */
+  needsNumber: boolean;
+  /** The number a waiting code is for, mostly hidden. */
+  phone: string | null;
   /** They asked Amb to stop texting them: it writes in the app until they text it again. */
   optedOut: boolean;
 }
@@ -242,6 +271,8 @@ export class IMessageChannel implements AmbChannel {
       fetchImpl?: typeof fetch;
       /** Linq's API (tests: a stand-in). */
       apiBase?: string;
+      /** Where a Shared line's contacts are kept (tests: a stand-in). */
+      contactsBase?: string;
       now?: () => number;
     },
   ) {}
@@ -352,23 +383,132 @@ export class IMessageChannel implements AmbChannel {
       number,
       code: code?.code ?? null,
       expiresAt: code?.exp ?? null,
-      link: code && number ? `sms:${number}&body=${encodeURIComponent(code.code)}` : null,
+      link: code && number ? `sms:${number}&body=${encodeURIComponent(`Hi Ambient 👋 ${code.code}`)}` : null,
       optedOut: !!link?.optedOut,
+      needsNumber: !link && this.shared,
+      phone: code?.phone ? mask(code.phone) : null,
     };
   }
 
-  /** A code to text to the line (good for an hour); the one still waiting, when there is one. */
-  async start(uid: string): Promise<IMessageStatus> {
+  /** Linq's free tier: only numbers on the account's contacts get through (see the top). */
+  get shared(): boolean {
+    return !!this.d.config.orgId;
+  }
+
+  /**
+   * A code to text to the line (good for an hour); the one still waiting, when there is one. On a
+   * Shared line `phone` is the number they'll text from: it goes on the line's contacts first, and
+   * a full line is refused (409 `line_full`) before anything changes. Without `phone` there, the
+   * code still waiting is given back, or 400 `number_needed`.
+   */
+  async start(uid: string, phone?: string): Promise<IMessageStatus> {
     if (await this.linked(uid)) return this.status(uid);
+    const now = this.now();
     const before = await this.get<Pending>(uid, CODE);
-    if (!before || before.exp - this.now() < 10 * 60_000) {
-      if (before) await this.setIndex(CODE, this.indexKey("code", before.code), null);
-      const code = `AMB-${Array.from({ length: 6 }, () => CODE_CHARS[randomInt(CODE_CHARS.length)]).join("")}`;
-      const exp = this.now() + CODE_TTL_MS;
-      await this.put(uid, CODE, { code, exp } satisfies Pending);
-      await this.setIndex(CODE, this.indexKey("code", code), { u: uid, exp });
+    const live = before && before.exp > now ? before : null;
+    let want: string | undefined;
+    if (this.shared) {
+      const given = phone?.trim() ? toE164(phone) : null;
+      if (phone?.trim() && !given) throw new IMessageError("bad_number", "That doesn't look like a phone number. Use the whole number with its country code, like +43 660 1234567.", 400);
+      want = given ?? live?.phone;
+      if (!want) throw new IMessageError("number_needed", "Ambient needs the number you'll text from first.", 400);
     }
+    const fresh = !live || live.exp - now < 10 * 60_000 || (this.shared && live.phone !== want);
+    if (!fresh) return this.status(uid);
+    const exp = now + CODE_TTL_MS;
+    // Their place on the line first: when it's full, nothing else changes.
+    if (want) await this.allow(uid, want, exp);
+    if (before) await this.setIndex(CODE, this.indexKey("code", before.code), null);
+    if (before?.phone && before.phone !== want) await this.release(before.phone, uid);
+    const code = `AMB-${Array.from({ length: 6 }, () => CODE_CHARS[randomInt(CODE_CHARS.length)]).join("")}`;
+    await this.put(uid, CODE, { code, exp, ...(want ? { phone: want } : {}) } satisfies Pending);
+    await this.setIndex(CODE, this.indexKey("code", code), { u: uid, exp });
     return this.status(uid);
+  }
+
+  // ---- a Shared line's contacts ----
+
+  /** The numbers on the line's contacts, as Linq keeps them. */
+  private async contacts(): Promise<string[]> {
+    const out = await this.contactsCall<{ contacts?: { contactPhone?: string }[] }>("GET", `/cli/contacts?orgId=${encodeURIComponent(this.d.config.orgId!)}`);
+    return (out.contacts ?? []).flatMap((c) => (c.contactPhone ? [normalizeHandle(c.contactPhone)] : []));
+  }
+
+  /**
+   * `phone` on the line's contacts for `uid`, until `exp` unless they text by then. A full line
+   * first gives back the places nobody holds (see `sweep`); still full: 409 `line_full`.
+   */
+  private async allow(uid: string, phone: string, exp: number): Promise<void> {
+    const list = await this.contacts();
+    if (!list.includes(phone)) {
+      const left = list.length >= CONTACTS_MAX ? list.length - (await this.sweep(list)) : list.length;
+      if (left >= CONTACTS_MAX) throw full();
+      try {
+        await this.contactsCall("POST", "/cli/contacts/add", { orgId: this.d.config.orgId, contactPhone: phone });
+      } catch (err) {
+        // Linq's own "full" (someone added a number in its dashboard or CLI meanwhile).
+        if (err instanceof IMessageError && /\b(full|limit|maximum|max)\b/i.test(err.message)) throw full();
+        throw err;
+      }
+    }
+    // Theirs while the code waits, even when someone linked it before: the code decides whose it
+    // becomes, and the earlier person's disconnecting meanwhile doesn't take it off.
+    await this.setIndex(CONTACT, this.indexKey("contact", phone), { u: uid, exp });
+  }
+
+  /**
+   * Takes off the line's contacts every number nobody holds: not linked to anyone, and no code
+   * still waiting for it. How many went.
+   */
+  private async sweep(list: string[]): Promise<number> {
+    let gone = 0;
+    for (const phone of list) {
+      const [held, linked] = await Promise.all([this.index(CONTACT, this.indexKey("contact", phone)), this.index(HANDLE, this.indexKey("handle", phone))]);
+      if (linked || (held && (!held.exp || held.exp > this.now()))) continue;
+      try {
+        await this.contactsCall("POST", "/cli/contacts/remove", { orgId: this.d.config.orgId, contactPhone: phone });
+        await this.setIndex(CONTACT, this.indexKey("contact", phone), null);
+        gone++;
+      } catch (err) {
+        console.warn(`[imessage] a contact wasn't taken off the line: ${(err as Error).message}`);
+      }
+    }
+    return gone;
+  }
+
+  /** `uid`'s place for `phone` given back, unless the number is someone else's now. Best effort. */
+  private async release(phone: string, uid: string): Promise<void> {
+    if (!this.shared || phone.includes("@")) return;
+    const key = this.indexKey("contact", phone);
+    const [held, linked] = await Promise.all([this.index(CONTACT, key), this.index(HANDLE, this.indexKey("handle", phone))]);
+    if ((held && held.u !== uid) || (linked && linked.u !== uid)) return;
+    try {
+      await this.contactsCall("POST", "/cli/contacts/remove", { orgId: this.d.config.orgId, contactPhone: phone });
+      await this.setIndex(CONTACT, key, null);
+    } catch (err) {
+      console.warn(`[imessage] a contact wasn't taken off the line: ${(err as Error).message}`);
+    }
+  }
+
+  private async contactsCall<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const res = await (this.d.fetchImpl ?? fetch)(`${this.d.contactsBase ?? CONTACTS_API}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${this.d.config.apiKey}`, "content-type": "application/json" },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      signal: AbortSignal.timeout(20_000),
+    });
+    const text = await res.text();
+    let json = {} as T & { error?: { message?: string } | string; message?: string | string[] };
+    try {
+      if (text) json = JSON.parse(text) as typeof json;
+    } catch {
+      // Not JSON: the status says enough.
+    }
+    if (!res.ok) {
+      const said = typeof json.error === "object" ? json.error?.message : Array.isArray(json.message) ? json.message.join("; ") : (json.message ?? (typeof json.error === "string" ? json.error : undefined));
+      throw new IMessageError("linq_refused", `Linq answered ${res.status}${said ? `: ${said}` : ""}`, 502);
+    }
+    return json;
   }
 
   async disconnect(uid: string): Promise<void> {
@@ -376,11 +516,14 @@ export class IMessageChannel implements AmbChannel {
     if (link) {
       await this.setIndex(HANDLE, this.indexKey("handle", link.handle), null);
       await this.put(uid, LINK, {}, true);
+      // Their place on a Shared line goes back.
+      await this.release(link.handle, uid);
     }
     const pending = await this.get<Pending>(uid, CODE);
     if (pending) {
       await this.setIndex(CODE, this.indexKey("code", pending.code), null);
       await this.put(uid, CODE, {}, true);
+      if (pending.phone && pending.phone !== link?.handle) await this.release(pending.phone, uid);
     }
   }
 
@@ -816,6 +959,7 @@ export class IMessageChannel implements AmbChannel {
     // They wrote first, and the card is shared right below (after Amb's first text, as Linq asks).
     await this.put(uid, LINK, { handle, chatId, linkedAt: now, heardAt: now, unanswered: 0, cardAt: now, ...(line ? { line } : {}) } satisfies Link);
     await this.setIndex(HANDLE, this.indexKey("handle", handle), { u: uid });
+    if (this.shared && !handle.includes("@")) await this.setIndex(CONTACT, this.indexKey("contact", handle), { u: uid });
     await this.setIndex(CODE, this.indexKey("code", code), null);
     await this.put(uid, CODE, {}, true);
     this.tries.delete(handle);
@@ -825,3 +969,5 @@ export class IMessageChannel implements AmbChannel {
     await this.call("POST", `/v3/chats/${encodeURIComponent(chatId)}/share_contact_card`).catch(() => undefined);
   }
 }
+
+const full = () => new IMessageError("line_full", `Ambient's iMessage line is full: it takes ${CONTACTS_MAX} people, and all ${CONTACTS_MAX} places are taken. Ambient keeps writing to you in the app; try again once someone disconnects.`, 409);

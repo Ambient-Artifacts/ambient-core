@@ -1748,6 +1748,7 @@ set up with `BRAIN_LINQ_API_KEY` and `BRAIN_LINQ_WEBHOOK_SECRET`, see
 
 ```
 the app or an AI app ──▶ POST /v1/app/imessage ──▶ a code ("AMB-7K2Q9F") and the line's number
+     (Shared line: { phone } first ──▶ on the line's contacts, or 409 line_full)
 the person texts the code to the line ──▶ Linq ──▶ POST /v1/hooks/linq (signed)
      ──▶ the number is theirs now, linked to their account; "You're connected" comes back
 a text from a linked number ──▶ Amb's chat (via "imessage") ──▶ the answer goes back as a text
@@ -1758,6 +1759,19 @@ Amb writes first, reach "imessage" ──▶ a text
   phone is what proves the number is theirs. A code is good for an hour and works once. A number
   that texts a code someone else is waiting with becomes that account's (and stops being the
   earlier one's).
+- **Messages opens with the text ready**: `link` is `sms:<line>&body=Hi Ambient 👋 AMB-…`; only
+  the code in it counts.
+- **A Shared line** (Linq's free tier, `BRAIN_LINQ_ORG_ID`): the number is shared with other Linq
+  accounts, and Linq passes on only texts from numbers on this account's contacts, 20 at most.
+  `GET /v1/app/imessage` says `needsNumber: true`; `POST` takes `{ "phone": "+43 660 1234567" }`
+  (E.164 with a country code, else 400 `bad_number`; none and no code waiting: 400
+  `number_needed`) and adds it to the contacts before a code is made; `phone` in the status is
+  that number, mostly hidden. A different number swaps the place. When the line is full, the
+  places nobody holds (not linked, no code still waiting: an expired code's number, or one added
+  by hand in Linq's CLI) are given back first; still full, 409 `line_full` with the reason, and
+  nothing changes. Disconnecting gives the place back. The contacts live at Linq's CLI service
+  (`prod.zero-service.linqapp.com/cli/contacts`), not the v3 API. The MCP tool asks for the
+  number the same way (`phone`).
 - **A number nobody linked gets nothing**: no answer, no turn, no workspace. After five texts
   without a good code in an hour it's ignored.
 - **Only a person's own texts in a chat with the line** are taken: no group chats, nothing the

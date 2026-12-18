@@ -63,7 +63,7 @@ export async function startStack(
     /** MCP connections may point at a stand-in server on 127.0.0.1. */
     mcpLocal?: boolean;
     /** Amb's iMessage line against a stand-in Linq API. */
-    linq?: { api: string; webhookSecret: string; number?: string; transcribeUrl?: string };
+    linq?: { api: string; webhookSecret: string; number?: string; transcribeUrl?: string; orgId?: string };
     /** How long after a signal Amb looks at a bot (learning.ts). */
     learningAfterMs?: number;
     /** The team brain for teams on their own computer (team-bundle.ts), instead of building it. */
@@ -134,7 +134,7 @@ export async function startStack(
     requireSignInNonce: opts.requireSignInNonce,
     githubApp: opts.githubApp,
     ...(opts.teamsApps ? { teamsApps: { clientId: "0e0e0e0e-1111-2222-3333-444444444444", secret: "setup-app-secret", website: "https://ambient.example" } } : {}),
-    ...(opts.linq ? { linq: { apiKey: "linq-test-key", webhookSecret: opts.linq.webhookSecret, ...(opts.linq.number ? { number: opts.linq.number } : {}) } } : {}),
+    ...(opts.linq ? { linq: { apiKey: "linq-test-key", webhookSecret: opts.linq.webhookSecret, ...(opts.linq.number ? { number: opts.linq.number } : {}), ...(opts.linq.orgId ? { orgId: opts.linq.orgId } : {}) } } : {}),
     ...(opts.linq?.transcribeUrl ? { transcribe: { apiKey: "stt-test-key", url: opts.linq.transcribeUrl, model: "gpt-4o-transcribe" } } : {}),
   };
 
