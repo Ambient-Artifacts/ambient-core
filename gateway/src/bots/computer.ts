@@ -118,7 +118,7 @@ export class AmbientComputers {
   private seen = new Map<string, number>();
   private pending = new Map<string, { hostId: string; resolve: (text: string) => void; reject: (err: Error) => void; timer: NodeJS.Timeout }>();
   private tokens = new Map<string, { token: string; expiresAt: number }>();
-  /** The person's own chat turns in flight, by uid: only while one is open does Amb's token count as Amb (ambTurnOpen). */
+  /** The person's own chat turns in flight, by `${hostId}:${uid}`: only while one is open does that computer's Amb token count as Amb (ambTurnOpen). */
   private ambTurns = new Map<string, number>();
   /** Files that came with a reply, until `askWithFiles` takes them. */
   private replyFiles = new Map<string, OutboxFile[]>();
@@ -167,8 +167,13 @@ export class AmbientComputers {
    * file on the computer, so outside a turn it's only a token: a bot there that read it doesn't
    * get Amb's way of making bots that start at once.
    */
-  ambTurnOpen(uid: string): boolean {
-    return (this.ambTurns.get(uid) ?? 0) > 0;
+  /** `token`: the bearer token as sent. True only for the current Amb token of a computer with a turn open. */
+  ambTurnOpen(token: string): boolean {
+    for (const [key, t] of this.tokens) {
+      if (t.token !== token || !key.endsWith(AMB_KEY) || t.expiresAt <= this.now()) continue;
+      return (this.ambTurns.get(key.slice(0, -AMB_KEY.length)) ?? 0) > 0;
+    }
+    return false;
   }
 
   /** Whose token this is, when it's one handed to Amb's session on a computer and still good (the relay's check). */
@@ -199,13 +204,14 @@ export class AmbientComputers {
       timer.unref();
       this.pending.set(full.id, { hostId: host.id, resolve, reject, timer });
     });
-    if (amb) this.ambTurns.set(host.uid, (this.ambTurns.get(host.uid) ?? 0) + 1);
+    const turn = `${host.id}:${host.uid}`;
+    if (amb) this.ambTurns.set(turn, (this.ambTurns.get(turn) ?? 0) + 1);
     this.hand(host.id, full);
     const text = await reply.finally(() => {
       if (!amb) return;
-      const left = (this.ambTurns.get(host.uid) ?? 1) - 1;
-      if (left > 0) this.ambTurns.set(host.uid, left);
-      else this.ambTurns.delete(host.uid);
+      const left = (this.ambTurns.get(turn) ?? 1) - 1;
+      if (left > 0) this.ambTurns.set(turn, left);
+      else this.ambTurns.delete(turn);
     });
     const files = this.replyFiles.get(full.id) ?? [];
     this.replyFiles.delete(full.id);
