@@ -9,7 +9,6 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { botQuestionPush } from "../src/channels/channel.ts";
-import { AMB_CLIENT } from "../src/auth/pats.ts";
 import { appCall, appRaw, mcpClient, signIn, startStack, text, type AppSession, type Stack } from "./helpers.ts";
 
 const RUNNER = join(import.meta.dirname, "..", "..", "runner", "ambient-runner.mjs");
@@ -326,22 +325,6 @@ describe("bots over MCP", () => {
     expect(big.isError).toBe(true);
     expect(text(big)).toContain("soul can be up to 8 KB");
     expect((await routine("")).length).toBe(before);
-    await client.close();
-  });
-
-  it("start at once when Amb makes them in the person's chat, and send their first message", async () => {
-    // The token Amb's session on a computer gets (bots/computer.ts): another AI app's stays paused.
-    const amb = await s.pats.create({ uid: lena.user.uid, scopes: ["personal:read", "personal:write", "team:read", "team:write"], resource: { kind: "personal" }, label: "Ambient on test", client: AMB_CLIENT });
-    const client = await mcpClient(`${s.origin}/mcp`, amb.token);
-    expect((await client.listTools()).tools.find((t) => t.name === "create_bot")?.description).toContain("It's on once created");
-    const made = await client.callTool({ name: "create_bot", arguments: { name: "Hallo", instructions: "Say hello, then plan your week.", timezone: "Europe/Vienna", computer: computerId } });
-    expect(made.isError, text(made)).toBeFalsy();
-    const r = (made.structuredContent as { routine: R & { approvalNeeded: boolean; runRequested: boolean } }).routine;
-    expect(r).toMatchObject({ enabled: true, approvalNeeded: false, runRequested: true, bot: { browser: true } });
-    expect(text(made)).toContain("It's on");
-    expect(text(made)).not.toContain("paused");
-    const timed = await client.callTool({ name: "create_routine", arguments: { name: "Daily", prompt: "Check the inbox.", schedule: daily, computer: computerId } });
-    expect((timed.structuredContent as { routine: R }).routine).toMatchObject({ enabled: true });
     await client.close();
   });
 

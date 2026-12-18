@@ -604,7 +604,13 @@ export function createApp(deps: AppDeps) {
     routines.startLostRuns();
   }
   // Bots' runs read the brain too, as an employee's AI app would (mcp/bot-principal.ts).
-  app.use(mcpRouter({ origin: config.origin, verify, readers, routines, bots, admin, decisions, folders, settings, voices, people, upkeep: upkeepFor, version: VERSION, userName, botPrincipal: (h, t) => botPrincipal({ control, directory }, h, t) }));
+  // Amb's token on a computer is Amb only while one of the person's chat turns is open there
+  // (AmbientComputers.ambTurnOpen); otherwise it's an ordinary token, like any AI app's.
+  const mcpVerify: typeof verify = async (header, target, request) => {
+    const p = await verify(header, target, request);
+    return p.via === "pat" && p.clientId === AMB_CLIENT && !computers.ambTurnOpen(p.uid) ? { ...p, clientId: undefined } : p;
+  };
+  app.use(mcpRouter({ origin: config.origin, verify: mcpVerify, readers, routines, bots, admin, decisions, folders, settings, voices, people, upkeep: upkeepFor, version: VERSION, userName, botPrincipal: (h, t) => botPrincipal({ control, directory }, h, t) }));
   app.use(contextRouter({ origin: config.origin, verify, readers, userName }));
   app.use(hostRouter({ routines, directory, runnerSource: runner?.source, installSource: installer, teamBundle, live }));
   app.use(botRunRouter({ bots, history: folders.history, wakes }));

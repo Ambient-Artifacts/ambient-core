@@ -50,8 +50,12 @@ the owner clears it, by turning the bot on in the app:
 - an AI app made it (`create_routine`, `create_bot`, `create_bot_from_template`), except Amb in
   the person's own chat: a bot Amb makes is on from the start, and one without a schedule starts
   with its first run (it says hello and books its wake-ups), as one made in the app does. Amb is
-  told apart by its MCP client, `ambient-chat`: in-process, or the token the gateway makes for its
-  session on a computer (`client` on the PAT, `bots/computer.ts`);
+  told apart by its MCP client, `ambient-chat`: in-process, or the token the gateway makes for the
+  person's own main chat lane on a computer (`client` on the PAT, `bots/computer.ts`). That token
+  counts as Amb only while one of the person's chat turns is open there (`ambTurnOpen`): it lives
+  in a file on the computer, where a bot that runs on the computer itself could read it. Team
+  lanes, shared threads and Amb's own turns (a heartbeat, a bot's question) get untagged tokens,
+  so what Amb makes there waits for the owner like any AI app's;
 - an AI app changed its prompt, computer, folder, secret grants, isolation or runtime, or turned
   its browser on (turning it off stays free);
 - an AI app set a secret its runs get (`set_routine_secret`). That pauses only the loops and bots
