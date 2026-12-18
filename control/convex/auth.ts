@@ -51,6 +51,7 @@ export const createPat = mutation({
     resourceKind: v.union(v.literal("personal"), v.literal("team")),
     teamId: v.optional(v.id("teams")),
     label: v.string(),
+    client: v.optional(v.string()),
     expiresAt: v.optional(v.number()),
     now: v.number(),
   },
@@ -74,6 +75,7 @@ export const findPat = query({
       uid: p.userId,
       scopes: p.scopes,
       resource: p.resourceKind === "personal" ? { kind: "personal" as const } : { kind: "team" as const, teamId: p.teamId! },
+      ...(p.client ? { client: p.client } : {}),
     };
   },
 });

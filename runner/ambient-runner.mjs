@@ -32,7 +32,7 @@ import { dirname, join, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
-const VERSION = "0.22.1";
+const VERSION = "0.23.0";
 const DEFAULT_SERVER = "https://mcp.ambientartifacts.si";
 
 // Tests point it elsewhere, so a runner installed on the same machine never leaks into them.
@@ -1765,6 +1765,15 @@ const ADAPTERS = {
         for (const c of opts.granted ?? []) {
           flags.push("-c", `mcp_servers.${c.name}.url=${toml(c.url)}`, "-c", `mcp_servers.${c.name}.bearer_token_env_var="AMBIENT_RUN_TOKEN"`, "-c", `mcp_servers.${c.name}.tool_timeout_sec=1800`);
         }
+        // Its browser (docs/bots.md, "A browser"): the same Playwright server a Claude Code run gets.
+        if (opts.browser) {
+          flags.push(
+            "-c", `mcp_servers.browser.command=${toml(BROWSER_MCP.command)}`,
+            "-c", `mcp_servers.browser.args=${toml(BROWSER_MCP.args)}`,
+            // Chromium can take a while to start in a fresh container.
+            "-c", "mcp_servers.browser.startup_timeout_sec=60",
+          );
+        }
       }
       if (resume?.sessionId) return { args: ["exec", "resume", ...flags, resume.sessionId, "-"], stdin: resume.message };
       return { args: ["exec", ...flags, "-"], stdin: resume ? `${routine.prompt}\n\n${resume.message}` : routine.prompt };
@@ -1971,6 +1980,23 @@ function ambBrowserRelay(folder) {
     conn.pipe(process.stdout);
   });
   conn.on("close", () => process.exit(0));
+}
+
+/**
+ * The browser's image for a bot's run (ensureImage), but a build that failed isn't tried again
+ * for an hour: every run would spend minutes on it while the computer's disk is full.
+ */
+function browserImage(p) {
+  const marker = join(STATE_DIR, "image-browser", "failed-at");
+  if (spawnSync(p, ["image", "exists", BROWSER_IMAGE]).status === 0) return null;
+  const failedAt = existsSync(marker) ? Number(readFileSync(marker, "utf8")) : 0;
+  if (Date.now() - failedAt < 3600_000) return "The browser's image couldn't be built in the last hour.";
+  const err = ensureImage(p, true);
+  if (err) {
+    mkdirSync(dirname(marker), { recursive: true });
+    writeFileSync(marker, String(Date.now()));
+  } else rmSync(marker, { force: true });
+  return err;
 }
 
 /** Build the bots' image (or the one with a browser) unless it's there. */
@@ -2425,9 +2451,19 @@ async function run(id) {
   }
   // `env`: the owner's secrets (a bot: only those granted to it). They go to the run only.
   const { run: runInfo, routine, env: secrets = {}, bot = null, resume = null, runToken = null, workspace = null } = start;
-  // A browser (docs/bots.md, "A browser"): a Claude Code bot in its own container, with a run token for its MCP config.
-  const browser = bot?.browser === true && bot.isolation === "container" && (bot.runtime ?? "claude-code") === "claude-code" && Boolean(runToken);
-  if (bot?.browser === true && !browser) log("This bot has a browser turned on, but a browser needs Claude Code in the bot's own container: running without one.");
+  // A browser (docs/bots.md, "A browser"): a bot in its own container (Claude Code or Codex), with a run token for its MCP config.
+  let browser = bot?.browser === true && bot.isolation === "container" && Boolean(runToken);
+  if (bot?.browser === true && !browser) log("This bot has a browser turned on, but a browser needs the bot's own container: running without one.");
+  // New bots have a browser from the start, so one that can't be built (a full disk, say) costs the
+  // run its browser, never the run: it goes on the plain image and says why.
+  if (browser) {
+    const p = podman();
+    const err = p ? browserImage(p) : null;
+    if (err) {
+      log(`${err.split("\n")[0]} Running without a browser.`);
+      browser = false;
+    }
+  }
   // The services this bot was given (gateway with MCP connections on): reached at the gateway with the run's token.
   // With a browser, its own server is "browser": a connection of that name would shadow it.
   const granted = bot && runToken ? grantedMcp(start.mcp).filter((c) => !(browser && c.name === "browser")) : [];
@@ -2669,7 +2705,7 @@ async function run(id) {
       "-e", `AMBIENT_ROUTINE_ID=${routine.id}`, "-e", `AMBIENT_ROUTINE_NAME=${routine.name.replace(/[\r\n]/g, " ")}`, "-e", `AMBIENT_RUN_ID=${runInfo.id}`,
       ...Object.keys(pass).flatMap((k) => ["-e", k]),
       // With a workspace, a small shell puts the skills in place first, then becomes Claude Code.
-      ...(codex ? [IMAGE, "sh", "-c", CODEX_SCRIPT, "sh", ...args] : skillsDir ? [image, "sh", "-c", SKILLS_SCRIPT, "sh", ...args] : [image, "claude", ...args]),
+      ...(codex ? [image, "sh", "-c", CODEX_SCRIPT, "sh", ...args] : skillsDir ? [image, "sh", "-c", SKILLS_SCRIPT, "sh", ...args] : [image, "claude", ...args]),
     ];
     child = spawn(p, podArgs, { env: { PATH: SYSTEM_PATH.join(":"), HOME: "/root", ...pass }, stdio: ["pipe", "pipe", "pipe"] });
   } else {

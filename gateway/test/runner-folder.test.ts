@@ -4,7 +4,7 @@
 // run's instructions, memory.md and handoff.md in an out folder, skills in the container, and what
 // the bot left in memory.md and handoff.md back with the result. Plus bot-mcp's search_history.
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -96,6 +96,10 @@ ${result("Did it.")}
   writeFileSync(
     join(bin, "podman"),
     `#!/bin/sh
+if [ -f "${join(dir, "disk-full")}" ]; then
+  case "$1 $3" in "image "*browser*) exit 1 ;; esac
+  if [ "$1" = "build" ]; then echo "Error: no space left on device" >&2; exit 1; fi
+fi
 if [ "$1" = "image" ]; then exit 0; fi
 printf '%s\\n' "$@" > "${join(dir, "podman-args.txt")}"
 for a in "$@"; do case "$a" in *:/opt/ambient/mcp.json:ro) cp "\${a%%:*}" "${join(dir, "podman-mcp.json")}" ;; esac; done
@@ -225,7 +229,7 @@ describe("a bot's folder on the computer", () => {
     } as Start;
     const out = await runner(["run", "bot00000006"]);
     expect(out.code, out.out).toBe(0);
-    expect(out.out).toContain("a browser needs Claude Code in the bot's own container");
+    expect(out.out).toContain("a browser needs the bot's own container");
     const args = lines(join(dir, "work", "args.txt"));
     expect(after(args, "--allowedTools")).not.toContain("mcp__browser");
     expect(after(args, "--append-system-prompt")).toBe("You're a bot.");
@@ -336,6 +340,36 @@ describe("a bot's folder in its container", () => {
     expect(after(args, "--allowedTools")).not.toContain("mcp__browser");
     expect(after(args, "--append-system-prompt")).toBe("You're a bot.");
     expect(Object.keys((JSON.parse(readFileSync(join(dir, "podman-mcp.json"), "utf8")) as { mcpServers: object }).mcpServers)).not.toContain("browser");
+  });
+
+  it("runs a bot whose browser can't be built without one, and doesn't try again for an hour", async () => {
+    writeFileSync(join(dir, "disk-full"), "");
+    try {
+      for (const id of ["run00000008", "run00000009"]) {
+        start = {
+          run: { id, trigger: "manual" },
+          routine: { id: "bot00000008", name: "Full disk", prompt: "Wake up.", folder: null },
+          env: {},
+          bot: { face: "round", runtime: "claude-code", isolation: "container", report: "news", browser: true },
+          resume: null,
+          runToken: RUN_TOKEN,
+          workspace: { system: "You're a bot.", skills: [], memory: "" },
+        } as Start;
+        const out = await runner(["run", "bot00000008"]);
+        expect(out.code, out.out).toBe(0);
+        expect(out.out).toContain("Running without a browser.");
+        // The second run doesn't build again.
+        if (id === "run00000009") expect(out.out).not.toContain("Building the bots' image with a browser");
+        const args = lines(join(dir, "podman-args.txt"));
+        expect(args).toContain("localhost/ambient-bot:3");
+        expect(args).not.toContain("--shm-size");
+        expect(after(args, "--allowedTools")).not.toContain("mcp__browser");
+        expect(after(args, "--append-system-prompt")).toBe("You're a bot.");
+      }
+    } finally {
+      rmSync(join(dir, "disk-full"), { force: true });
+      rmSync(join(dir, "state", "image-browser", "failed-at"), { force: true });
+    }
   });
 
   it("swaps the skills it put there last time, and leaves the bot's own", () => {

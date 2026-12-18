@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { botQuestionPush } from "../src/channels/channel.ts";
+import { AMB_CLIENT } from "../src/auth/pats.ts";
 import { appCall, appRaw, mcpClient, signIn, startStack, text, type AppSession, type Stack } from "./helpers.ts";
 
 const RUNNER = join(import.meta.dirname, "..", "..", "runner", "ambient-runner.mjs");
@@ -328,11 +329,35 @@ describe("bots over MCP", () => {
     await client.close();
   });
 
-  it("get a browser when asked, in the app or over MCP, and their runs are told", async () => {
-    // Off by default, and only stored when on.
+  it("start at once when Amb makes them in the person's chat, and send their first message", async () => {
+    // The token Amb's session on a computer gets (bots/computer.ts): another AI app's stays paused.
+    const amb = await s.pats.create({ uid: lena.user.uid, scopes: ["personal:read", "personal:write", "team:read", "team:write"], resource: { kind: "personal" }, label: "Ambient on test", client: AMB_CLIENT });
+    const client = await mcpClient(`${s.origin}/mcp`, amb.token);
+    expect((await client.listTools()).tools.find((t) => t.name === "create_bot")?.description).toContain("It's on once created");
+    const made = await client.callTool({ name: "create_bot", arguments: { name: "Hallo", instructions: "Say hello, then plan your week.", timezone: "Europe/Vienna", computer: computerId } });
+    expect(made.isError, text(made)).toBeFalsy();
+    const r = (made.structuredContent as { routine: R & { approvalNeeded: boolean; runRequested: boolean } }).routine;
+    expect(r).toMatchObject({ enabled: true, approvalNeeded: false, runRequested: true, bot: { browser: true } });
+    expect(text(made)).toContain("It's on");
+    expect(text(made)).not.toContain("paused");
+    const timed = await client.callTool({ name: "create_routine", arguments: { name: "Daily", prompt: "Check the inbox.", schedule: daily, computer: computerId } });
+    expect((timed.structuredContent as { routine: R }).routine).toMatchObject({ enabled: true });
+    await client.close();
+  });
+
+  it("get a browser in their own container from the start, can turn it off and on, and their runs are told", async () => {
+    // On for a new bot in its own container; none for one on the computer itself, or when turned off.
+    const host1 = await appCall(s, lena.access_token, "POST", "/v1/app/routines", { name: "On the box", prompt: "Wake up.", schedule: daily, computer: computerId, bot: { isolation: "host" } });
+    expect((host1.json.routine as R).bot).toMatchObject({ browser: false, isolation: "host" });
+    const without = await appCall(s, lena.access_token, "POST", "/v1/app/routines", { name: "No browser", prompt: "Wake up.", schedule: daily, computer: computerId, bot: { browser: false } });
+    expect((without.json.routine as R).bot).toMatchObject({ browser: false, isolation: "container" });
     const made = await appCall(s, lena.access_token, "POST", "/v1/app/routines", { name: "UI tester", prompt: "Click through the sign-up.", schedule: daily, computer: computerId, bot: {} });
     const r = made.json.routine as R;
-    expect(r.bot).toMatchObject({ browser: false });
+    expect(r.bot).toMatchObject({ browser: true, isolation: "container" });
+    // A change to another setting doesn't give an existing bot one.
+    const kept0 = await appCall(s, lena.access_token, "PATCH", `/v1/app/routines/${(without.json.routine as R).id}`, { bot: { report: "every_run" } });
+    expect((kept0.json.routine as R).bot).toMatchObject({ browser: false });
+    await appCall(s, lena.access_token, "PATCH", `/v1/app/routines/${r.id}`, { bot: { browser: false } });
     const on = await appCall(s, lena.access_token, "PATCH", `/v1/app/routines/${r.id}`, { bot: { browser: true } });
     expect((on.json.routine as R).bot).toMatchObject({ browser: true, isolation: "container" });
     expect((await appCall(s, lena.access_token, "PATCH", `/v1/app/routines/${r.id}`, { bot: { browser: "yes" } })).status).toBe(400);

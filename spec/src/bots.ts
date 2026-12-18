@@ -142,7 +142,7 @@ export const BotInput = z.object({
   /** null: the computer's default model. */
   model: ModelChoice.nullable().optional(),
   delegate: z.enum(["never", "brain", "most"]).optional(),
-  /** A headless browser in its runs: Claude Code in its own container only. */
+  /** A headless browser in its runs: only in its own container. Absent on a new bot: on there. */
   browser: z.boolean().optional(),
 });
 export type BotInput = z.infer<typeof BotInput>;
@@ -169,7 +169,8 @@ export function botSettings(input: BotInput, current?: BotSettings): BotSettings
     report: input.report ?? base.report,
     ...(model ? { model } : {}),
     ...((input.delegate ?? base.delegate) ? { delegate: input.delegate ?? base.delegate } : {}),
-    ...((input.browser ?? base.browser) ? { browser: true } : {}),
+    // A new bot in its own container has a browser unless it's turned off (docs/bots.md, "A browser").
+    ...((input.browser ?? (current ? base.browser : (input.isolation ?? base.isolation) === "container")) ? { browser: true } : {}),
   };
 }
 

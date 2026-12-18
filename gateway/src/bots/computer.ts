@@ -11,7 +11,7 @@
 //
 // One gateway process holds the queues: a restart loses a message in flight, and the chat says so.
 import { randomUUID } from "node:crypto";
-import type { PatService } from "../auth/pats.ts";
+import { AMB_CLIENT, type PatService } from "../auth/pats.ts";
 import type { Turn } from "../ai/loop.ts";
 import type { LlmAnswer, WireRequest } from "@brain/team";
 import type { RelayRequest, RelayResponse } from "../relay.ts";
@@ -148,7 +148,7 @@ export class AmbientComputers {
     const t = this.tokens.get(key);
     if (t && t.expiresAt - this.now() > TOKEN_RENEW_MS) return t.token;
     const expiresAt = this.now() + TOKEN_TTL_MS;
-    const made = await this.d.pats.create({ uid, scopes: this.d.scopes, resource: teamId ? { kind: "team", teamId } : { kind: "personal" }, label: teamId ? `Ambient for a team on ${computer}` : `Ambient on ${computer}`, expiresAt });
+    const made = await this.d.pats.create({ uid, scopes: this.d.scopes, resource: teamId ? { kind: "team", teamId } : { kind: "personal" }, label: teamId ? `Ambient for a team on ${computer}` : `Ambient on ${computer}`, expiresAt, client: AMB_CLIENT });
     this.tokens.set(key, { token: made.token, expiresAt });
     return made.token;
   }

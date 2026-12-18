@@ -83,6 +83,7 @@ export function createBearerVerifier(opts: { issuer: string; signingKeys: JWK[];
       uid = pat.uid;
       scopes = new Set(pat.scopes);
       via = "pat";
+      clientId = pat.client;
     } else {
       try {
         const payload =

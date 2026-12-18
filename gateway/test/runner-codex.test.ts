@@ -273,6 +273,27 @@ describe("a Codex bot in its container", () => {
     expect(finished).toMatchObject({ status: "succeeded", summary: "Opened the PR.", sessionId: "thr-1" });
     expect(readFileSync(join(dir, "tester", ".codex", "auth.json"), "utf8")).toBe('{"tokens":{"refresh_token":"new"}}');
   });
+
+  it("gives a Codex bot with a browser the browser's image, room in /dev/shm, its MCP server and a word about it", async () => {
+    start = {
+      run: { id: "run00000007", trigger: "manual" },
+      routine: { id: "bot00000007", name: "Codex tester", prompt: "Click through the sign-up.", folder: null },
+      env: {},
+      bot: { ...bot("container"), browser: true },
+      resume: null,
+      runToken: RUN_TOKEN,
+      workspace: { system: "You're a bot.", skills: [], memory: "" },
+    };
+    const out = await runner(["run", "bot00000007"]);
+    expect(out.code, out.out).toBe(0);
+    expect(out.out).not.toContain("running without one");
+    const args = lines(join(dir, "podman-args.txt"));
+    expect(args.some((a) => a.startsWith("localhost/ambient-bot-browser:"))).toBe(true);
+    expect(after(args, "--shm-size")).toBe("1g");
+    expect(configs(args)).toContain('mcp_servers.browser.command="playwright-mcp"');
+    expect(configs(args).find((c) => c.startsWith("mcp_servers.browser.args="))).toContain('"--headless"');
+    expect(configs(args).find((c) => c.startsWith("developer_instructions="))).toContain("You have a browser: ");
+  });
 });
 
 describe("Codex's sign-in with a ChatGPT plan", () => {

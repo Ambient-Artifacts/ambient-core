@@ -13,7 +13,7 @@ import { googleVerifier, type GoogleVerifier } from "./auth/google.ts";
 import { microsoftVerifier, type MicrosoftVerifier } from "./auth/microsoft.ts";
 import { createBearerVerifier } from "./auth/bearer.ts";
 import { Pairing } from "./auth/pairing.ts";
-import { PatService } from "./auth/pats.ts";
+import { AMB_CLIENT, PatService } from "./auth/pats.ts";
 import type { GatewayConfig } from "./config.ts";
 import { api, Control, type ConvexCaller } from "./control.ts";
 import { Directory } from "./directory.ts";
@@ -342,7 +342,7 @@ export function createApp(deps: AppDeps) {
     control,
     keys: routines.keys,
     mcp: async (uid): Promise<McpServer> => {
-      const principal = { uid, scopes: new Set(MCP_SCOPES), via: "pat" as const, clientId: "ambient-chat", personal: true, teams: await directory.teamsOf(uid) };
+      const principal = { uid, scopes: new Set(MCP_SCOPES), via: "pat" as const, clientId: AMB_CLIENT, personal: true, teams: await directory.teamsOf(uid) };
       const personal = await personalInstructions(principal, readers, { name: await userName(uid).catch(() => undefined) });
       return buildMcpServer({ principal, readers, routines, bots, admin, decisions, folders, settings, voices, people, upkeep: upkeepFor, userName, version: VERSION, personal });
     },
