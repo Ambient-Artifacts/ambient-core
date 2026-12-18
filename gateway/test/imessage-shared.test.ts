@@ -135,6 +135,14 @@ describe("connecting on a Shared line", () => {
     expect((await as(lena)("GET", "/v1/app/imessage")).json).toMatchObject({ connected: true, needsNumber: false, handle: "+43 ••• 4567" });
   });
 
+  it("a number linked before the switch is put back on the line when the app next asks", async () => {
+    contacts = contacts.filter((c) => c !== LENA);
+    (s.folders.imessage as unknown as { kept: Set<string> }).kept.clear();
+    const st = await as(lena)("GET", "/v1/app/imessage");
+    expect(st.json.connected).toBe(true);
+    expect(contacts).toEqual([LENA]);
+  });
+
   it("a full line first gives back the places nobody holds", async () => {
     fill(1);
     const st = await as(max)("POST", "/v1/app/imessage", { phone: MAX });

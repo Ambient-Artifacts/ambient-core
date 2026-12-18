@@ -254,6 +254,8 @@ export class IMessageChannel implements AmbChannel {
   private lines: { at: number; list: { number: string; paused: boolean; slow: boolean }[] } | undefined;
   private healths = new Map<string, { status: string; at: number }>();
   private pending = new Set<Promise<unknown>>();
+  /** People whose linked number was checked to be on a Shared line's contacts since the start. */
+  private kept = new Set<string>();
 
   constructor(
     private d: {
@@ -376,6 +378,16 @@ export class IMessageChannel implements AmbChannel {
 
   async status(uid: string): Promise<IMessageStatus> {
     const [link, pending, number] = await Promise.all([this.get<Link>(uid, LINK), this.get<Pending>(uid, CODE), this.number()]);
+    // Linked before the line became a Shared one (or taken off it by hand): back on its contacts,
+    // checked once per person while the gateway runs (the app asks for this status on its pages).
+    if (link && this.shared && !link.handle.includes("@") && !this.kept.has(uid)) {
+      try {
+        await this.allow(uid, link.handle);
+        this.kept.add(uid);
+      } catch (err) {
+        console.warn(`[imessage] a linked number isn't on the line's contacts: ${(err as Error).message}`);
+      }
+    }
     const code = !link && pending && pending.exp > this.now() ? pending : null;
     return {
       connected: !!link,
@@ -435,10 +447,11 @@ export class IMessageChannel implements AmbChannel {
   }
 
   /**
-   * `phone` on the line's contacts for `uid`, until `exp` unless they text by then. A full line
+   * `phone` on the line's contacts for `uid`: until `exp` unless they text by then, or for good
+   * (a linked number). A full line
    * first gives back the places nobody holds (see `sweep`); still full: 409 `line_full`.
    */
-  private async allow(uid: string, phone: string, exp: number): Promise<void> {
+  private async allow(uid: string, phone: string, exp?: number): Promise<void> {
     const list = await this.contacts();
     if (!list.includes(phone)) {
       const left = list.length >= CONTACTS_MAX ? list.length - (await this.sweep(list)) : list.length;
@@ -453,7 +466,7 @@ export class IMessageChannel implements AmbChannel {
     }
     // Theirs while the code waits, even when someone linked it before: the code decides whose it
     // becomes, and the earlier person's disconnecting meanwhile doesn't take it off.
-    await this.setIndex(CONTACT, this.indexKey("contact", phone), { u: uid, exp });
+    await this.setIndex(CONTACT, this.indexKey("contact", phone), exp ? { u: uid, exp } : { u: uid });
   }
 
   /**
@@ -514,6 +527,7 @@ export class IMessageChannel implements AmbChannel {
   async disconnect(uid: string): Promise<void> {
     const link = await this.get<Link>(uid, LINK);
     if (link) {
+      this.kept.delete(uid);
       await this.setIndex(HANDLE, this.indexKey("handle", link.handle), null);
       await this.put(uid, LINK, {}, true);
       // Their place on a Shared line goes back.
