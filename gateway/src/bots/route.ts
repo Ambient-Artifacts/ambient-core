@@ -987,12 +987,14 @@ export function botAppRoutes(
     }
   });
 
-  // A code to text to Amb's number: the number that texts it is theirs from then on.
-  r.post("/v1/app/imessage", d.auth, async (_req, res) => {
+  // A code to text to Amb's number: the number that texts it is theirs from then on. On a Shared
+  // line, `phone` (the number they'll text from) goes on the line's contacts first.
+  r.post("/v1/app/imessage", d.auth, express.json({ limit: "4kb" }), async (req, res) => {
     const im = d.imessage?.();
     if (!im) return noIMessage(res);
     try {
-      res.json(await im.start((await actor(res)).uid));
+      const phone = (req.body as { phone?: unknown } | undefined)?.phone;
+      res.json(await im.start((await actor(res)).uid, typeof phone === "string" ? phone : undefined));
     } catch (err) {
       imessageFail(res, err);
     }
