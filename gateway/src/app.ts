@@ -13,7 +13,7 @@ import { googleVerifier, type GoogleVerifier } from "./auth/google.ts";
 import { microsoftVerifier, type MicrosoftVerifier } from "./auth/microsoft.ts";
 import { createBearerVerifier } from "./auth/bearer.ts";
 import { Pairing } from "./auth/pairing.ts";
-import { PatService } from "./auth/pats.ts";
+import { AMB_CLIENT, PatService } from "./auth/pats.ts";
 import type { GatewayConfig } from "./config.ts";
 import { api, Control, type ConvexCaller } from "./control.ts";
 import { Directory } from "./directory.ts";
@@ -342,7 +342,7 @@ export function createApp(deps: AppDeps) {
     control,
     keys: routines.keys,
     mcp: async (uid): Promise<McpServer> => {
-      const principal = { uid, scopes: new Set(MCP_SCOPES), via: "pat" as const, clientId: "ambient-chat", personal: true, teams: await directory.teamsOf(uid) };
+      const principal = { uid, scopes: new Set(MCP_SCOPES), via: "pat" as const, clientId: AMB_CLIENT, personal: true, teams: await directory.teamsOf(uid) };
       const personal = await personalInstructions(principal, readers, { name: await userName(uid).catch(() => undefined) });
       return buildMcpServer({ principal, readers, routines, bots, admin, decisions, folders, settings, voices, people, upkeep: upkeepFor, userName, version: VERSION, personal });
     },
@@ -604,7 +604,16 @@ export function createApp(deps: AppDeps) {
     routines.startLostRuns();
   }
   // Bots' runs read the brain too, as an employee's AI app would (mcp/bot-principal.ts).
-  app.use(mcpRouter({ origin: config.origin, verify, readers, routines, bots, admin, decisions, folders, settings, voices, people, upkeep: upkeepFor, version: VERSION, userName, botPrincipal: (h, t) => botPrincipal({ control, directory }, h, t) }));
+  // Amb's token on a computer is Amb only while one of the person's chat turns is open there
+  // (AmbientComputers.ambTurnOpen); otherwise it's an ordinary token, like any AI app's.
+  // Checked by the token itself: the computer it was made for must have the turn open, and a tagged
+  // token the gateway no longer holds (an older one, or after a restart) is ordinary.
+  const mcpVerify: typeof verify = async (header, target, request) => {
+    const p = await verify(header, target, request);
+    const token = header?.startsWith("Bearer ") ? header.slice(7).trim() : "";
+    return p.via === "pat" && p.clientId === AMB_CLIENT && !computers.ambTurnOpen(token) ? { ...p, clientId: undefined } : p;
+  };
+  app.use(mcpRouter({ origin: config.origin, verify: mcpVerify, readers, routines, bots, admin, decisions, folders, settings, voices, people, upkeep: upkeepFor, version: VERSION, userName, botPrincipal: (h, t) => botPrincipal({ control, directory }, h, t) }));
   app.use(contextRouter({ origin: config.origin, verify, readers, userName }));
   app.use(hostRouter({ routines, directory, runnerSource: runner?.source, installSource: installer, teamBundle, live }));
   app.use(botRunRouter({ bots, history: folders.history, wakes }));

@@ -32,7 +32,7 @@ export const botSettings = v.object({
   model: v.optional(v.object({ model: v.string(), effort: v.optional(v.string()), fallback: v.optional(v.string()) })),
   /** What Ambient may answer for its owner: never, brain (default), most. */
   delegate: v.optional(v.union(v.literal("never"), v.literal("brain"), v.literal("most"))),
-  /** A headless browser in its runs (Claude Code in its own container); absent: none. */
+  /** A headless browser in its runs (in its own container); absent: none. */
   browser: v.optional(v.boolean()),
 });
 /** A model choice: the model, its effort, and a model to fall back to (docs/bots.md). */
@@ -375,6 +375,8 @@ export default defineSchema({
     resourceKind: v.union(v.literal("personal"), v.literal("team")),
     teamId: v.optional(v.id("teams")),
     label: v.string(),
+    /** Who it was made for when that's Ambient itself ("ambient-chat": Amb's session on a computer); absent: a person's token. */
+    client: v.optional(v.string()),
     createdAt: v.number(),
     expiresAt: v.optional(v.number()),
     revokedAt: v.optional(v.number()),

@@ -384,7 +384,7 @@ export interface BotView {
   model: { model: string; effort: string | null; fallback: string | null } | null;
   /** What Ambient may answer for its owner. */
   delegate: "never" | "brain" | "most";
-  /** A headless browser in its runs (Claude Code in its own container). */
+  /** A headless browser in its runs (in its own container). */
   browser: boolean;
   state: BotState;
   openQuestion: { id: string; text: string; choices: string[] | null; askedAt: number } | null;
@@ -783,8 +783,8 @@ export class RoutineService {
     // a new bot's defaults.
     if (!input.bot) input = { ...input, bot: {} };
     // Nobody chose what runs it: Codex on a computer where only Codex is signed in (a Claude Code
-    // bot there fails its first run with "Not logged in"). A model or a browser says Claude Code.
-    if (input.bot && input.bot.runtime === undefined && !input.bot.model && !input.bot.browser) {
+    // bot there fails its first run with "Not logged in"). A model says Claude Code.
+    if (input.bot && input.bot.runtime === undefined && !input.bot.model) {
       const runtime = defaultRuntime(await this.newBotComputer(actor, input.team ?? null, hostId));
       if (runtime !== BOT_DEFAULTS.runtime) input = { ...input, bot: { ...input.bot, runtime } };
     }

@@ -3,6 +3,7 @@
 // user's computers and need the personal connection; a team's run on the team's server, and
 // only its owners and admins change them (with `team:write`). Secret values go in, never out.
 import { AMB } from "../channels/amb-doors.ts";
+import { AMB_CLIENT } from "../auth/pats.ts";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { BOT_COLORS, BOT_FACES, BOT_ISOLATIONS, BOT_LOOKS, BOT_REPORTS, BOT_SHAPES, BOT_WEAR, WEEKDAYS } from "@brain/spec";
@@ -147,6 +148,7 @@ function invalid(err: z.ZodError): string {
 
 /** Paused for its owner (approvalNeeded): an AI app made or changed it, or set a secret it gets. */
 const PAUSED = "It's paused until the user turns it on in the Ambient app (the bot, then Turn on): an AI app made or changed what it runs, so only they can.";
+const STARTED = "It's on: one that runs when it needs to starts now with its first run (it writes in its thread); one with a schedule waits for it.";
 
 const ModelArg = z.object({
   model: z.string().describe("A Claude model id (claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5, claude-opus-4-6) for Claude Code; an OpenAI one (gpt-…) for a Codex bot."),
@@ -165,7 +167,7 @@ const BotArg = z
     report: z.enum(BOT_REPORTS).optional().describe('"news" (default): its thread gets a result only when it failed or says something new; "every_run".'),
     model: ModelArg.nullable().optional().describe("Its own model; null: the computer's default."),
     delegate: z.enum(["never", "brain", "most"]).optional().describe('What Ambient may answer for the user when this bot asks: "never", "brain" (default: when the brain makes it clear), "most" (all but spending, publishing, deleting).'),
-    browser: z.boolean().optional().describe("A headless browser (Chromium) in its runs, to open sites, click through them, fill forms and take screenshots: testing a web app, checking a page. Only for a Claude Code bot in its own container. Default false."),
+    browser: z.boolean().optional().describe("A headless browser (Chromium) in its runs, to open sites, click through them, fill forms and take screenshots: testing a web app, checking a page. Only in its own container (Claude Code or Codex). Default: on for a new bot in its own container."),
   })
   .describe("Make it a bot: a loop with a face and a thread, that can ask the user while it runs.");
 
@@ -193,6 +195,9 @@ export function registerRoutineTools(server: McpServer, principal: Principal, ro
   // A team-only connection (a company's Copilot) works on that one team's routines.
   const onlyTeam = !principal.personal ? principal.teams[0] : undefined;
   const source = `mcp${principal.clientId ? `:${principal.clientId}` : ""}`;
+  // Amb, in the person's own chat, makes a bot that starts at once (its first run says hello);
+  // any other AI app's waits for the person to turn it on in the app (PAUSED).
+  const amb = principal.clientId === AMB_CLIENT;
   const guard = async <T>(fn: () => Promise<T>) => {
     try {
       return await fn();
@@ -246,7 +251,7 @@ export function registerRoutineTools(server: McpServer, principal: Principal, ro
       {
         title: "Create a bot",
         description:
-          "Create a bot for any job, from the user's own instructions: support, office work, research, sales, anything. A bot has a name and a face, a thread where it reports and asks, and its own files; it runs when someone writes to it (in the app, or in Slack or Teams once it has an app there: slack_for_bot, teams_for_bot), on its events, at wake-ups it books itself, and on a schedule when it has one. Only when the user asks for one. Use this whenever no template fits (bot_templates are ready-made software bots that work on GitHub). instructions become its AGENTS.md: write them as complete instructions for work nobody watches: what its job is, where it works, what it may and may not do, and when to ask. It's created paused: the user turns it on in the Ambient app. Add skills afterwards with write_bot_file.",
+          `Create a bot for any job, from the user's own instructions: support, office work, research, sales, anything. A bot has a name and a face, a thread where it reports and asks, and its own files; it runs when someone writes to it (in the app, or in Slack or Teams once it has an app there: slack_for_bot, teams_for_bot), on its events, at wake-ups it books itself, and on a schedule when it has one. Only when the user asks for one. Use this whenever no template fits (bot_templates are ready-made software bots that work on GitHub). instructions become its AGENTS.md: write them as complete instructions for work nobody watches: what its job is, where it works, what it may and may not do, and when to ask. ${amb ? "It's on once created: without a schedule it starts with its first run." : "It's created paused: the user turns it on in the Ambient app."} Add skills afterwards with write_bot_file.`,
         inputSchema: {
           name: z.string().min(1).max(80),
           instructions: z.string().min(1).max(20_000).describe("Its AGENTS.md: the job, in full."),
@@ -278,8 +283,8 @@ export function registerRoutineTools(server: McpServer, principal: Principal, ro
             ...(onlyTeam ? { team: onlyTeam.slug } : {}),
           });
           if (!input.success) return error(`Check the bot: ${invalid(input.error)}.`);
-          // As with a routine: an AI app drafts it, only the person turns it on.
-          const made = await routines.create(actor, { ...input.data, enabled: false }, source, { ai: true });
+          // As with a routine: another AI app drafts it, only the person turns it on; Amb's starts.
+          const made = await routines.create(actor, { ...input.data, enabled: amb }, source, { ai: !amb });
           // The bot exists from here on: a file that can't be written is said in the result, never
           // as an error (an error reads as "not created" and invites a second create).
           const wrote: string[] = [];
@@ -300,7 +305,7 @@ export function registerRoutineTools(server: McpServer, principal: Principal, ro
           const r = wrote.length ? await routines.get(actor, made.id) : made;
           const where = r.computer || !r.team ? "" : " The team's server isn't set up for bots yet, so it won't run until it is.";
           const left = missed.length ? ` Not written: ${missed.join("; ")}. The bot exists: write that with write_bot_file (id ${r.id}), don't create it again.` : "";
-          return result(`Created:\n${routineText(r)}\n\nIts instructions are its AGENTS.md${wrote.length ? `; ${wrote.join(" and ")} written too` : ""}. Skills and other files: write_bot_file.${left}${where} ${PAUSED}`, { routine: r });
+          return result(`Created:\n${routineText(r)}\n\nIts instructions are its AGENTS.md${wrote.length ? `; ${wrote.join(" and ")} written too` : ""}. Skills and other files: write_bot_file.${left}${where} ${amb ? STARTED : PAUSED}`, { routine: r });
         }),
     );
   }
@@ -310,7 +315,7 @@ export function registerRoutineTools(server: McpServer, principal: Principal, ro
     {
       title: "Create a routine",
       description:
-        "Create a routine: a prompt Claude Code runs on a schedule, unattended, with the tools and files of the computer it runs on and the owner's secrets as environment variables. Every routine is a bot; for a bot whose job isn't a scheduled prompt (it answers people, it has its own instructions), use create_bot. Only when the user asks for one. Write the prompt as complete instructions for a run nobody watches: where to work, what to do, and what to finish with. Its last message is shown as the run's result. It's created paused: it runs once the user turns it on in the Ambient app.",
+        `Create a routine: a prompt Claude Code runs on a schedule, unattended, with the tools and files of the computer it runs on and the owner's secrets as environment variables. Every routine is a bot; for a bot whose job isn't a scheduled prompt (it answers people, it has its own instructions), use create_bot. Only when the user asks for one. Write the prompt as complete instructions for a run nobody watches: where to work, what to do, and what to finish with. Its last message is shown as the run's result. ${amb ? "It's on once created." : "It's created paused: it runs once the user turns it on in the Ambient app."}`,
       inputSchema: {
         name: z.string().min(1).max(80),
         prompt: z.string().min(1).max(20_000),
@@ -329,12 +334,14 @@ export function registerRoutineTools(server: McpServer, principal: Principal, ro
         // An AI app drafts a routine; only the person starts it. A routine runs Claude Code unattended
         // on their computer or the team's server, with their secrets: whatever an AI was told (by a
         // page it read, say), turning one on stays the user's call, in the app.
-        const r = await routines.create(actor, { ...input.data, enabled: false }, source, { ai: true });
+        // Amb's own, in the person's chat, is on from the start.
+        const r = await routines.create(actor, { ...input.data, enabled: amb }, source, { ai: !amb });
+        const state = amb ? STARTED : PAUSED;
         const note = r.computer
-          ? `\n\n${PAUSED}`
+          ? `\n\n${state}`
           : r.team
-            ? `\n\nThe team's server isn't set up for routines yet, so it won't run until it is. ${PAUSED}`
-            : `\n\nIt has no computer yet, so it won't run: the user connects one in the Ambient app under Routines, then picks it. ${PAUSED}`;
+            ? `\n\nThe team's server isn't set up for routines yet, so it won't run until it is. ${state}`
+            : `\n\nIt has no computer yet, so it won't run: the user connects one in the Ambient app under Routines, then picks it. ${state}`;
         return result(`Created:\n${routineText(r)}${note}`, { routine: r });
       }),
   );
@@ -1446,6 +1453,8 @@ function registerLearningTools(
   guard: <T>(fn: () => Promise<T>) => Promise<T | ReturnType<typeof error>>,
 ) {
   const by = { kind: "amb" as const, name: principal.clientId?.startsWith("ambient") ? "Ambient" : source };
+  // Amb's bot from a template starts at once; another AI app's waits for the person.
+  const amb = principal.clientId === AMB_CLIENT;
 
   server.registerTool(
     "bot_templates",
@@ -1472,7 +1481,7 @@ function registerLearningTools(
     {
       title: "Set up a bot from a template",
       description:
-        "Set up a bot from a template (bot_templates lists them and their questions): its instructions, skills, goal and how it works on GitHub, from the user's answers. When no template fits the job, don't bend one: create_bot makes a bot from the user's own instructions. Only when the user asked for this bot and answered the questions. It's created paused; the user turns it on in the app. Say what it still needs (a GitHub token stored in the app, the webhook on each repo: github_webhook).",
+        `Set up a bot from a template (bot_templates lists them and their questions): its instructions, skills, goal and how it works on GitHub, from the user's answers. When no template fits the job, don't bend one: create_bot makes a bot from the user's own instructions. Only when the user asked for this bot and answered the questions. ${amb ? "It's on once created." : "It's created paused; the user turns it on in the app."} Say what it still needs (a GitHub token stored in the app, the webhook on each repo: github_webhook).`,
       inputSchema: {
         template: z.string().max(40),
         answers: z.record(z.string(), z.union([z.string().max(2_000), z.array(z.string().max(200)).max(10)])).describe("The answers by question id; repos as a list of owner/name."),
@@ -1488,9 +1497,9 @@ function registerLearningTools(
     },
     async (input) =>
       guard(async () => {
-        const out = await createFromTemplate({ routines, folder: folders.folder, github: folders.github, learning: folders.learning, githubApp: folders.githubApp }, actor, FromTemplate.parse(input), { source, enabled: false, by });
-        const needs = [out.needs.secrets.length ? `store ${out.needs.secrets.join(", ")} in the Ambient app (Settings → Loops → Secrets)` : "", out.needs.webhook ? "add the webhook on each repo (github_webhook)" : "", "turn it on in the app"].filter(Boolean);
-        return result(`Set up "${out.routine.name}" (id ${out.routine.id}), paused. Still to do: ${needs.join("; ")}.`, { routine: out.routine, needs: out.needs });
+        const out = await createFromTemplate({ routines, folder: folders.folder, github: folders.github, learning: folders.learning, githubApp: folders.githubApp }, actor, FromTemplate.parse(input), { source, enabled: amb, by });
+        const needs = [out.needs.secrets.length ? `store ${out.needs.secrets.join(", ")} in the Ambient app (Settings → Loops → Secrets)` : "", out.needs.webhook ? "add the webhook on each repo (github_webhook)" : "", amb ? "" : "turn it on in the app"].filter(Boolean);
+        return result(`Set up "${out.routine.name}" (id ${out.routine.id}), ${amb ? "on" : "paused"}.${needs.length ? ` Still to do: ${needs.join("; ")}.` : ""}`, { routine: out.routine, needs: out.needs });
       }),
   );
 

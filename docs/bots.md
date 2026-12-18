@@ -21,7 +21,7 @@ events in Ambient's own shape, and a channel interface with the app as its first
 | `isolation` | `container`, `host` | `container`: its own Podman container and volume (its workspace, `HOME`), only its granted secrets. `host`: like a loop today, as the computer's routine user. |
 | `secrets` | names, or `null` | The secrets its runs get. `null` (loops from before): all of its owner's. |
 | `report` | `news`, `every_run` | `news`: the thread gets a run's result only when it failed, asked something or said something new; `every_run`: every result. |
-| `browser` | `true`, `false` | A headless Chromium in its runs, to open sites, click through them, fill forms and take screenshots (see "A browser"). Claude Code in its own container only. Default `false`. |
+| `browser` | `true`, `false` | A headless Chromium in its runs, to open sites, click through them, fill forms and take screenshots (see "A browser"). In its own container only, Claude Code or Codex. Default: `true` for a new bot in its own container, `false` otherwise. |
 
 State, worked out by the gateway (never stored). It shows only in the face and how it moves; the
 colour never changes:
@@ -47,7 +47,16 @@ An AI app may pause a bot and turn it back on (`update_routine` with `enabled`),
 turn on what its owner already approved. `approvalNeeded` on the routine marks the rest, and only
 the owner clears it, by turning the bot on in the app:
 
-- an AI app made it (`create_routine`, `create_bot`, `create_bot_from_template`);
+- an AI app made it (`create_routine`, `create_bot`, `create_bot_from_template`), except Amb in
+  the person's own chat: a bot Amb makes is on from the start, and one without a schedule starts
+  with its first run (it says hello and books its wake-ups), as one made in the app does. Amb is
+  told apart by its MCP client, `ambient-chat`: in-process, or the token the gateway makes for the
+  person's own main chat lane on a computer (`client` on the PAT, `bots/computer.ts`). That token
+  counts as Amb only while one of the person's chat turns is open on the computer it was made for,
+  and only as the token the gateway holds for it now (`ambTurnOpen`, by the token itself): it lives
+  in a file on the computer, where a bot that runs on the computer itself could read it. Team
+  lanes, shared threads and Amb's own turns (a heartbeat, a bot's question) get untagged tokens,
+  so what Amb makes there waits for the owner like any AI app's;
 - an AI app changed its prompt, computer, folder, secret grants, isolation or runtime, or turned
   its browser on (turning it off stays free);
 - an AI app set a secret its runs get (`set_routine_secret`). That pauses only the loops and bots
@@ -511,10 +520,18 @@ use as Claude Code driving a person's Chrome, without a screen. It opens pages, 
 accessibility snapshot (refs to click and type into), fills forms and takes screenshots: testing a
 web app by clicking through it, checking a page after a deploy, reading a site without an API.
 
-- **Where:** only a Claude Code bot in its own container (`isolation: container`). The setting can
-  be on for another bot, but its runs go without a browser and the runner logs why.
-- **Turn it on:** in the app, or `update_routine` / `create_routine` with `bot: { browser: true }`
-  over MCP; a bot can propose it for itself (`propose_bot_change`, `bot.browser`).
+- **Where:** a bot in its own container (`isolation: container`), Claude Code or Codex (runner
+  0.23.0; before it, Claude Code only). The setting can be on for a bot on the computer itself,
+  but its runs go without a browser and the runner logs why.
+- **On from the start:** a new bot in its own container has one unless it's made with
+  `browser: false`; a bot made before keeps what it had. Turn it off or on in the app, or with
+  `update_routine` / `create_routine` and `bot: { browser: … }` over MCP; a bot can propose it for
+  itself (`propose_bot_change`, `bot.browser`).
+- **When it can't be built** (a full disk, say): the run goes on the plain image without a
+  browser and logs why, and the runner doesn't try the build again for an hour
+  (`image-browser/failed-at` in its state folder).
+- **Codex:** the same Playwright server, given with `-c mcp_servers.browser.*` (a 60 s start-up
+  time, for Chromium in a fresh container), in the same image.
 - **The run** (runner 0.19.0): the container runs from `localhost/ambient-bot-browser:<image>-<mcp>`,
   the bots' image plus `@playwright/mcp` (pinned) and the Chromium of the Playwright it ships with.
   It's built on the computer the first time such a bot runs (a few minutes, about 800 MB more on

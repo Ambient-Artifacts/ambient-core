@@ -120,6 +120,39 @@ describe("Ambient on the person's computer", () => {
   });
 });
 
+describe("bots Amb makes", () => {
+  type Made = { structuredContent?: unknown; isError?: boolean };
+  const made = (r: Made) => (r.structuredContent as { routine: { enabled: boolean; approvalNeeded: boolean; runRequested: boolean } }).routine;
+  const create = async (token: string, name: string) => {
+    const client = await mcpClient(`${s.origin}/mcp`, token);
+    const r = (await client.callTool({ name: "create_bot", arguments: { name, instructions: "Say hello, then plan your week.", timezone: "Europe/Vienna", computer: computerId } })) as Made;
+    await client.close();
+    expect(r.isError).toBeFalsy();
+    return made(r);
+  };
+
+  it("start at once while the person's own chat turn is open, and wait for them with the same token after it", async () => {
+    await appCall(s, lena.access_token, "POST", "/v1/app/ambient/chat", { text: "Make me a bot that says hello." });
+    const job = (await hostCall(host, "GET", "/v1/host/ambient/next")).json as { id: string; mode: string; token: string };
+    expect(job.mode).toBe("chat");
+    expect(await create(job.token, "Hallo")).toMatchObject({ enabled: true, approvalNeeded: false, runRequested: true });
+    await hostCall(host, "POST", `/v1/host/ambient/${job.id}`, { text: "Made it." });
+    await settled();
+    // The token sits in a file on the computer: outside a turn, a bot there that read it gets an AI app's way.
+    expect(await create(job.token, "Later")).toMatchObject({ enabled: false, approvalNeeded: true });
+  });
+
+  it("wait for the person when Amb made them in its own turn (a heartbeat, a bot's question)", async () => {
+    const asked = s.ambient.internalTurn(lena.user.uid, "Lena", "[Heartbeat] Anything to do?");
+    const job = (await hostCall(host, "GET", "/v1/host/ambient/next")).json as { id: string; mode: string; token: string };
+    expect(job.mode).toBe("internal");
+    expect(job.token).not.toBe(firstToken);
+    expect(await create(job.token, "From a heartbeat")).toMatchObject({ enabled: false, approvalNeeded: true });
+    await hostCall(host, "POST", `/v1/host/ambient/${job.id}`, { text: "NOTHING" });
+    await asked;
+  });
+});
+
 describe("Ambient's own turns", () => {
   it("go to the computer as internal jobs, and what Ambient said reaches the chat's session with the next message", async () => {
     // A bot's question or the heartbeat: an internal job, never the chat's session.
