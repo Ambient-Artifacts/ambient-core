@@ -1758,6 +1758,20 @@ export function teamsHookRouter(teams: () => TeamsApps | undefined): Router {
       res.status(err instanceof TeamsError ? err.status : 404).json({ error: "not_found", message: "This link doesn't work (any more)." });
     }
   });
+  // A Teams bot's icon, linked from its Azure Bot's profile (Teams shows it next to the bot's messages).
+  r.get("/v1/teams/icon/:token", async (req, res) => {
+    const tm = teams();
+    if (!tm) return res.status(404).json({ error: "not_found" });
+    try {
+      const png = await tm.botIcon(String(req.params.token));
+      res.setHeader("cache-control", "public, max-age=86400");
+      res.setHeader("content-type", "image/png");
+      res.setHeader("x-content-type-options", "nosniff");
+      res.send(png);
+    } catch {
+      res.status(404).json({ error: "not_found" });
+    }
+  });
   r.get("/v1/teams/connected", async (req, res) => {
     const tm = teams();
     res.setHeader("cache-control", "no-store");
