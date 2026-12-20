@@ -658,7 +658,8 @@ export class TeamsApps {
   private botIconUrl(owner: Owner, routineId: string, app: AppRecord): string {
     const png = colorIcon(routineId === AMB, app.icon ? Buffer.from(app.icon, "base64") : undefined);
     const v = createHash("sha256").update(png).digest("hex").slice(0, 12);
-    return `${this.base()}/v1/teams/icon/${this.sign("icon", refOf(owner, routineId))}.png?v=${v}`;
+    // The face's hash in the path, not a query: Azure wants the link to end in .png.
+    return `${this.base()}/v1/teams/icon/${this.sign("icon", refOf(owner, routineId))}/${v}.png`;
   }
 
   /**
@@ -670,9 +671,9 @@ export class TeamsApps {
     const properties = this.botProperties(owner, routineId, app);
     if (app.botIcon === properties.iconUrl) return app;
     const path = `/subscriptions/${app.subscriptionId}/resourceGroups/${app.resourceGroup}/providers/Microsoft.BotService/botServices/${app.botName}?api-version=2022-09-15`;
-    const r = await this.ms(owner, "arm", "PATCH", path, { properties }).catch((err: Error) => ({ status: 0, json: { error: { code: err.message } } }));
+    const r = await this.ms(owner, "arm", "PATCH", path, { properties }).catch((err: Error) => ({ status: 0, json: { error: { code: "unreachable", message: err.message } } }));
     if (r.status >= 300 || r.status === 0) {
-      console.warn(`[teams] ${app.name}: its Azure Bot didn't take the icon (${r.status} ${r.json.error?.code ?? ""})`);
+      console.warn(`[teams] ${app.name}: its Azure Bot didn't take the icon (${r.status} ${r.json.error?.code ?? ""}: ${String(r.json.error?.message ?? "").slice(0, 300)})`);
       return app;
     }
     const next = { ...app, botIcon: properties.iconUrl };

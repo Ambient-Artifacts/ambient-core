@@ -1759,7 +1759,8 @@ export function teamsHookRouter(teams: () => TeamsApps | undefined): Router {
     }
   });
   // A Teams bot's icon, linked from its Azure Bot's profile (Teams shows it next to the bot's messages).
-  r.get("/v1/teams/icon/:token", async (req, res) => {
+  // `/:token/:hash.png` since Azure wants a link ending in .png; `/:token.png?v=` was the first form.
+  r.get(["/v1/teams/icon/:token", "/v1/teams/icon/:token/:file"], async (req, res) => {
     const tm = teams();
     if (!tm) return res.status(404).json({ error: "not_found" });
     try {
