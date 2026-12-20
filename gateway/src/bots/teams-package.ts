@@ -34,7 +34,7 @@ const AMBIENT_TEXT = {
   },
 };
 
-/** Ambient's mark for its own app: white on its dark tile (192 px), and white on transparent (32 px). */
+/** Ambient's mark for its own app: its screen as in the app (BotFace.drawAmbient, 192 px), and white on transparent (32 px). */
 const ambientIcon = (name: "ambient-color.png" | "ambient-outline.png") => readFileSync(new URL(`../../assets/teams/${name}`, import.meta.url));
 
 /** The manifest Teams gets: the bot's name, where it can be used, and that it may read channel threads. */
@@ -67,11 +67,16 @@ export function teamsManifest(m: TeamsManifestInput): Record<string, unknown> {
   };
 }
 
+/** The colour icon (192 px): the bot's face when it has one, else Ambient's mark for Amb, else the default tile. */
+export function colorIcon(ambient: boolean, face?: Buffer): Buffer {
+  return face ?? (ambient ? ambientIcon("ambient-color.png") : defaultColorIcon());
+}
+
 /** The package: manifest.json, color.png (192 px) and outline.png (32 px, white on transparent). */
 export function teamsPackage(m: TeamsManifestInput, color?: Buffer): Buffer {
   return zip([
     { name: "manifest.json", data: Buffer.from(JSON.stringify(teamsManifest(m), null, 2)) },
-    { name: "color.png", data: color ?? (m.ambient ? ambientIcon("ambient-color.png") : defaultColorIcon()) },
+    { name: "color.png", data: colorIcon(!!m.ambient, color) },
     { name: "outline.png", data: m.ambient ? ambientIcon("ambient-outline.png") : outlineIcon() },
   ]);
 }

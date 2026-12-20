@@ -1355,7 +1355,7 @@ registration and a free Azure Bot (F0) in the company's Azure subscription
 - **A bot's app, one call.** `POST /v1/app/routines/:id/teams` → `{ "url", "chatUrl", "installer",
   "installed" }`, as that admin: the app registration (`<name> (Ambient bot)`, `AzureADMyOrg`), a
   secret (two years), its service principal; the Azure Bot (`ambient-<name>-<hex>`, `SingleTenant`,
-  its endpoint `/v1/hooks/teams/<hook>`; asked again a few times while the new registration reaches
+  its endpoint `/v1/hooks/teams/<hook>`, its `iconUrl` `/v1/teams/icon/<signed>.png?v=<hash>`; asked again a few times while the new registration reaches
   Azure) with the Teams channel on; the app package (manifest 1.25 with `supportsChannelFeatures: "tier1"`, which Teams requires since 2026, the bot's 192 px face and a
   32 px outline) into the company's Teams app catalog. Each step is kept as it's done, so asking
   again after a failure goes on where it stopped; a refusal names the role the admin lacks. `url`
@@ -1385,7 +1385,11 @@ registration and a free Azure Bot (F0) in the company's Azure subscription
   `{ "channel": id | null }`; by default the first channel it was mentioned in), posted with its
   tool `post_to_teams` as a new post; replies under that post reach it.
 - **Its face.** `PUT /v1/app/routines/:id/teams/icon` with a PNG of exactly 192 × 192 px: a new
-  version of its app in the catalog (`appDefinitions`), which Teams rolls out.
+  version of its app in the catalog (`appDefinitions`), which Teams rolls out, and a `PATCH` of its
+  Azure Bot's `iconUrl` (a new link per face). Teams draws the app's icon in its lists, but the Azure
+  Bot's profile icon next to the bot's messages and on its profile card: without one, Bot Framework's
+  blue default. A bot made before had none: the next `POST …/teams` (or `connect_teams` for Amb) sets it.
+  Ambient's own app uses its screen from the app (`BotFace.drawAmbient`), kept under 30 KB.
 - **From the person's AI (MCP).** `connect_teams` (the sign-in link; `status`, `subscription`,
   `disconnect`) and `teams_for_bot` (the Teams link; `news_channel`; `remove`).
 - **Taking it out.** `DELETE /v1/app/routines/:id/teams` deletes its Teams app, its Azure Bot and

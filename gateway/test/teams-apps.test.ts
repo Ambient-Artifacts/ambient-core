@@ -68,6 +68,7 @@ const microsoft: typeof fetch = async (input, init) => {
       if (armNotYet-- > 0) return json(400, { error: { code: "InvalidBotData", message: "Msa app id not found" } });
       return json(201, { name: url.pathname.split("/").pop() });
     }
+    if (/\/botServices\/[^/]+$/.test(url.pathname) && method === "PATCH") return json(200, { name: url.pathname.split("/").pop() });
     if (url.pathname.endsWith("/channels/MsTeamsChannel")) return json(200, {});
     if (method === "DELETE") return json(200, {});
     return json(404, { error: { code: "NotFound" } });
@@ -254,6 +255,15 @@ describe("a bot's own Teams app", () => {
     expect(props).toMatchObject({ msaAppType: "SingleTenant", msaAppTenantId: TENANT, msaAppId: BOT_APP });
     hook = new URL(props.endpoint).pathname;
     expect(hook).toMatch(/^\/v1\/hooks\/teams\/[\w-]+\.[\w-]+$/);
+    // Its Azure Bot's profile links the app's icon: Teams shows that one next to its messages, else
+    // Bot Framework's default (2026-12-20).
+    const iconUrl = (JSON.parse(String(botPut[1]!.body)) as { properties: { iconUrl: string } }).properties.iconUrl;
+    expect(iconUrl).toMatch(/^http.*\/v1\/teams\/icon\/[\w-]+\.[\w-]+\.png\?v=[0-9a-f]{12}$/);
+    const icon = await fetch(`${s.origin}${new URL(iconUrl).pathname}${new URL(iconUrl).search}`);
+    expect(icon.status).toBe(200);
+    expect(icon.headers.get("content-type")).toBe("image/png");
+    expect(pngSize(Buffer.from(await icon.arrayBuffer()))).toEqual({ width: 192, height: 192 });
+    expect((await fetch(`${s.origin}/v1/teams/icon/forged.token.png`)).status).toBe(404);
     const manifest = JSON.parse(published!.get("manifest.json")!.toString()) as Record<string, unknown>;
     expect(manifest).toMatchObject({ name: { short: "Chatty" }, version: "1.0.1", bots: [{ botId: BOT_APP }] });
     expect(pngSize(published!.get("color.png")!)).toEqual({ width: 192, height: 192 });
@@ -921,8 +931,23 @@ describe("a bot's own Teams app", () => {
     const small = Buffer.from(defaultColorIcon());
     small.writeUInt32BE(64, 16);
     expect(await put(small)).toBe(400);
-    expect(await put(defaultColorIcon())).toBe(204);
+    const before = seen.length;
+    const face = Buffer.from(defaultColorIcon());
+    face.writeUInt8(face.readUInt8(face.length - 20) ^ 1, face.length - 20); // another face than the default tile
+    expect(await put(face)).toBe(204);
     expect(JSON.parse(published!.get("manifest.json")!.toString())).toMatchObject({ version: "1.0.2" });
+    // Its Azure Bot gets the new face too, under a new link (Teams caches by link).
+    const patch = seen.slice(before).filter((c) => c.method === "PATCH" && /\/botServices\//.test(c.url));
+    expect(patch).toHaveLength(1);
+    const props = (JSON.parse(String(patch[0]!.body)) as { properties: { iconUrl: string; endpoint: string; msaAppId: string } }).properties;
+    expect(props).toMatchObject({ msaAppId: BOT_APP });
+    expect(new URL(props.endpoint).pathname).toBe(hook);
+    const served = await fetch(`${s.origin}${new URL(props.iconUrl).pathname}`);
+    expect(Buffer.from(await served.arrayBuffer()).equals(face)).toBe(true);
+    // Asked again: the same face, nothing sent.
+    const again = seen.length;
+    expect((await call("POST", `/v1/app/routines/${bot}/teams`)).status).toBe(200);
+    expect(seen.slice(again).filter((c) => c.method === "PATCH")).toHaveLength(0);
   });
 
   it("everyone in the company can ask it by default; a guest only once picked", async () => {

@@ -25,7 +25,7 @@ import type { MasterKey } from "../crypto.ts";
 import { BotClient, InboundError, type Activity } from "../msteams/botframework.ts";
 import type { Owner, RoutineKeys } from "../routines/keys.ts";
 import { splitText } from "./slack-apps.ts";
-import { pngSize, teamsPackage } from "./teams-package.ts";
+import { colorIcon, pngSize, teamsPackage } from "./teams-package.ts";
 import type { Attachments, FileRef } from "./attachments.ts";
 import { download, FILES_BYTES_MAX, leftLine, takeFiles, threadSoFar, THREAD_MAX, type OfferedFile, type ThreadMessage } from "../channels/channel-files.ts";
 import { AMB, forAmb, type AmbDoorDeps } from "../channels/amb-doors.ts";
@@ -151,6 +151,11 @@ interface AppRecord {
   language?: Lang;
   /** What its published package looks like (a hash of it at version 0): a change publishes a new version. */
   look?: string;
+  /**
+   * The icon link its Azure Bot has (its bot profile). Teams shows that one next to the bot's messages and
+   * on its profile card, not the app's icon: unset, Teams shows Bot Framework's default.
+   */
+  botIcon?: string;
 }
 
 interface Target {
@@ -548,8 +553,7 @@ export class TeamsApps {
     if (!app.botName) app = { ...app, botName: azureName(bot.name), subscriptionId: t.subscriptionId, resourceGroup: t.resourceGroup };
     const botPath = `/subscriptions/${app.subscriptionId}/resourceGroups/${app.resourceGroup}/providers/Microsoft.BotService/botServices/${app.botName}`;
     if (!app.channel) {
-      const endpoint = `${this.base()}/v1/hooks/teams/${this.sign("hook", refOf(owner, bot.id))}`;
-      const body = { location: "global", sku: { name: "F0" }, kind: "azurebot", tags: { madeBy: "Ambient" }, properties: { displayName: bot.name.slice(0, 64), endpoint, msaAppId: app.appId, msaAppType: "SingleTenant", msaAppTenantId: t.tenantId } };
+      const body = { location: "global", sku: { name: "F0" }, kind: "azurebot", tags: { madeBy: "Ambient" }, properties: this.botProperties(owner, bot.id, app) };
       // A new app registration takes a moment to reach Azure: asked again a few times.
       let r = await this.ms(owner, "arm", "PUT", `${botPath}?api-version=2022-09-15`, body);
       for (let i = 0; i < 4 && r.status >= 400 && r.status < 500 && r.status !== 403; i++) {
@@ -557,7 +561,7 @@ export class TeamsApps {
         r = await this.ms(owner, "arm", "PUT", `${botPath}?api-version=2022-09-15`, body);
       }
       if (r.status >= 300) throw this.refusal("arm", r, "make the bot's Azure Bot");
-      await save(app);
+      await save({ ...app, botIcon: body.properties.iconUrl });
       const c = await this.ms(owner, "arm", "PUT", `${botPath}/channels/MsTeamsChannel?api-version=2022-09-15`, { location: "global", properties: { channelName: "MsTeamsChannel", properties: { isEnabled: true } } });
       if (c.status >= 300) throw this.refusal("arm", c, "turn on Teams for the bot");
       await save({ ...app, channel: true });
@@ -582,6 +586,8 @@ export class TeamsApps {
     // Published before with another look (an older manifest, other words or icons): a new version,
     // so asking again brings an app that's already in Teams up to date.
     if (app.look !== this.lookOf(app, bot.id)) app = await this.republish(owner, bot.id, app);
+    // An Azure Bot made before it had an icon (or with an older face): its bot profile gets the app's icon.
+    else app = await this.syncBotIcon(owner, bot.id, app);
     // 4. Who it listens to: the person who added it, found in the company by their email; else the admin.
     if (!app.installer) {
       let who: { id: string; name: string } | null = null;
@@ -633,7 +639,53 @@ export class TeamsApps {
     if (r.status >= 300) throw this.refusal("graph", r, "update the bot's app in Teams");
     const next = { ...app, version, look: this.lookOf(app, routineId) };
     await this.put(owner, APP, routineId, next);
+    return this.syncBotIcon(owner, routineId, next);
+  }
+
+  /** What its Azure Bot is told: its name, its hook, its app registration, and its icon. */
+  private botProperties(owner: Owner, routineId: string, app: AppRecord) {
+    return {
+      displayName: app.name.slice(0, 64),
+      endpoint: `${this.base()}/v1/hooks/teams/${this.sign("hook", refOf(owner, routineId))}`,
+      msaAppId: app.appId!,
+      msaAppType: "SingleTenant",
+      msaAppTenantId: app.tenantId,
+      iconUrl: this.botIconUrl(owner, routineId, app),
+    };
+  }
+
+  /** A public link to the app's colour icon; the face's hash in it, so a new face is a new link (Teams caches by link). */
+  private botIconUrl(owner: Owner, routineId: string, app: AppRecord): string {
+    const png = colorIcon(routineId === AMB, app.icon ? Buffer.from(app.icon, "base64") : undefined);
+    const v = createHash("sha256").update(png).digest("hex").slice(0, 12);
+    return `${this.base()}/v1/teams/icon/${this.sign("icon", refOf(owner, routineId))}.png?v=${v}`;
+  }
+
+  /**
+   * Its Azure Bot's profile gets the app's icon when it has another one (or none). A refusal doesn't stop
+   * anything else: the bot works without it, and the next add or new face tries again.
+   */
+  private async syncBotIcon(owner: Owner, routineId: string, app: AppRecord): Promise<AppRecord> {
+    if (!app.channel || !app.botName || !app.subscriptionId || !app.appId) return app;
+    const properties = this.botProperties(owner, routineId, app);
+    if (app.botIcon === properties.iconUrl) return app;
+    const path = `/subscriptions/${app.subscriptionId}/resourceGroups/${app.resourceGroup}/providers/Microsoft.BotService/botServices/${app.botName}?api-version=2022-09-15`;
+    const r = await this.ms(owner, "arm", "PATCH", path, { properties }).catch((err: Error) => ({ status: 0, json: { error: { code: err.message } } }));
+    if (r.status >= 300 || r.status === 0) {
+      console.warn(`[teams] ${app.name}: its Azure Bot didn't take the icon (${r.status} ${r.json.error?.code ?? ""})`);
+      return app;
+    }
+    const next = { ...app, botIcon: properties.iconUrl };
+    await this.put(owner, APP, routineId, next);
     return next;
+  }
+
+  /** The icon its Azure Bot links to (botIconUrl): the app's colour icon, for anyone holding the link. */
+  async botIcon(token: string): Promise<Buffer> {
+    const ref = this.verify<Ref>("icon", token.replace(/\.png$/, ""));
+    const app = ref ? await this.get<AppRecord>(ownerOf(ref), APP, ref.r) : null;
+    if (!ref || !app) throw new TeamsError("not_found", "No such icon.", 404);
+    return colorIcon(ref.r === AMB, app.icon ? Buffer.from(app.icon, "base64") : undefined);
   }
 
   /** The bot's face as its app's icon: a 192 × 192 PNG (Teams' size for an app's colour icon). */
