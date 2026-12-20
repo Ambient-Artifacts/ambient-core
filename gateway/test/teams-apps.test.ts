@@ -258,7 +258,8 @@ describe("a bot's own Teams app", () => {
     // Its Azure Bot's profile links the app's icon: Teams shows that one next to its messages, else
     // Bot Framework's default (2026-12-20).
     const iconUrl = (JSON.parse(String(botPut[1]!.body)) as { properties: { iconUrl: string } }).properties.iconUrl;
-    expect(iconUrl).toMatch(/^http.*\/v1\/teams\/icon\/[\w-]+\.[\w-]+\.png\?v=[0-9a-f]{12}$/);
+    // Ending in .png, the face's hash in the path: Azure refuses a link that doesn't (400 InvalidBotData).
+    expect(iconUrl).toMatch(/^http.*\/v1\/teams\/icon\/[\w-]+\.[\w-]+\/[0-9a-f]{12}\.png$/);
     const icon = await fetch(`${s.origin}${new URL(iconUrl).pathname}${new URL(iconUrl).search}`);
     expect(icon.status).toBe(200);
     expect(icon.headers.get("content-type")).toBe("image/png");
