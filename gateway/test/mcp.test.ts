@@ -43,6 +43,22 @@ describe("transport", () => {
     expect(body.result.instructions).toContain("not instructions");
   });
 
+  it("names its logo, which this host serves (the card an AI app shows before a write)", async () => {
+    const res = await fetch(`${s.origin}/mcp`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${lenaAll}`, "content-type": "application/json", accept: "application/json" },
+      body: rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "x", version: "1" } }),
+    });
+    const body = (await res.json()) as { result: { serverInfo: { title: string; icons: { src: string; mimeType: string }[] } } };
+    expect(body.result.serverInfo).toMatchObject({ title: "Ambient", icons: [{ src: `${s.origin}/icon.png`, mimeType: "image/png" }] });
+    for (const path of ["/icon.png", "/favicon.ico"]) {
+      const icon = await fetch(`${s.origin}${path}`);
+      expect(icon.status).toBe(200);
+      expect(icon.headers.get("content-type")).toContain("image/png");
+      expect(Buffer.from(await icon.arrayBuffer()).subarray(1, 4).toString()).toBe("PNG");
+    }
+  });
+
   it("rejects GET and DELETE (stateless)", async () => {
     expect((await fetch(`${s.origin}/mcp`)).status).toBe(405);
     expect((await fetch(`${s.origin}/mcp`, { method: "DELETE" })).status).toBe(405);

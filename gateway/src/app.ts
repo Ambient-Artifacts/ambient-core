@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
 import type Provider from "oidc-provider";
@@ -297,6 +298,14 @@ export function createApp(deps: AppDeps) {
   const app: Express = express();
   app.disable("x-powered-by");
   app.set("trust proxy", config.trustProxy ?? "loopback");
+
+  // Ambient's logo for the cards AI apps draw (mcp/tools.ts serverInfo) and for favicon lookups on this host.
+  const logo = readFileSync(new URL("../assets/teams/ambient-color.png", import.meta.url));
+  for (const path of ["/icon.png", "/favicon.ico", "/favicon.png", "/apple-touch-icon.png"]) {
+    app.get(path, (_req, res) => {
+      res.type("image/png").set("Cache-Control", "public, max-age=86400").send(logo);
+    });
+  }
 
   app.get("/health", (_req, res) => {
     res.json({ status: "ok", service: "brain-gateway", version: VERSION });

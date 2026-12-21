@@ -123,7 +123,7 @@ export function mcpRouter(deps: {
     const personal = connecting
       ? await personalInstructions(principal, deps.readers, { name: await deps.userName?.(principal.uid).catch(() => undefined) })
       : null;
-    const server = buildMcpServer({ principal, readers: deps.readers, routines: deps.routines, bots: deps.bots, admin: deps.admin, decisions: deps.decisions, folders: deps.folders, settings: deps.settings, voices: deps.voices, people: deps.people, upkeep: deps.upkeep, userName: deps.userName, version: deps.version, personal });
+    const server = buildMcpServer({ principal, readers: deps.readers, routines: deps.routines, bots: deps.bots, admin: deps.admin, decisions: deps.decisions, folders: deps.folders, settings: deps.settings, voices: deps.voices, people: deps.people, upkeep: deps.upkeep, userName: deps.userName, version: deps.version, personal, origin: deps.origin });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => {
       void transport.close();
