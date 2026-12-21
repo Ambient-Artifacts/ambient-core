@@ -92,6 +92,8 @@ export interface ToolDeps {
   version: string;
   /** Who the user is and what their wikis hold (context.ts), sent when an app connects. */
   personal?: string | null;
+  /** The gateway's public origin: the logo apps show on Ambient's cards is served there (app.ts). */
+  origin?: string;
 }
 
 const ScopeArg = z.enum(["personal", "team", "all"]).optional().describe('Which wiki to read. Default "all".');
@@ -302,7 +304,23 @@ function interleave<T>(lists: T[][], limit: number): T[] {
   return out;
 }
 
-export function buildMcpServer({ principal, readers, routines, bots, admin, decisions, folders, settings, voices, people, upkeep, userName, version, personal }: ToolDeps): McpServer {
+/**
+ * What an app shows for Ambient: Claude and ChatGPT draw the icon on the cards that ask the user before
+ * a write (MCP 2025-11-25 `icons`). Without one the card has only the name.
+ */
+export function serverInfo(version: string, origin?: string) {
+  if (!origin) return { name: "ambient", version };
+  const base = origin.replace(/\/$/, "");
+  return {
+    name: "ambient",
+    title: "Ambient",
+    version,
+    websiteUrl: "https://ambientartifacts.si",
+    icons: [{ src: `${base}/icon.png`, mimeType: "image/png", sizes: ["192x192"] }],
+  };
+}
+
+export function buildMcpServer({ principal, readers, routines, bots, admin, decisions, folders, settings, voices, people, upkeep, userName, version, personal, origin }: ToolDeps): McpServer {
   // Claude Code with the Ambient plugin sends whole sessions itself (sessions:write): no log_work there.
   const canLog = Boolean(readers.logWork) && !principal.scopes.has("sessions:write");
   // Teams this connection writes to when no team is named (it also has a personal wiki for private work).
@@ -321,7 +339,7 @@ export function buildMcpServer({ principal, readers, routines, bots, admin, deci
     ? `You're the bot "${principal.bot.name}". You read the brain like any member of the ${principal.personal ? "owner's teams" : "team"} would, and you can't change its pages: when one is wrong, send suggest_correction; when you finished meaningful work, log it with log_work. Both say they came from you. Your own GOAL.md, AGENTS.md, SOUL.md and skills you read with read_my_files, change with update_my_file when your owner asks outright, and otherwise offer with propose_my_change.`
     : "";
   const instructions = [general, botNote, personal].filter(Boolean).join("\n\n");
-  const server = new McpServer({ name: "ambient", version }, { instructions });
+  const server = new McpServer(serverInfo(version, origin), { instructions });
   // A bot's run (bot-principal.ts): only the tools an employee's AI app would use on the brain.
   if (principal.bot) {
     const register = server.registerTool.bind(server) as (...a: unknown[]) => unknown;
