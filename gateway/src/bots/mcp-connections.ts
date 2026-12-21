@@ -769,8 +769,9 @@ export class McpConnections {
     const before = new Set(c.tools.map((t) => t.name));
     const now = new Set(tools.map((t) => t.name));
     const drift = { tools: tools.length, added: [...now].filter((n) => !before.has(n)), removed: [...before].filter((n) => !now.has(n)) };
-    // Its tools came with its sign-in: whatever ran out before works again.
-    const { needsSignIn: _was, ...rest } = c;
+    // Its tools came with its sign-in: whatever ran out before works again. Read again first: a
+    // grant or a renewed sign-in that came during the check stays.
+    const { needsSignIn: _was, ...rest } = (await this.read(owner, c.id)) ?? c;
     const fresh: Stored = { ...rest, tools, checkedAt: this.now() };
     await this.write(owner, fresh);
     if (!probe) return done({ ok: true, ...drift });
