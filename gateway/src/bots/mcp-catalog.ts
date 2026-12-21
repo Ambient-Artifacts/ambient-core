@@ -90,6 +90,8 @@ export interface Probe {
 export const PROBES: Record<string, Probe> = {
   gmail: { tool: "list_labels", args: {} },
   outlook: { tool: "get_me", args: {} },
+  // Property 0: the dimensions and metrics every property has, so no one's property id is needed.
+  googleanalytics: { tool: "get_metadata", args: { name: "properties/0/metadata" } },
   notion: { tool: "notion-get-self", args: {} },
   linear: { tool: "list_teams", args: { limit: 1 } },
   github: { tool: "get_me", args: {} },
@@ -157,6 +159,9 @@ export const CATALOG: CatalogEntry[] = [
   e("resend", "Resend", "https://mcp.resend.com/mcp", "Emails, domains and audiences", "build"),
   e("apify", "Apify", "https://mcp.apify.com", "Web scrapers and their results", "build"),
 
+  // Google's own Analytics MCP server (checked 2026-12-21): read-only reports, with Ambient's Google app.
+  // It lists no properties: a bot is told the property id (properties/123…).
+  r("googleanalytics", "Google Analytics", "https://analyticsdata.googleapis.com/mcp/v1", "Traffic, events and conversion reports", "data", "google", "https://www.googleapis.com/auth/analytics.readonly"),
   e("posthog", "PostHog", "https://mcp.posthog.com/mcp", "Events, insights and feature flags", "data"),
   e("mixpanel", "Mixpanel", "https://mcp.mixpanel.com/mcp", "Events, funnels and retention", "data"),
   e("amplitude", "Amplitude", "https://mcp.amplitude.com/mcp", "Charts, cohorts and experiments", "data"),
