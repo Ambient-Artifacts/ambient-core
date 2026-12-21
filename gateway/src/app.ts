@@ -68,6 +68,7 @@ import { IMessageChannel } from "./channels/imessage.ts";
 import { AmbReach } from "./channels/reach.ts";
 import { McpConnections } from "./bots/mcp-connections.ts";
 import { mcpRelayPath, mcpRelayRouter, mcpSignInRouter } from "./bots/mcp-relay.ts";
+import { microsoftMcpRouter } from "./bots/microsoft-mcp.ts";
 import { Transcriber } from "./channels/transcribe.ts";
 import { RoutineKeys } from "./routines/keys.ts";
 import { loadInstaller, loadRunner, RoutineService } from "./routines/service.ts";
@@ -128,6 +129,8 @@ export interface AppDeps {
   teamsApps?: { fetchImpl?: typeof fetch; login?: string; graph?: string; arm?: string; verifier?: import("./bots/teams-apps.ts").ActivityVerifier; retryMs?: number };
   /** Tests: MCP servers on 127.0.0.1 over http may be connected. */
   mcpConnections?: { allowLocal?: boolean };
+  /** Tests: Ambient's Microsoft 365 server against stand-ins for Graph and Microsoft's sign-in. */
+  microsoftMcp?: { graph?: string; authority?: string };
   /** Tests: Amb's iMessage line against a stand-in Linq API (a Shared line's contacts too). */
   linq?: { apiBase?: string; fetchImpl?: typeof fetch };
   /** Tests: how long after a signal Amb looks at a bot (default 10 minutes). */
@@ -474,7 +477,7 @@ export function createApp(deps: AppDeps) {
   routines.githubToken = async (owner, id) => githubApp.tokenFor(owner, { id, ...(await github.watchOf(owner, id)) });
   // MCP servers people connect once and give to bots or to Amb (docs/bots.md, "MCP connections");
   // a run reaches them through the gateway (bots/mcp-relay.ts), never with their key.
-  const mcpConnections = new McpConnections({ control, keys: routineKeys, origin: config.origin, allowLocal: deps.mcpConnections?.allowLocal, apps: { ...(config.googleServices ? { google: config.googleServices } : {}) } });
+  const mcpConnections = new McpConnections({ control, keys: routineKeys, origin: config.origin, allowLocal: deps.mcpConnections?.allowLocal, apps: { ...(config.googleServices ? { google: config.googleServices } : {}), ...(config.microsoftServices ? { microsoft: config.microsoftServices } : {}) } });
   folders.mcp = mcpConnections;
   routines.mcpFor = async (owner, id) => (await mcpConnections.forBot(owner, id)).map((c) => ({ name: c.name, path: mcpRelayPath(c.id) }));
   ambientMcp = async (uid) => (await mcpConnections.forAmb(uid)).map((c) => ({ name: c.name, path: mcpRelayPath(c.id), title: c.title }));
@@ -631,6 +634,8 @@ export function createApp(deps: AppDeps) {
   app.use(teamsHookRouter(() => folders.teams));
   app.use(linqHookRouter(() => folders.imessage));
   app.use(mcpSignInRouter(() => folders.mcp));
+  // Ambient's own Microsoft 365 server, for the Outlook connection (only where its app is set up).
+  if (config.microsoftServices || deps.microsoftMcp) app.use(microsoftMcpRouter({ origin: config.origin, ...deps.microsoftMcp }));
   app.use(mcpRelayRouter({ connections: () => folders.mcp, control, ambUid: (token) => computers.uidOfToken(token), confirmations: new McpConfirmations({ bots }), version: VERSION }));
   app.use(ambientHostRouter({ routines, directory, computers, backups: sessionBackups }));
   app.use(internalRouter({ secret: config.serviceSecret, upkeep, relay: (host, req, ms) => computers.relay(host, req, ms) }));

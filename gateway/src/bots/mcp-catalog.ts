@@ -37,7 +37,13 @@ export interface CatalogEntry {
 }
 
 /** The services where Ambient has an app registered by hand. */
-export type RegisteredApp = "google";
+export type RegisteredApp = "google" | "microsoft";
+
+/**
+ * Stands for this server's own address in an entry's `url`: a server Ambient runs itself
+ * (microsoft-mcp.ts), reached at the gateway's origin.
+ */
+export const SELF = "https://ambient.self";
 
 export const CATEGORIES: { id: CatalogCategory; name: string }[] = [
   { id: "work", name: "Work and docs" },
@@ -54,10 +60,49 @@ const e = (id: string, name: string, url: string, about: string, category: Catal
 const r = (id: string, name: string, url: string, about: string, category: CatalogCategory, app: RegisteredApp, scope: string): CatalogEntry => ({ id, name, url, about, category, signIn: "oauth", app, scope });
 const k = (id: string, name: string, url: string, about: string, category: CatalogCategory, key: { url: string; help: string }): CatalogEntry => ({ id, name, url, about, category, signIn: "key", key });
 
+/**
+ * Services kept in the catalogue but not offered: their sign-in refuses Ambient today, so a person
+ * would only meet an error (ops/check-connections.ts, 2026-12-21). Connections made before stay.
+ * The script still checks them; an entry leaves this list once its sign-in works again.
+ */
+export const PAUSED: Record<string, string> = {
+  figma: "Figma's sign-in registers only clients it approved; asked 2026-11-27, approvals paused.",
+  dropbox: "Dropbox registers only pre-registered MCP partners.",
+  intercom: "Intercom's sign-in takes only return addresses on its allowlist; asked 2026-12-21.",
+  square: "Square's sign-in takes only return addresses on its allowlist; asked 2026-12-21.",
+  vercel: "Vercel's sign-in takes only return addresses it approved; asked 2026-12-21.",
+  canva: "Canva's MCP takes only applications it reviewed; applied 2026-12-21.",
+  shortcut: "Shortcut's sign-in takes only approved return addresses; asked 2026-12-21.",
+  calcom: "Cal.com's sign-in answers 503: its registered clients are at their maximum (reported 2026-12-21).",
+};
+
+/**
+ * One call that only reads, per service, for the connection check (McpConnections.check): what
+ * proves a connection works past its tools, with the account it signed in with. Each was checked
+ * against the service's own server or its schema (2026-12-21); a service without one is checked up
+ * to its tools. Never a tool that changes anything.
+ */
+export interface Probe {
+  tool: string;
+  args: Record<string, unknown>;
+}
+
+export const PROBES: Record<string, Probe> = {
+  gmail: { tool: "list_labels", args: {} },
+  outlook: { tool: "get_me", args: {} },
+  notion: { tool: "notion-get-self", args: {} },
+  linear: { tool: "list_teams", args: { limit: 1 } },
+  github: { tool: "get_me", args: {} },
+  context7: { tool: "resolve-library-id", args: { libraryName: "react", query: "hooks" } },
+  deepwiki: { tool: "read_wiki_structure", args: { repoName: "modelcontextprotocol/typescript-sdk" } },
+};
+
 export const CATALOG: CatalogEntry[] = [
   // Google's own MCP servers (checked 2026-12-16): Google's sign-in, with Ambient's Google app.
   r("gmail", "Gmail", "https://gmailmcp.googleapis.com/mcp/v1", "Read, search, draft and send email", "work", "google", "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.settings.basic"),
   r("googlecalendar", "Google Calendar", "https://calendarmcp.googleapis.com/mcp/v1", "Events, calendars and free times", "work", "google", "https://www.googleapis.com/auth/calendar"),
+  // Ambient's own server over Microsoft Graph (microsoft-mcp.ts): Microsoft's sign-in, with Ambient's Microsoft app.
+  r("outlook", "Outlook", `${SELF}/v1/microsoft/mcp`, "Mail and calendar in Microsoft 365", "work", "microsoft", "offline_access User.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite"),
   r("googledrive", "Google Drive", "https://drivemcp.googleapis.com/mcp/v1", "Files, folders and comments", "work", "google", "https://www.googleapis.com/auth/drive"),
   e("notion", "Notion", "https://mcp.notion.com/mcp", "Read, search and write pages and databases", "work"),
   e("atlassian", "Jira and Confluence", "https://mcp.atlassian.com/v1/mcp", "Issues, sprints and wiki pages", "work"),
@@ -86,7 +131,11 @@ export const CATALOG: CatalogEntry[] = [
   e("paypal", "PayPal", "https://mcp.paypal.com/mcp", "Payments, invoices and disputes", "money"),
   e("square", "Square", "https://mcp.squareup.com/mcp", "Orders, payments and catalog", "money"),
   e("ramp", "Ramp", "https://ramp-mcp-remote.ramp.com/mcp", "Spend, cards and bills", "money"),
-  e("revenuecat", "RevenueCat", "https://mcp.revenuecat.ai/mcp", "Subscriptions, revenue and offerings", "money"),
+  // RevenueCat's sign-in takes only clients it registered itself (2026-11-27); its server also takes an API v2 secret key (2026-12-21).
+  k("revenuecat", "RevenueCat", "https://mcp.revenuecat.ai/mcp", "Subscriptions, revenue and offerings", "money", {
+    url: "https://app.revenuecat.com/projects",
+    help: "An API v2 secret key (sk_…) from the project's API keys page: read only if it should only look, read and write to change offerings. One key reaches one project.",
+  }),
 
   // GitHub's own MCP server: its OAuth takes no clients registered on the fly, a personal token works.
   k("github", "GitHub", "https://api.githubcopilot.com/mcp/", "Repos, issues and pull requests", "build", {

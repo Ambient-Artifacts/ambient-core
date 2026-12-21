@@ -25,7 +25,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ElicitRequestSchema, McpError, type JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { auth, discoverOAuthServerInfo, extractWWWAuthenticateParams, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
-import { CATALOG, CATEGORIES, type CatalogEntry, type RegisteredApp } from "./mcp-catalog.ts";
+import { CATALOG, CATEGORIES, PAUSED, PROBES, SELF, type CatalogEntry, type Probe, type RegisteredApp } from "./mcp-catalog.ts";
 import type { OAuthClientInformationMixed, OAuthClientMetadata, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { isPrivateAddress } from "@brain/wiki";
 import { api, type Control } from "../control.ts";
@@ -134,7 +134,11 @@ export interface AppClient {
  */
 const APP_TOKEN_ENDPOINTS: Record<RegisteredApp, string> = {
   google: "https://oauth2.googleapis.com/token",
+  microsoft: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
 };
+
+/** Microsoft's sign-in (v2) refuses the `resource` parameter (RFC 8707): it's left out there. */
+const APP_NO_RESOURCE: Record<RegisteredApp, boolean> = { google: false, microsoft: true };
 
 /**
  * What a registered app's sign-in page is asked for besides the usual: Google gives a token to
@@ -143,6 +147,7 @@ const APP_TOKEN_ENDPOINTS: Record<RegisteredApp, string> = {
  */
 const APP_AUTH_PARAMS: Record<RegisteredApp, Record<string, string>> = {
   google: { access_type: "offline", prompt: "consent" },
+  microsoft: { prompt: "select_account" },
 };
 
 /** A sign-in on its way: what it will connect (or which connection it renews), until the person is sent back. */
@@ -175,6 +180,31 @@ export interface McpConnection {
   amb: boolean;
   addedAt: number;
 }
+
+/** How a connection's check went (McpConnections.check): how far it got, and what failed there. */
+export interface ConnectionCheck {
+  id: string;
+  name: string;
+  catalog: string | null;
+  ok: boolean;
+  /** Where it stopped: the sign-in ran out, the tools couldn't be had, the read call's tool is gone, or the call failed. */
+  failed?: "sign-in" | "tools" | "probe" | "call";
+  error?: string;
+  /** The tools it has now, and which came or went since the last check (or since it was connected). */
+  tools: number;
+  added: string[];
+  removed: string[];
+  /** The call that only reads, when the service has one (PROBES); null: checked up to its tools. */
+  probe: string | null;
+  ms: number;
+}
+
+const ERROR_MAX = 300;
+const textOf = (content: unknown[]) =>
+  content
+    .map((x) => ((x as { type?: string; text?: string }).type === "text" ? String((x as { text?: string }).text ?? "") : ""))
+    .join(" ")
+    .trim();
 
 const ownerArgs = (owner: Owner) => (owner.kind === "user" ? { ownerKind: "user" as const, ownerId: owner.uid } : { ownerKind: "team" as const, ownerId: owner.teamId });
 
@@ -228,10 +258,12 @@ class SignIn implements OAuthClientProvider {
         params.set("client_id", String(app.client.client_id));
         params.set("client_secret", String(app.client.client_secret));
       };
+      if (app.noResource) this.validateResourceURL = async () => undefined;
     }
   }
 
   addClientAuthentication?: (headers: Headers, params: URLSearchParams, url: string | URL) => void;
+  validateResourceURL?: (serverUrl: string | URL, resource?: string) => Promise<URL | undefined>;
 
   get redirectUrl(): string {
     return this.o.redirectUrl;
@@ -287,6 +319,7 @@ interface AppUse {
   client: OAuthClientInformationMixed;
   authParams: Record<string, string>;
   tokenEndpoint: string;
+  noResource: boolean;
 }
 
 const sameUrl = (a: string, b: string) => a.replace(/\/$/, "") === b.replace(/\/$/, "");
@@ -307,6 +340,8 @@ export class McpConnections {
       apps?: Partial<Record<RegisteredApp, AppClient>>;
       /** Tests: the catalogue (mcp-catalog.ts otherwise). */
       catalog?: CatalogEntry[];
+      /** Tests: the calls that only read, by catalogue id (PROBES otherwise). */
+      probes?: Record<string, Probe>;
       /** Tests: how a name is looked up (the system's resolver otherwise). */
       lookup?: (host: string) => Promise<{ address: string; family: number }[]>;
       now?: () => number;
@@ -460,7 +495,7 @@ export class McpConnections {
   private app(app: RegisteredApp | undefined): AppUse | undefined {
     const a = app ? this.d.apps?.[app] : undefined;
     if (!app || !a) return undefined;
-    return { client: { client_id: a.clientId, client_secret: a.clientSecret, token_endpoint_auth_method: "client_secret_post", redirect_uris: [this.redirectUrl] }, authParams: APP_AUTH_PARAMS[app], tokenEndpoint: a.tokenEndpoint ?? APP_TOKEN_ENDPOINTS[app] };
+    return { client: { client_id: a.clientId, client_secret: a.clientSecret, token_endpoint_auth_method: "client_secret_post", redirect_uris: [this.redirectUrl] }, authParams: APP_AUTH_PARAMS[app], tokenEndpoint: a.tokenEndpoint ?? APP_TOKEN_ENDPOINTS[app], noResource: APP_NO_RESOURCE[app] };
   }
 
   /**
@@ -471,7 +506,7 @@ export class McpConnections {
   private needApp(app: RegisteredApp, url: string): AppUse {
     const out = this.app(app);
     if (!out) throw new McpConnectionError("not_offered", "This server isn't set up to connect that service.", 404);
-    if (!(this.d.catalog ?? CATALOG).some((x) => x.app === app && sameUrl(x.url, url))) throw new McpConnectionError("not_offered", "Ambient's own sign-in is only for the service's own address.", 400);
+    if (!this.allEntries.some((x) => x.app === app && sameUrl(x.url, url))) throw new McpConnectionError("not_offered", "Ambient's own sign-in is only for the service's own address.", 400);
     return out;
   }
 
@@ -528,9 +563,14 @@ export class McpConnections {
     return (await this.all(owner)).map(view);
   }
 
-  /** The catalogue, without the services whose registered app isn't set up on this server. */
+  /** The catalogue, without the services whose registered app isn't set up on this server, nor those paused (PAUSED). */
   private get entries(): CatalogEntry[] {
-    return (this.d.catalog ?? CATALOG).filter((x) => !x.app || this.app(x.app));
+    return this.allEntries.filter((x) => (!x.app || this.app(x.app)) && !PAUSED[x.id]);
+  }
+
+  /** The whole catalogue, with this server's own address in place of SELF. */
+  private get allEntries(): CatalogEntry[] {
+    return (this.d.catalog ?? CATALOG).map((x) => (x.url.startsWith(SELF) ? { ...x, url: `${this.d.origin}${x.url.slice(SELF.length)}` } : x));
   }
 
   /**
@@ -639,7 +679,7 @@ export class McpConnections {
   async signInAgain(owner: Owner, id: string): Promise<{ url: string }> {
     const c = await this.need(owner, id);
     if (!c.oauth) throw new McpConnectionError("not_a_sign_in", `${c.name} is connected with a key, not a sign-in.`, 400);
-    const entry = c.oauth.app ? (this.d.catalog ?? CATALOG).find((x) => x.id === c.catalog) : undefined;
+    const entry = c.oauth.app ? this.allEntries.find((x) => x.id === c.catalog) : undefined;
     return { url: await this.beginSignIn(owner, { name: c.name, url: c.url, connectionId: c.id, ...(c.oauth.app ? { app: c.oauth.app, ...(entry?.scope ? { scope: entry.scope } : {}) } : {}), ...(c.oauth.client ? { client: c.oauth.client } : {}), ...(c.oauth.method ? { method: c.oauth.method } : {}) }) };
   }
 
@@ -697,6 +737,57 @@ export class McpConnections {
     return c;
   }
 
+  // ---- checking that it works ----
+
+  /**
+   * Whether a connection works, as far as it can be tried without changing anything: its sign-in
+   * (renewed when it ran out), its tools (and which came or went since last time), and one call
+   * that only reads (PROBES), made the way a bot's run makes it. The tools found are kept, as
+   * refresh does. Every connection of the owner's when no id is given, one after the other. Meant
+   * for a nightly check on test accounts and for its maintainer bot; a failure is an answer here,
+   * never thrown.
+   */
+  async check(owner: Owner, id?: string): Promise<ConnectionCheck[]> {
+    const list = id ? [await this.need(owner, id)] : await this.all(owner);
+    const out: ConnectionCheck[] = [];
+    for (const c of list) out.push(await this.checkOne(owner, c));
+    return out;
+  }
+
+  private async checkOne(owner: Owner, c: Stored): Promise<ConnectionCheck> {
+    const started = this.now();
+    const probe = c.catalog ? ((this.d.probes ?? PROBES)[c.catalog] ?? null) : null;
+    const base = { id: c.id, name: c.name, catalog: c.catalog ?? null, probe: probe?.tool ?? null };
+    const done = (r: Omit<ConnectionCheck, keyof typeof base | "ms">): ConnectionCheck => ({ ...base, ...r, ms: this.now() - started });
+    let tools: McpTool[];
+    try {
+      tools = await this.withSignIn(owner, c, () => this.fetchTools(c, () => this.write(owner, c)));
+    } catch (err) {
+      const signIn = err instanceof McpConnectionError && err.code === "signin_required";
+      return done({ ok: false, failed: signIn ? "sign-in" : "tools", error: (err as Error).message.slice(0, ERROR_MAX), tools: c.tools.length, added: [], removed: [] });
+    }
+    const before = new Set(c.tools.map((t) => t.name));
+    const now = new Set(tools.map((t) => t.name));
+    const drift = { tools: tools.length, added: [...now].filter((n) => !before.has(n)), removed: [...before].filter((n) => !now.has(n)) };
+    // Its tools came with its sign-in: whatever ran out before works again. Read again first: a
+    // grant or a renewed sign-in that came during the check stays.
+    const { needsSignIn: _was, ...rest } = (await this.read(owner, c.id)) ?? c;
+    const fresh: Stored = { ...rest, tools, checkedAt: this.now() };
+    await this.write(owner, fresh);
+    if (!probe) return done({ ok: true, ...drift });
+    if (!now.has(probe.tool)) return done({ ok: false, failed: "probe", error: `${c.name} has no tool called ${probe.tool} anymore.`, ...drift });
+    // Nobody is there to confirm anything: a service that asks is answered no.
+    const decline: Confirm = async () => ({ action: "decline" });
+    try {
+      const r = await this.invoke(owner, fresh, probe.tool, probe.args, decline);
+      if (r.isError) return done({ ok: false, failed: "call", error: textOf(r.content).slice(0, ERROR_MAX) || `${probe.tool} answered with an error.`, ...drift });
+      return done({ ok: true, ...drift });
+    } catch (err) {
+      const signIn = err instanceof McpConnectionError && err.code === "signin_required";
+      return done({ ok: false, failed: signIn ? "sign-in" : "call", error: (err as Error).message.slice(0, ERROR_MAX), ...drift });
+    }
+  }
+
   // ---- who has it ----
 
   /** Gives a connection to a bot (its routine id) or to Amb, or takes it away. */
@@ -734,6 +825,11 @@ export class McpConnections {
     const c = /^[0-9a-f]{16}$/.test(id) ? await this.read(owner, id) : null;
     if (!c?.id || ("amb" in who ? !c.amb : !c.bots.includes(who.routineId))) throw new McpConnectionError("not_granted", "This connection isn't given to you anymore.", 403);
     if (!c.tools.some((t) => t.name === tool)) throw new McpConnectionError("no_such_tool", `${c.name} has no tool called ${tool}.`, 404);
+    return this.invoke(owner, c, tool, args, confirm);
+  }
+
+  /** One tool call at the service, the way a run makes it: the sign-in renewed (and kept) when it ran out. */
+  private async invoke(owner: Owner, c: Stored, tool: string, args: Record<string, unknown>, confirm?: Confirm): Promise<{ content: unknown[]; isError?: boolean; structuredContent?: unknown }> {
     return this.withSignIn(owner, c, async () => {
       // A renewed sign-in is kept at once, so the next call (and the next run) starts with it.
       // The call's own clock stops while the service waits on its owner's confirmation, and

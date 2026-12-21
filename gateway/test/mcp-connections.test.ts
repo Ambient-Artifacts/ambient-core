@@ -561,7 +561,7 @@ describe("services by name: the catalogue", () => {
 
   it("the real catalogue's services with Ambient's own app name the permissions they ask for", () => {
     const apps = CATALOG.filter((x) => x.app);
-    expect(apps.map((x) => x.id)).toEqual(["gmail", "googlecalendar", "googledrive"]);
+    expect(apps.map((x) => x.id)).toEqual(["gmail", "googlecalendar", "outlook", "googledrive"]);
     for (const x of apps) expect(x.signIn === "oauth" && !!x.scope, x.id).toBe(true);
   });
 
@@ -788,4 +788,89 @@ describe("a stateless service (MCP 2026-07-28, as Google's Gmail really is) asks
     await client.close().catch(() => undefined);
     await hostCall(host, "POST", `/v1/host/runs/${run.run.id}`, { status: "succeeded", summary: "ok" });
   }, 30_000);
+});
+
+describe("checking that a connection works (the nightly check and its maintainer bot)", () => {
+  type Check = { id: string; name: string; catalog: string | null; ok: boolean; failed?: string; error?: string; tools: number; added: string[]; removed: string[]; probe: string | null; ms: number };
+  const folder = () => (s.folders.mcp as unknown as { d: { catalog?: unknown; probes?: unknown } }).d;
+  const check = async (id?: string) => (await call("POST", "/v1/app/mcp-connections/check", id ? { id } : {})).json.checks as Check[];
+  let pagesId = "";
+  let mailId = "";
+
+  beforeAll(async () => {
+    folder().catalog = [
+      { id: "pagescheck", name: "Pages check", url: `${serviceUrl}?for=check`, about: "Pages", category: "work", signIn: "key", key: { url: "https://pages.example.com/tokens", help: "A token." } },
+      { id: "mailcheck", name: "Mail check", url: serviceUrl.replace("/mcp", "/stateless?for=check"), about: "Mail", category: "work", signIn: "none" },
+    ];
+    pagesId = ((await call("POST", "/v1/app/mcp-connections", { catalog: "pagescheck", key: KEY })).json.connection as Connection).id;
+    mailId = ((await call("POST", "/v1/app/mcp-connections", { catalog: "mailcheck" })).json.connection as Connection).id;
+  });
+  afterAll(() => {
+    folder().probes = undefined;
+  });
+
+  it("without a read call it knows, a service is checked up to its tools", async () => {
+    folder().probes = {};
+    const [c] = await check(pagesId);
+    expect(c).toMatchObject({ id: pagesId, catalog: "pagescheck", ok: true, tools: 2, added: [], removed: [], probe: null });
+    expect(c!.failed).toBeUndefined();
+  });
+
+  it("with one, it makes that call the way a run does, with the connection's key, and it passes", async () => {
+    folder().probes = { pagescheck: { tool: "find_page", args: { title: "Health" } } };
+    const before = seen.length;
+    const [c] = await check(pagesId);
+    expect(c).toMatchObject({ ok: true, probe: "find_page" });
+    expect(seen.slice(before)).toContainEqual({ auth: `Bearer ${KEY}`, tool: "find_page", args: { title: "Health" } });
+  });
+
+  it("a read call the service answers with an error, or whose tool is gone, fails there and says why", async () => {
+    folder().probes = { pagescheck: { tool: "delete_page", args: { id: "x" } } };
+    expect((await check(pagesId))[0]).toMatchObject({ ok: false, failed: "call", error: "No such page." });
+    folder().probes = { pagescheck: { tool: "find_pages", args: {} } };
+    expect((await check(pagesId))[0]).toMatchObject({ ok: false, failed: "probe", error: "Pages check has no tool called find_pages anymore." });
+  });
+
+  it("a service that asks for a confirmation is answered no: nobody is there to give it", async () => {
+    folder().probes = { mailcheck: { tool: "get_thread", args: { id: "h1" } } };
+    const [c] = await check(mailId);
+    expect(c).toMatchObject({ ok: false, failed: "call", error: "Thread h1 wasn't shared." });
+    expect(confirmations.at(-1)).toMatchObject({ id: "h1", action: "decline" });
+  });
+
+  it("a server that's gone fails at its tools; every connection is checked when no id is given", async () => {
+    folder().probes = {};
+    const all = await check();
+    expect(all.map((c) => c.id)).toEqual(expect.arrayContaining([pagesId, mailId]));
+    expect(all.every((c) => typeof c.ok === "boolean" && c.ms >= 0)).toBe(true);
+    expect((await call("POST", "/v1/app/mcp-connections/check", { id: "0000000000000000" })).status).toBe(404);
+  });
+
+  it("the same from an AI app, over MCP: one line per connection", async () => {
+    folder().probes = { pagescheck: { tool: "find_page", args: { title: "Health" } } };
+    const pat = String((await call("POST", "/v1/app/pats", { label: "Maintainer" })).json.token);
+    const mcp = await mcpClient(`${s.origin}/mcp`, pat);
+    const out = text(await mcp.callTool({ name: "mcp_connections", arguments: { check: pagesId } }));
+    expect(out).toMatch(/^works: Pages check \(2 tools, tried find_page, \d+ ms\)$/);
+    await mcp.close();
+  });
+});
+
+describe("paused services", () => {
+  it("every paused id is in the catalogue, and a paused service isn't offered; connecting it by id is refused", async () => {
+    const { PAUSED } = await import("../src/bots/mcp-catalog.ts");
+    for (const id of Object.keys(PAUSED)) expect(CATALOG.some((x) => x.id === id), id).toBe(true);
+    const d = (s.folders.mcp as unknown as { d: { catalog?: unknown } }).d;
+    d.catalog = [
+      { id: "figma", name: "Figma", url: `${serviceUrl}?for=paused`, about: "Designs", category: "work", signIn: "none" },
+      { id: "docs", name: "Docs", url: `${serviceUrl.replace("/mcp", "/open")}?for=paused`, about: "Looks things up", category: "look-up", signIn: "none" },
+    ];
+    const cat = (await call("GET", "/v1/app/mcp-catalog")).json as { services: { id: string }[] };
+    expect(cat.services.map((x) => x.id)).toEqual(["docs"]);
+    expect((await call("POST", "/v1/app/mcp-connections", { catalog: "figma" })).status).toBe(404);
+  });
+
+  it("RevenueCat is reached with an API key, and says where to make it", () => {
+    expect(CATALOG.find((x) => x.id === "revenuecat")).toMatchObject({ signIn: "key", key: { url: "https://app.revenuecat.com/projects" } });
+  });
 });

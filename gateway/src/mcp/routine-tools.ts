@@ -1545,7 +1545,7 @@ function registerLearningTools(
       {
         title: "MCP connections",
         description:
-          "The MCP servers the user (or a team) connected for their bots and Ambient: services reached with a key or a sign-in the gateway keeps, never the bot. Without arguments: the list, with each one's tools and who has it. services: true lists the services Ambient offers by name (Notion, Linear, Jira, Stripe and more), with which are connected. add: connects one of those by its id (add with service: its id), or any other server by its https address and a name, with its key when it needs one (only a key the user gave you to store; it's kept sealed and never shown again); a server that wants a sign-in instead returns a link for the user to open. Nobody has it until it's given with grant_mcp_connection. remove: an id to disconnect. refresh: an id, to ask the server for its tools again. sign_in: an id, for a new sign-in link when a connection's sign-in ran out. Only when the user asked.",
+          "The MCP servers the user (or a team) connected for their bots and Ambient: services reached with a key or a sign-in the gateway keeps, never the bot. Without arguments: the list, with each one's tools and who has it. services: true lists the services Ambient offers by name (Notion, Linear, Jira, Stripe and more), with which are connected. add: connects one of those by its id (add with service: its id), or any other server by its https address and a name, with its key when it needs one (only a key the user gave you to store; it's kept sealed and never shown again); a server that wants a sign-in instead returns a link for the user to open. Nobody has it until it's given with grant_mcp_connection. remove: an id to disconnect. refresh: an id, to ask the server for its tools again. check: an id, or the word all, to try whether it works: its sign-in, its tools (and which came or went), and one call that only reads, where Ambient knows one; nothing is changed at the service. sign_in: an id, for a new sign-in link when a connection's sign-in ran out. Only when the user asked.",
         inputSchema: {
           services: z.boolean().optional(),
           add: z
@@ -1554,6 +1554,7 @@ function registerLearningTools(
           remove: z.string().max(32).optional(),
           refresh: z.string().max(32).optional(),
           sign_in: z.string().max(32).optional(),
+          check: z.string().max(32).optional().describe('An id, or "all": whether it works (sign-in, tools, one call that only reads).'),
           ...teamArg,
         },
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
@@ -1567,6 +1568,12 @@ function registerLearningTools(
             return result(`Give the user this link as a Markdown link, [Sign in again](${out.url}); it's good for half an hour.`, { signIn: out });
           }
           const owner = ownerOf((args as { team?: string }).team);
+          const check = (args as { check?: string }).check;
+          if (check) {
+            const checks = await mcp.check(owner, check === "all" ? undefined : check);
+            const lines = checks.map((c) => `${c.ok ? "works" : `FAILS at ${c.failed}`}: ${c.name} (${c.tools} tools${c.added.length ? `, new: ${c.added.join(", ")}` : ""}${c.removed.length ? `, gone: ${c.removed.join(", ")}` : ""}${c.probe ? `, tried ${c.probe}` : ", no read call known"}, ${c.ms} ms)${c.error ? `: ${c.error}` : ""}`);
+            return result(lines.length ? lines.join("\n") : "No MCP servers are connected yet.", { checks });
+          }
           if ((args as { services?: boolean }).services) {
             const cat = await mcp.catalog(owner);
             const lines = cat.categories.map((c) => `${c.name}: ${cat.services.filter((x) => x.category === c.id).map((x) => `${x.name} (${x.id}${x.connection ? ", connected" : x.signIn === "key" ? ", needs a token" : ""})`).join(", ")}`);
