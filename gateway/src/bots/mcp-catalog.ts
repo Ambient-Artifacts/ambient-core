@@ -54,6 +54,26 @@ const e = (id: string, name: string, url: string, about: string, category: Catal
 const r = (id: string, name: string, url: string, about: string, category: CatalogCategory, app: RegisteredApp, scope: string): CatalogEntry => ({ id, name, url, about, category, signIn: "oauth", app, scope });
 const k = (id: string, name: string, url: string, about: string, category: CatalogCategory, key: { url: string; help: string }): CatalogEntry => ({ id, name, url, about, category, signIn: "key", key });
 
+/**
+ * One call that only reads, per service, for the connection check (McpConnections.check): what
+ * proves a connection works past its tools, with the account it signed in with. Each was checked
+ * against the service's own server or its schema (2026-12-21); a service without one is checked up
+ * to its tools. Never a tool that changes anything.
+ */
+export interface Probe {
+  tool: string;
+  args: Record<string, unknown>;
+}
+
+export const PROBES: Record<string, Probe> = {
+  gmail: { tool: "list_labels", args: {} },
+  notion: { tool: "notion-get-self", args: {} },
+  linear: { tool: "list_teams", args: { limit: 1 } },
+  github: { tool: "get_me", args: {} },
+  context7: { tool: "resolve-library-id", args: { libraryName: "react", query: "hooks" } },
+  deepwiki: { tool: "read_wiki_structure", args: { repoName: "modelcontextprotocol/typescript-sdk" } },
+};
+
 export const CATALOG: CatalogEntry[] = [
   // Google's own MCP servers (checked 2026-12-16): Google's sign-in, with Ambient's Google app.
   r("gmail", "Gmail", "https://gmailmcp.googleapis.com/mcp/v1", "Read, search, draft and send email", "work", "google", "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.settings.basic"),

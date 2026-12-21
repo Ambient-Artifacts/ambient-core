@@ -922,6 +922,19 @@ export function botAppRoutes(
     }
   });
 
+  // Whether the connections work (one by its id, or all of them): sign-in, tools, one call that only reads.
+  r.post("/v1/app/mcp-connections/check", d.auth, d.json, async (req, res) => {
+    const mcp = d.mcp?.();
+    if (!mcp) return notEnabled(res);
+    const body = z.object({ id: z.string().max(32).optional() }).safeParse(req.body ?? {});
+    if (!body.success) return res.status(400).json({ error: "bad_request", message: "Send nothing for every connection, or id for one." });
+    try {
+      res.json({ checks: await mcp.check(d.routines.botOwner(await actor(res), teamOf(req)), body.data.id) });
+    } catch (err) {
+      mcpFail(res, err);
+    }
+  });
+
   // Asks the server for its tools again.
   r.post("/v1/app/mcp-connections/:id/refresh", d.auth, async (req, res) => {
     const mcp = d.mcp?.();
