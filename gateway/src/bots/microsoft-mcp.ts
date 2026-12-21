@@ -1,5 +1,5 @@
-// Ambient's own MCP server for Microsoft 365 (docs/bots.md, "MCP connections"): Outlook mail and
-// calendar over Microsoft Graph, for the services Microsoft offers no MCP server of its own for
+// Ambient's own MCP server for Microsoft 365 (docs/bots.md, "MCP connections"): Outlook mail (and
+// its folders) and calendar over Microsoft Graph, for the services Microsoft offers no MCP server of its own for
 // that a company can use (its Mail and Calendar servers want a Copilot licence, 2026-12).
 //
 //   a bot's call ──▶ the gateway's relay (McpConnections, the person's Microsoft sign-in with
@@ -23,7 +23,7 @@ const AUTHORITY = "https://login.microsoftonline.com/common/v2.0";
 /** The delegated permissions the catalogue asks for (mcp-catalog.ts), as Microsoft names them. */
 export const MICROSOFT_SCOPES = ["offline_access", "User.Read", "Mail.ReadWrite", "Mail.Send", "Calendars.ReadWrite"];
 const TEXT_MAX = 20_000;
-const SELECT_MAIL = "id,subject,from,toRecipients,ccRecipients,receivedDateTime,bodyPreview,conversationId,isRead,hasAttachments,webLink";
+const SELECT_MAIL = "id,subject,from,toRecipients,ccRecipients,receivedDateTime,bodyPreview,conversationId,isRead,hasAttachments,webLink,parentFolderId,categories";
 const SELECT_EVENT = "id,subject,start,end,location,attendees,organizer,isOnlineMeeting,onlineMeeting,bodyPreview,isCancelled,webLink";
 
 export interface MicrosoftMcpOptions {
@@ -90,6 +90,8 @@ function mail(m: Record<string, unknown>) {
     received: m.receivedDateTime,
     ...(m.body ? { body: (m.body as { content?: string }).content } : { preview: m.bodyPreview }),
     conversationId: m.conversationId,
+    folder: m.parentFolderId,
+    ...(((m.categories as string[]) ?? []).length ? { categories: m.categories } : {}),
     unread: m.isRead === false,
     ...(m.hasAttachments ? { attachments: true } : {}),
     link: m.webLink,
@@ -192,6 +194,71 @@ function server(graph: Graph): McpServer {
       await graph.call("POST", `/me/messages/${encodeURIComponent(id)}/send`);
       return "Sent.";
     })(),
+  );
+
+  s.registerTool(
+    "list_folders",
+    { title: "Mail folders", description: "The user's mail folders with their ids and counts: the top level, or one folder's subfolders (parent: its id). Well-known names work as ids too: inbox, archive, sentitems, drafts, deleteditems, junkemail.", inputSchema: { parent: z.string().max(500).optional() }, annotations: read },
+    ({ parent }) =>
+      run(async () => {
+        const base = parent ? `/me/mailFolders/${encodeURIComponent(parent)}/childFolders` : "/me/mailFolders";
+        const out = await graph.call<{ value: { id: string; displayName: string; childFolderCount?: number; unreadItemCount?: number; totalItemCount?: number }[] }>("GET", `${base}?$top=200&$select=id,displayName,childFolderCount,unreadItemCount,totalItemCount`);
+        return out.value.map((f) => ({ id: f.id, name: f.displayName, messages: f.totalItemCount, unread: f.unreadItemCount, ...(f.childFolderCount ? { subfolders: f.childFolderCount } : {}) }));
+      })(),
+  );
+
+  s.registerTool(
+    "create_folder",
+    { title: "Create a mail folder", description: "A new mail folder at the top level, or inside another (parent: its id or a well-known name such as inbox). Gives its id, for move_messages.", inputSchema: { name: z.string().min(1).max(255), parent: z.string().max(500).optional() }, annotations: write },
+    ({ name, parent }) =>
+      run(async () => {
+        const f = await graph.call("POST", parent ? `/me/mailFolders/${encodeURIComponent(parent)}/childFolders` : "/me/mailFolders", { displayName: name });
+        return { id: f.id, name: f.displayName };
+      })(),
+  );
+
+  s.registerTool(
+    "move_messages",
+    {
+      title: "Move messages",
+      description: "Moves messages (their ids, up to 50) into a folder: its id from list_folders or create_folder, or a well-known name (inbox, archive, deleteditems, junkemail). A moved message gets a new id; the new ids come back.",
+      inputSchema: { ids: z.array(z.string().min(1).max(500)).min(1).max(50), folder: z.string().min(1).max(500) },
+      annotations: write,
+    },
+    ({ ids, folder }) =>
+      run(async () => {
+        const results: { id: string; newId?: string; error?: string }[] = [];
+        // A few at a time: Graph throttles a mailbox that gets many at once.
+        for (let i = 0; i < ids.length; i += 5) {
+          results.push(
+            ...(await Promise.all(
+              ids.slice(i, i + 5).map(async (id) => {
+                try {
+                  const m = await graph.call("POST", `/me/messages/${encodeURIComponent(id)}/move`, { destinationId: folder });
+                  return { id, newId: String(m.id) };
+                } catch (err) {
+                  return { id, error: (err as Error).message };
+                }
+              }),
+            )),
+          );
+        }
+        const failed = results.filter((r) => r.error);
+        if (failed.length === results.length) throw new GraphFailure(400, failed[0]!.error!);
+        return { moved: results.length - failed.length, ...(failed.length ? { failed } : {}), results: results.filter((r) => !r.error).map((r) => ({ id: r.id, newId: r.newId })) };
+      })(),
+  );
+
+  s.registerTool(
+    "update_message",
+    { title: "Mark or categorize a message", description: "Marks a message read or unread, sets its Outlook categories (replacing them), or flags it for follow-up.", inputSchema: { id: z.string().min(1).max(500), read: z.boolean().optional(), categories: z.array(z.string().max(255)).max(25).optional(), flagged: z.boolean().optional() }, annotations: write },
+    ({ id, read: isRead, categories, flagged }) =>
+      run(async () => {
+        const body = { ...(isRead !== undefined ? { isRead } : {}), ...(categories ? { categories } : {}), ...(flagged !== undefined ? { flag: { flagStatus: flagged ? "flagged" : "notFlagged" } } : {}) };
+        if (!Object.keys(body).length) return "Nothing to change.";
+        await graph.call("PATCH", `/me/messages/${encodeURIComponent(id)}`, body);
+        return "Updated.";
+      })(),
   );
 
   s.registerTool(

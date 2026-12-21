@@ -1608,7 +1608,10 @@ a bot's run ──▶ POST /v1/bot/mcp/:id (its run token) ──▶ the gateway
   ran out gets HTTP 401 so the gateway renews the sign-in, and its protected-resource document
   names Microsoft's sign-in, which is asked without the `resource` parameter (Microsoft's v2
   sign-in refuses it). Its tools: get_me, search_mail, get_message, get_thread, create_draft,
-  reply_draft, send_draft, list_events, free_busy, create_event, update_event, cancel_event. Other services that want
+  reply_draft, send_draft, list_folders, create_folder, move_messages, update_message, list_events,
+  free_busy, create_event, update_event, cancel_event. A connection's tools are kept with it and
+  asked for again on its first use after the gateway starts (a deploy can bring new ones) and
+  once a day. Other services that want
   an app registered by hand and take no personal token (Asana, HubSpot, Slack, Box) aren't
   there. A connection remembers its entry (`catalog`),
   which is how the app finds its logo; the app holds the logos, by id. Asking for a service that's
