@@ -37,7 +37,13 @@ export interface CatalogEntry {
 }
 
 /** The services where Ambient has an app registered by hand. */
-export type RegisteredApp = "google";
+export type RegisteredApp = "google" | "microsoft";
+
+/**
+ * Stands for this server's own address in an entry's `url`: a server Ambient runs itself
+ * (microsoft-mcp.ts), reached at the gateway's origin.
+ */
+export const SELF = "https://ambient.self";
 
 export const CATEGORIES: { id: CatalogCategory; name: string }[] = [
   { id: "work", name: "Work and docs" },
@@ -83,6 +89,7 @@ export interface Probe {
 
 export const PROBES: Record<string, Probe> = {
   gmail: { tool: "list_labels", args: {} },
+  outlook: { tool: "get_me", args: {} },
   notion: { tool: "notion-get-self", args: {} },
   linear: { tool: "list_teams", args: { limit: 1 } },
   github: { tool: "get_me", args: {} },
@@ -94,6 +101,8 @@ export const CATALOG: CatalogEntry[] = [
   // Google's own MCP servers (checked 2026-12-16): Google's sign-in, with Ambient's Google app.
   r("gmail", "Gmail", "https://gmailmcp.googleapis.com/mcp/v1", "Read, search, draft and send email", "work", "google", "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.settings.basic"),
   r("googlecalendar", "Google Calendar", "https://calendarmcp.googleapis.com/mcp/v1", "Events, calendars and free times", "work", "google", "https://www.googleapis.com/auth/calendar"),
+  // Ambient's own server over Microsoft Graph (microsoft-mcp.ts): Microsoft's sign-in, with Ambient's Microsoft app.
+  r("outlook", "Outlook", `${SELF}/v1/microsoft/mcp`, "Mail and calendar in Microsoft 365", "work", "microsoft", "offline_access User.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite"),
   r("googledrive", "Google Drive", "https://drivemcp.googleapis.com/mcp/v1", "Files, folders and comments", "work", "google", "https://www.googleapis.com/auth/drive"),
   e("notion", "Notion", "https://mcp.notion.com/mcp", "Read, search and write pages and databases", "work"),
   e("atlassian", "Jira and Confluence", "https://mcp.atlassian.com/v1/mcp", "Issues, sprints and wiki pages", "work"),

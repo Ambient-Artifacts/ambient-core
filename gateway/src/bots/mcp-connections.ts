@@ -25,7 +25,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ElicitRequestSchema, McpError, type JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { auth, discoverOAuthServerInfo, extractWWWAuthenticateParams, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
-import { CATALOG, CATEGORIES, PAUSED, PROBES, type CatalogEntry, type Probe, type RegisteredApp } from "./mcp-catalog.ts";
+import { CATALOG, CATEGORIES, PAUSED, PROBES, SELF, type CatalogEntry, type Probe, type RegisteredApp } from "./mcp-catalog.ts";
 import type { OAuthClientInformationMixed, OAuthClientMetadata, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { isPrivateAddress } from "@brain/wiki";
 import { api, type Control } from "../control.ts";
@@ -134,7 +134,11 @@ export interface AppClient {
  */
 const APP_TOKEN_ENDPOINTS: Record<RegisteredApp, string> = {
   google: "https://oauth2.googleapis.com/token",
+  microsoft: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
 };
+
+/** Microsoft's sign-in (v2) refuses the `resource` parameter (RFC 8707): it's left out there. */
+const APP_NO_RESOURCE: Record<RegisteredApp, boolean> = { google: false, microsoft: true };
 
 /**
  * What a registered app's sign-in page is asked for besides the usual: Google gives a token to
@@ -143,6 +147,7 @@ const APP_TOKEN_ENDPOINTS: Record<RegisteredApp, string> = {
  */
 const APP_AUTH_PARAMS: Record<RegisteredApp, Record<string, string>> = {
   google: { access_type: "offline", prompt: "consent" },
+  microsoft: { prompt: "select_account" },
 };
 
 /** A sign-in on its way: what it will connect (or which connection it renews), until the person is sent back. */
@@ -253,10 +258,12 @@ class SignIn implements OAuthClientProvider {
         params.set("client_id", String(app.client.client_id));
         params.set("client_secret", String(app.client.client_secret));
       };
+      if (app.noResource) this.validateResourceURL = async () => undefined;
     }
   }
 
   addClientAuthentication?: (headers: Headers, params: URLSearchParams, url: string | URL) => void;
+  validateResourceURL?: (serverUrl: string | URL, resource?: string) => Promise<URL | undefined>;
 
   get redirectUrl(): string {
     return this.o.redirectUrl;
@@ -312,6 +319,7 @@ interface AppUse {
   client: OAuthClientInformationMixed;
   authParams: Record<string, string>;
   tokenEndpoint: string;
+  noResource: boolean;
 }
 
 const sameUrl = (a: string, b: string) => a.replace(/\/$/, "") === b.replace(/\/$/, "");
@@ -487,7 +495,7 @@ export class McpConnections {
   private app(app: RegisteredApp | undefined): AppUse | undefined {
     const a = app ? this.d.apps?.[app] : undefined;
     if (!app || !a) return undefined;
-    return { client: { client_id: a.clientId, client_secret: a.clientSecret, token_endpoint_auth_method: "client_secret_post", redirect_uris: [this.redirectUrl] }, authParams: APP_AUTH_PARAMS[app], tokenEndpoint: a.tokenEndpoint ?? APP_TOKEN_ENDPOINTS[app] };
+    return { client: { client_id: a.clientId, client_secret: a.clientSecret, token_endpoint_auth_method: "client_secret_post", redirect_uris: [this.redirectUrl] }, authParams: APP_AUTH_PARAMS[app], tokenEndpoint: a.tokenEndpoint ?? APP_TOKEN_ENDPOINTS[app], noResource: APP_NO_RESOURCE[app] };
   }
 
   /**
@@ -498,7 +506,7 @@ export class McpConnections {
   private needApp(app: RegisteredApp, url: string): AppUse {
     const out = this.app(app);
     if (!out) throw new McpConnectionError("not_offered", "This server isn't set up to connect that service.", 404);
-    if (!(this.d.catalog ?? CATALOG).some((x) => x.app === app && sameUrl(x.url, url))) throw new McpConnectionError("not_offered", "Ambient's own sign-in is only for the service's own address.", 400);
+    if (!this.allEntries.some((x) => x.app === app && sameUrl(x.url, url))) throw new McpConnectionError("not_offered", "Ambient's own sign-in is only for the service's own address.", 400);
     return out;
   }
 
@@ -557,7 +565,12 @@ export class McpConnections {
 
   /** The catalogue, without the services whose registered app isn't set up on this server, nor those paused (PAUSED). */
   private get entries(): CatalogEntry[] {
-    return (this.d.catalog ?? CATALOG).filter((x) => (!x.app || this.app(x.app)) && !PAUSED[x.id]);
+    return this.allEntries.filter((x) => (!x.app || this.app(x.app)) && !PAUSED[x.id]);
+  }
+
+  /** The whole catalogue, with this server's own address in place of SELF. */
+  private get allEntries(): CatalogEntry[] {
+    return (this.d.catalog ?? CATALOG).map((x) => (x.url.startsWith(SELF) ? { ...x, url: `${this.d.origin}${x.url.slice(SELF.length)}` } : x));
   }
 
   /**
@@ -666,7 +679,7 @@ export class McpConnections {
   async signInAgain(owner: Owner, id: string): Promise<{ url: string }> {
     const c = await this.need(owner, id);
     if (!c.oauth) throw new McpConnectionError("not_a_sign_in", `${c.name} is connected with a key, not a sign-in.`, 400);
-    const entry = c.oauth.app ? (this.d.catalog ?? CATALOG).find((x) => x.id === c.catalog) : undefined;
+    const entry = c.oauth.app ? this.allEntries.find((x) => x.id === c.catalog) : undefined;
     return { url: await this.beginSignIn(owner, { name: c.name, url: c.url, connectionId: c.id, ...(c.oauth.app ? { app: c.oauth.app, ...(entry?.scope ? { scope: entry.scope } : {}) } : {}), ...(c.oauth.client ? { client: c.oauth.client } : {}), ...(c.oauth.method ? { method: c.oauth.method } : {}) }) };
   }
 
