@@ -12,12 +12,13 @@
 // Each run registers a client at every sign-in service, as each person's first sign-in does.
 // "check" means it got as far as the service's sign-in page and was stopped by what guards it
 // against scripts (a bot check for a data-centre address): open the link in a browser to be sure.
-// Exit code 1 when any service fails; "check" doesn't fail the run.
+// Exit code 1 when a service that's offered fails, or a paused one works again; "check" doesn't
+// fail the run.
 import { auth, discoverOAuthServerInfo, extractWWWAuthenticateParams, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { OAuthClientInformationMixed, OAuthClientMetadata, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
-import { CATALOG, type CatalogEntry } from "../gateway/src/bots/mcp-catalog.ts";
+import { CATALOG, PAUSED, type CatalogEntry } from "../gateway/src/bots/mcp-catalog.ts";
 
 const arg = (name: string) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -40,6 +41,8 @@ export interface Result {
   /** The step that failed, or the last one checked. */
   stage: Stage;
   detail: string;
+  /** Kept from the app's catalogue (PAUSED in mcp-catalog.ts). */
+  paused?: boolean;
   /** For a sign-in service that got that far: the sign-in page it opened (to look at in a browser). */
   link?: string;
 }
@@ -197,15 +200,18 @@ async function main() {
   const entries = CATALOG.filter((e) => !only || only.includes(e.id));
   const results: Result[] = [];
   // A few at a time: the services are many and the checks slow.
-  for (let i = 0; i < entries.length; i += 6) results.push(...(await Promise.all(entries.slice(i, i + 6).map(check))));
+  for (let i = 0; i < entries.length; i += 6) results.push(...(await Promise.all(entries.slice(i, i + 6).map(async (e) => ({ ...(await check(e)), ...(PAUSED[e.id] ? { paused: true } : {}) })))));
   if (asJson) console.log(JSON.stringify({ origin, checkedAt: new Date().toISOString(), results }, null, 2));
   else {
-    for (const r of results) console.log(`${!r.ok ? "FAIL " : r.unsure ? "check" : "ok   "}  ${r.name.padEnd(20)} ${r.signIn.padEnd(5)} ${r.stage.padEnd(13)} ${r.detail}`);
+    for (const r of results) console.log(`${r.paused ? (r.ok && !r.unsure ? "UNPAUSE" : "paused ") : !r.ok ? "FAIL   " : r.unsure ? "check  " : "ok     "}  ${r.name.padEnd(20)} ${r.signIn.padEnd(5)} ${r.stage.padEnd(13)} ${r.detail}`);
+    const back = results.filter((r) => r.paused && r.ok && !r.unsure);
+    if (back.length) console.log(`\nWorking again, take out of PAUSED: ${back.map((r) => r.id).join(", ")}.`);
     const failed = results.filter((r) => !r.ok);
     const unsure = results.filter((r) => r.unsure);
     console.log(`\n${results.length - failed.length} of ${results.length} reach the point where a person signs in${unsure.length ? ` (${unsure.length} to look at in a browser or with a test account: ${unsure.map((r) => r.id).join(", ")})` : ""}${failed.length ? `; failing: ${failed.map((r) => r.id).join(", ")}` : ""}.`);
   }
-  process.exitCode = results.some((r) => !r.ok) ? 1 : 0;
+  // Failing while paused is known; a paused service that works again needs taking out of PAUSED.
+  process.exitCode = results.some((r) => (r.paused ? r.ok && !r.unsure : !r.ok)) ? 1 : 0;
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) await main();

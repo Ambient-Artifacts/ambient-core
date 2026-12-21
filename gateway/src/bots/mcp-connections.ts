@@ -25,7 +25,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ElicitRequestSchema, McpError, type JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { auth, discoverOAuthServerInfo, extractWWWAuthenticateParams, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
-import { CATALOG, CATEGORIES, PROBES, type CatalogEntry, type Probe, type RegisteredApp } from "./mcp-catalog.ts";
+import { CATALOG, CATEGORIES, PAUSED, PROBES, type CatalogEntry, type Probe, type RegisteredApp } from "./mcp-catalog.ts";
 import type { OAuthClientInformationMixed, OAuthClientMetadata, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { isPrivateAddress } from "@brain/wiki";
 import { api, type Control } from "../control.ts";
@@ -555,9 +555,9 @@ export class McpConnections {
     return (await this.all(owner)).map(view);
   }
 
-  /** The catalogue, without the services whose registered app isn't set up on this server. */
+  /** The catalogue, without the services whose registered app isn't set up on this server, nor those paused (PAUSED). */
   private get entries(): CatalogEntry[] {
-    return (this.d.catalog ?? CATALOG).filter((x) => !x.app || this.app(x.app));
+    return (this.d.catalog ?? CATALOG).filter((x) => (!x.app || this.app(x.app)) && !PAUSED[x.id]);
   }
 
   /**

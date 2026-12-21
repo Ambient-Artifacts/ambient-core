@@ -55,6 +55,22 @@ const r = (id: string, name: string, url: string, about: string, category: Catal
 const k = (id: string, name: string, url: string, about: string, category: CatalogCategory, key: { url: string; help: string }): CatalogEntry => ({ id, name, url, about, category, signIn: "key", key });
 
 /**
+ * Services kept in the catalogue but not offered: their sign-in refuses Ambient today, so a person
+ * would only meet an error (ops/check-connections.ts, 2026-12-21). Connections made before stay.
+ * The script still checks them; an entry leaves this list once its sign-in works again.
+ */
+export const PAUSED: Record<string, string> = {
+  figma: "Figma's sign-in registers only clients it approved; asked 2026-11-27, approvals paused.",
+  dropbox: "Dropbox registers only pre-registered MCP partners.",
+  intercom: "Intercom's sign-in takes only return addresses on its allowlist; asked 2026-12-21.",
+  square: "Square's sign-in takes only return addresses on its allowlist; asked 2026-12-21.",
+  vercel: "Vercel's sign-in takes only return addresses it approved; asked 2026-12-21.",
+  canva: "Canva's MCP takes only applications it reviewed; applied 2026-12-21.",
+  shortcut: "Shortcut's sign-in takes only approved return addresses; asked 2026-12-21.",
+  calcom: "Cal.com's sign-in answers 503: its registered clients are at their maximum (reported 2026-12-21).",
+};
+
+/**
  * One call that only reads, per service, for the connection check (McpConnections.check): what
  * proves a connection works past its tools, with the account it signed in with. Each was checked
  * against the service's own server or its schema (2026-12-21); a service without one is checked up
@@ -106,7 +122,11 @@ export const CATALOG: CatalogEntry[] = [
   e("paypal", "PayPal", "https://mcp.paypal.com/mcp", "Payments, invoices and disputes", "money"),
   e("square", "Square", "https://mcp.squareup.com/mcp", "Orders, payments and catalog", "money"),
   e("ramp", "Ramp", "https://ramp-mcp-remote.ramp.com/mcp", "Spend, cards and bills", "money"),
-  e("revenuecat", "RevenueCat", "https://mcp.revenuecat.ai/mcp", "Subscriptions, revenue and offerings", "money"),
+  // RevenueCat's sign-in takes only clients it registered itself (2026-11-27); its server also takes an API v2 secret key (2026-12-21).
+  k("revenuecat", "RevenueCat", "https://mcp.revenuecat.ai/mcp", "Subscriptions, revenue and offerings", "money", {
+    url: "https://app.revenuecat.com/projects",
+    help: "An API v2 secret key (sk_…) from the project's API keys page: read only if it should only look, read and write to change offerings. One key reaches one project.",
+  }),
 
   // GitHub's own MCP server: its OAuth takes no clients registered on the fly, a personal token works.
   k("github", "GitHub", "https://api.githubcopilot.com/mcp/", "Repos, issues and pull requests", "build", {

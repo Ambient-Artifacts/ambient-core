@@ -855,3 +855,22 @@ describe("checking that a connection works (the nightly check and its maintainer
     await mcp.close();
   });
 });
+
+describe("paused services", () => {
+  it("every paused id is in the catalogue, and a paused service isn't offered; connecting it by id is refused", async () => {
+    const { PAUSED } = await import("../src/bots/mcp-catalog.ts");
+    for (const id of Object.keys(PAUSED)) expect(CATALOG.some((x) => x.id === id), id).toBe(true);
+    const d = (s.folders.mcp as unknown as { d: { catalog?: unknown } }).d;
+    d.catalog = [
+      { id: "figma", name: "Figma", url: `${serviceUrl}?for=paused`, about: "Designs", category: "work", signIn: "none" },
+      { id: "docs", name: "Docs", url: `${serviceUrl.replace("/mcp", "/open")}?for=paused`, about: "Looks things up", category: "look-up", signIn: "none" },
+    ];
+    const cat = (await call("GET", "/v1/app/mcp-catalog")).json as { services: { id: string }[] };
+    expect(cat.services.map((x) => x.id)).toEqual(["docs"]);
+    expect((await call("POST", "/v1/app/mcp-connections", { catalog: "figma" })).status).toBe(404);
+  });
+
+  it("RevenueCat is reached with an API key, and says where to make it", () => {
+    expect(CATALOG.find((x) => x.id === "revenuecat")).toMatchObject({ signIn: "key", key: { url: "https://app.revenuecat.com/projects" } });
+  });
+});
