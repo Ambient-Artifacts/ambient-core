@@ -103,7 +103,7 @@ set of tools.
 - [ ] Documentation URL (a public page on how to connect and what the tools do)
 - [ ] Privacy policy URL
 - [ ] Support contact (email)
-- [ ] Icon (square, the Ambient mark)
+- [ ] Icon (square, the Ambient mark; the server serves it at `/icon.png` and names it in its `serverInfo` `icons`)
 - [ ] Listing: name (≤100), one-liner (≤200), description (≤2,000), 1–5 categories, slug (permanent)
 - [ ] Use cases (a few example prompts)
 - [ ] Company details
