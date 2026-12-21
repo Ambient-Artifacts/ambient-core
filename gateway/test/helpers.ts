@@ -62,6 +62,8 @@ export async function startStack(
     teamsApps?: { fetchImpl: typeof fetch; verifier: import("../src/bots/teams-apps.ts").ActivityVerifier };
     /** MCP connections may point at a stand-in server on 127.0.0.1. */
     mcpLocal?: boolean;
+    /** Ambient's Microsoft 365 server, against stand-ins for Graph and Microsoft's sign-in. */
+    microsoftMcp?: { graph?: string; authority?: string };
     /** Amb's iMessage line against a stand-in Linq API. */
     linq?: { api: string; webhookSecret: string; number?: string; transcribeUrl?: string; orgId?: string };
     /** How long after a signal Amb looks at a bot (learning.ts). */
@@ -191,6 +193,7 @@ export async function startStack(
     ...(opts.slackApi ? { slack: { apiBase: opts.slackApi } } : {}),
     ...(opts.teamsApps ? { teamsApps: { ...opts.teamsApps, retryMs: 1 } } : {}),
     ...(opts.mcpLocal ? { mcpConnections: { allowLocal: true } } : {}),
+    ...(opts.microsoftMcp ? { microsoftMcp: opts.microsoftMcp } : {}),
     ...(opts.linq ? { linq: { apiBase: opts.linq.api } } : {}),
     learning: { reviewAfterMs: opts.learningAfterMs ?? 60_000 },
     teamBundle: opts.teamBundle,

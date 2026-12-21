@@ -561,7 +561,7 @@ describe("services by name: the catalogue", () => {
 
   it("the real catalogue's services with Ambient's own app name the permissions they ask for", () => {
     const apps = CATALOG.filter((x) => x.app);
-    expect(apps.map((x) => x.id)).toEqual(["gmail", "googlecalendar", "googledrive"]);
+    expect(apps.map((x) => x.id)).toEqual(["gmail", "googlecalendar", "outlook", "googledrive"]);
     for (const x of apps) expect(x.signIn === "oauth" && !!x.scope, x.id).toBe(true);
   });
 

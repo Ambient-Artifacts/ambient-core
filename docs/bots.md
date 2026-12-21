@@ -1600,7 +1600,15 @@ a bot's run ──▶ POST /v1/bot/mcp/:id (its run token) ──▶ the gateway
   ask for (`scope`), Ambient signs in with its Google client from the server's configuration
   (`BRAIN_GOOGLE_SERVICES_*`, [configuration.md](configuration.md)), asking Google for offline
   access so the sign-in renews, and keeps only the tokens with the connection, never the client's
-  secret. Where that client isn't set up, those entries aren't offered. Other services that want
+  secret. Where that client isn't set up, those entries aren't offered. Outlook works the same
+  with Ambient's Microsoft app (`app: "microsoft"`, `BRAIN_MICROSOFT_SERVICES_*`), against
+  Ambient's own server over Microsoft Graph (`<origin>/v1/microsoft/mcp`, bots/microsoft-mcp.ts):
+  Microsoft offers no MCP server for mail and calendar that a company can use without a Copilot
+  licence. That server keeps nothing: each request brings the person's Graph token, a token that
+  ran out gets HTTP 401 so the gateway renews the sign-in, and its protected-resource document
+  names Microsoft's sign-in, which is asked without the `resource` parameter (Microsoft's v2
+  sign-in refuses it). Its tools: get_me, search_mail, get_message, get_thread, create_draft,
+  reply_draft, send_draft, list_events, free_busy, create_event, update_event, cancel_event. Other services that want
   an app registered by hand and take no personal token (Asana, HubSpot, Slack, Box) aren't
   there. A connection remembers its entry (`catalog`),
   which is how the app finds its logo; the app holds the logos, by id. Asking for a service that's

@@ -56,6 +56,8 @@ export interface GatewayConfig {
    * aren't offered.
    */
   googleServices?: { clientId: string; clientSecret: string };
+  /** Ambient's Microsoft app for Outlook mail and calendar (microsoft-mcp.ts). */
+  microsoftServices?: { clientId: string; clientSecret: string };
   /**
    * "Connect Microsoft 365": Ambient's own multi-tenant Microsoft app (a confidential client of
    * its own, not the apps' sign-in app) and its credential. Optional: without it, teams connect
@@ -156,6 +158,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
     microsoftClientIds: env.BRAIN_MICROSOFT_CLIENT_IDS?.split(",").map((s) => s.trim()).filter(Boolean),
     googleClientIds: env.BRAIN_GOOGLE_CLIENT_IDS?.split(",").map((s) => s.trim()).filter(Boolean),
     googleServices: loadGoogleServices(env),
+    microsoftServices: loadMicrosoftServices(env),
     microsoftConnect: loadMicrosoftConnect(env),
     adminCodes: env.BRAIN_ADMIN_CODES === "true",
     signups: parseSignups(env.BRAIN_SIGNUPS),
@@ -184,6 +187,15 @@ export function loadGoogleServices(env: Record<string, string | undefined>): { c
   const clientSecret = env.BRAIN_GOOGLE_SERVICES_SECRET?.trim();
   if (!clientId && !clientSecret) return undefined;
   if (!clientId || !clientSecret) throw new Error("BRAIN_GOOGLE_SERVICES_CLIENT_ID and BRAIN_GOOGLE_SERVICES_SECRET go together");
+  return { clientId, clientSecret };
+}
+
+/** Ambient's Microsoft app for Outlook, when both settings are there (one without the other is a mistake: said at start). */
+export function loadMicrosoftServices(env: Record<string, string | undefined>): { clientId: string; clientSecret: string } | undefined {
+  const clientId = env.BRAIN_MICROSOFT_SERVICES_CLIENT_ID?.trim();
+  const clientSecret = env.BRAIN_MICROSOFT_SERVICES_SECRET?.trim();
+  if (!clientId && !clientSecret) return undefined;
+  if (!clientId || !clientSecret) throw new Error("BRAIN_MICROSOFT_SERVICES_CLIENT_ID and BRAIN_MICROSOFT_SERVICES_SECRET go together");
   return { clientId, clientSecret };
 }
 

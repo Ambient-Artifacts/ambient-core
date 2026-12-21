@@ -1,0 +1,311 @@
+// Ambient's own MCP server for Microsoft 365 (docs/bots.md, "MCP connections"): Outlook mail and
+// calendar over Microsoft Graph, for the services Microsoft offers no MCP server of its own for
+// that a company can use (its Mail and Calendar servers want a Copilot licence, 2026-12).
+//
+//   a bot's call ──▶ the gateway's relay (McpConnections, the person's Microsoft sign-in with
+//        Ambient's Microsoft app) ──▶ POST <origin>/v1/microsoft/mcp, Bearer <Graph token>
+//        ──▶ graph.microsoft.com, as that person ──▶ the answer back
+//
+// It keeps nothing: each request brings its own Graph token, and every call goes to Graph and
+// nowhere else. A token that ran out gets HTTP 401 (not a tool error), so the gateway renews the
+// sign-in and asks again, as with any other service. The sign-in itself is Microsoft's: the
+// protected-resource document names login.microsoftonline.com, where the person signs in with
+// Ambient's app.
+import express, { type Request, type Response, type Router } from "express";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { decodeJwt } from "jose";
+import { z } from "zod";
+
+export const MICROSOFT_MCP_PATH = "/v1/microsoft/mcp";
+const GRAPH = "https://graph.microsoft.com/v1.0";
+const AUTHORITY = "https://login.microsoftonline.com/common/v2.0";
+/** The delegated permissions the catalogue asks for (mcp-catalog.ts), as Microsoft names them. */
+export const MICROSOFT_SCOPES = ["offline_access", "User.Read", "Mail.ReadWrite", "Mail.Send", "Calendars.ReadWrite"];
+const TEXT_MAX = 20_000;
+const SELECT_MAIL = "id,subject,from,toRecipients,ccRecipients,receivedDateTime,bodyPreview,conversationId,isRead,hasAttachments,webLink";
+const SELECT_EVENT = "id,subject,start,end,location,attendees,organizer,isOnlineMeeting,onlineMeeting,bodyPreview,isCancelled,webLink";
+
+export interface MicrosoftMcpOptions {
+  origin: string;
+  /** Tests: a stand-in for graph.microsoft.com/v1.0, and for Microsoft's sign-in. */
+  graph?: string;
+  authority?: string;
+  fetchImpl?: typeof fetch;
+  now?: () => number;
+}
+
+class GraphFailure extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+/** Graph as one person: their token, and nothing else. */
+class Graph {
+  constructor(
+    private token: string,
+    private o: { base: string; fetchImpl: typeof fetch; timeZone?: string },
+  ) {}
+
+  async call<T = Record<string, unknown>>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
+    const res = await this.o.fetchImpl(`${this.o.base}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${this.token}`, ...(body !== undefined ? { "content-type": "application/json" } : {}), ...headers },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      signal: AbortSignal.timeout(60_000),
+    });
+    const text = await res.text();
+    if (!res.ok) {
+      let message = text.slice(0, 300);
+      try {
+        message = (JSON.parse(text) as { error?: { message?: string } }).error?.message ?? message;
+      } catch {
+        // Kept as Graph sent it.
+      }
+      throw new GraphFailure(res.status, message || `Microsoft answered ${res.status}.`);
+    }
+    return (text ? JSON.parse(text) : {}) as T;
+  }
+}
+
+type Recipient = { emailAddress?: { name?: string; address?: string } };
+const who = (r?: Recipient) => (r?.emailAddress ? (r.emailAddress.name && r.emailAddress.name !== r.emailAddress.address ? `${r.emailAddress.name} <${r.emailAddress.address}>` : (r.emailAddress.address ?? "")) : "");
+const recipients = (list: string[] | undefined) => (list ?? []).map((address) => ({ emailAddress: { address } }));
+const ok = (data: unknown) => {
+  const text = typeof data === "string" ? data : JSON.stringify(data, null, 1);
+  return { content: [{ type: "text" as const, text: text.length > TEXT_MAX ? `${text.slice(0, TEXT_MAX)}\n…(cut)` : text }] };
+};
+
+function mail(m: Record<string, unknown>) {
+  return {
+    id: m.id,
+    subject: m.subject,
+    from: who(m.from as Recipient),
+    to: ((m.toRecipients as Recipient[]) ?? []).map(who),
+    ...(((m.ccRecipients as Recipient[]) ?? []).length ? { cc: (m.ccRecipients as Recipient[]).map(who) } : {}),
+    received: m.receivedDateTime,
+    ...(m.body ? { body: (m.body as { content?: string }).content } : { preview: m.bodyPreview }),
+    conversationId: m.conversationId,
+    unread: m.isRead === false,
+    ...(m.hasAttachments ? { attachments: true } : {}),
+    link: m.webLink,
+  };
+}
+
+function event(e: Record<string, unknown>) {
+  const at = (x: unknown) => (x as { dateTime?: string; timeZone?: string } | undefined) ?? {};
+  return {
+    id: e.id,
+    subject: e.subject,
+    start: `${at(e.start).dateTime} (${at(e.start).timeZone})`,
+    end: `${at(e.end).dateTime} (${at(e.end).timeZone})`,
+    ...((e.location as { displayName?: string })?.displayName ? { location: (e.location as { displayName: string }).displayName } : {}),
+    organizer: who(e.organizer as Recipient),
+    attendees: ((e.attendees as (Recipient & { status?: { response?: string } })[]) ?? []).map((a) => `${who(a)}${a.status?.response && a.status.response !== "none" ? ` (${a.status.response})` : ""}`),
+    ...(e.isOnlineMeeting ? { joinUrl: (e.onlineMeeting as { joinUrl?: string } | null)?.joinUrl } : {}),
+    ...(e.isCancelled ? { cancelled: true } : {}),
+    preview: e.bodyPreview,
+    link: e.webLink,
+  };
+}
+
+const when = z.object({ dateTime: z.string().describe("Local time, e.g. 2026-12-22T09:30:00"), timeZone: z.string().describe("IANA or Windows time zone, e.g. Europe/Vienna") });
+
+/** The tools, for one person's token. */
+function server(graph: Graph): McpServer {
+  const s = new McpServer({ name: "ambient-microsoft", version: "1.0.0" });
+  const run = (fn: () => Promise<unknown>) => async () => {
+    try {
+      return ok(await fn());
+    } catch (err) {
+      const e = err as GraphFailure;
+      return { content: [{ type: "text" as const, text: e.status === 403 ? `Microsoft refused it: ${e.message} (the company's admin may need to allow Ambient's app this permission).` : `Microsoft: ${e.message}` }], isError: true };
+    }
+  };
+  const read = { readOnlyHint: true, destructiveHint: false, openWorldHint: true };
+  const write = { readOnlyHint: false, destructiveHint: false, openWorldHint: true };
+
+  s.registerTool("get_me", { title: "Who is signed in", description: "The signed-in Microsoft 365 user: name, email, and time zone settings.", inputSchema: {}, annotations: read }, () =>
+    run(async () => {
+      const me = await graph.call("GET", "/me?$select=displayName,mail,userPrincipalName,jobTitle");
+      return { name: me.displayName, email: me.mail ?? me.userPrincipalName, jobTitle: me.jobTitle };
+    })(),
+  );
+
+  s.registerTool(
+    "search_mail",
+    {
+      title: "Search mail",
+      description: "Finds Outlook messages: with query, Microsoft's search (words, from:, subject:, received>=2026-12-01); without it, the newest first. Gives previews; get_message reads one in full.",
+      inputSchema: { query: z.string().max(500).optional(), folder: z.string().max(100).optional().describe("inbox, sentitems, drafts, archive, or a folder id; all mail when left out"), top: z.number().int().min(1).max(50).optional() },
+      annotations: read,
+    },
+    ({ query, folder, top }) =>
+      run(async () => {
+        const base = folder ? `/me/mailFolders/${encodeURIComponent(folder)}/messages` : "/me/messages";
+        const q = new URLSearchParams({ $select: SELECT_MAIL, $top: String(top ?? 15) });
+        if (query) q.set("$search", `"${query.replace(/"/g, "")}"`);
+        else q.set("$orderby", "receivedDateTime desc");
+        const out = await graph.call<{ value: Record<string, unknown>[] }>("GET", `${base}?${q.toString()}`);
+        return out.value.map(mail);
+      })(),
+  );
+
+  s.registerTool("get_message", { title: "Read a message", description: "One Outlook message in full, as plain text. Its conversationId finds the rest of the thread with get_thread.", inputSchema: { id: z.string().min(1).max(500) }, annotations: read }, ({ id }) =>
+    run(async () => mail(await graph.call("GET", `/me/messages/${encodeURIComponent(id)}?$select=${SELECT_MAIL},body`, undefined, { prefer: 'outlook.body-content-type="text"' })))(),
+  );
+
+  s.registerTool("get_thread", { title: "Read a thread", description: "Every message of one conversation (its conversationId), oldest first, as plain text.", inputSchema: { conversationId: z.string().min(1).max(500) }, annotations: read }, ({ conversationId }) =>
+    run(async () => {
+      const q = new URLSearchParams({ $filter: `conversationId eq '${conversationId.replace(/'/g, "''")}'`, $select: `${SELECT_MAIL},body`, $top: "50" });
+      const out = await graph.call<{ value: Record<string, unknown>[] }>("GET", `/me/messages?${q.toString()}`, undefined, { prefer: 'outlook.body-content-type="text"' });
+      return out.value.map(mail).sort((a, b) => String(a.received).localeCompare(String(b.received)));
+    })(),
+  );
+
+  s.registerTool(
+    "create_draft",
+    { title: "Draft a message", description: "A new message in Drafts, not sent. send_draft sends it.", inputSchema: { to: z.array(z.string().email()).min(1).max(50), cc: z.array(z.string().email()).max(50).optional(), subject: z.string().max(500), body: z.string().max(100_000) }, annotations: write },
+    ({ to, cc, subject, body }) =>
+      run(async () => {
+        const d = await graph.call("POST", "/me/messages", { subject, body: { contentType: "Text", content: body }, toRecipients: recipients(to), ccRecipients: recipients(cc) });
+        return { draft: d.id, link: d.webLink };
+      })(),
+  );
+
+  s.registerTool(
+    "reply_draft",
+    { title: "Draft a reply", description: "A reply to a message, in Drafts, not sent: to its sender, or to everyone with all: true. send_draft sends it.", inputSchema: { id: z.string().min(1).max(500), body: z.string().max(100_000), all: z.boolean().optional() }, annotations: write },
+    ({ id, body, all }) =>
+      run(async () => {
+        const d = await graph.call("POST", `/me/messages/${encodeURIComponent(id)}/${all ? "createReplyAll" : "createReply"}`, { comment: body });
+        return { draft: d.id, link: d.webLink };
+      })(),
+  );
+
+  s.registerTool("send_draft", { title: "Send a draft", description: "Sends a message from Drafts (create_draft or reply_draft).", inputSchema: { id: z.string().min(1).max(500) }, annotations: { ...write, destructiveHint: true } }, ({ id }) =>
+    run(async () => {
+      await graph.call("POST", `/me/messages/${encodeURIComponent(id)}/send`);
+      return "Sent.";
+    })(),
+  );
+
+  s.registerTool(
+    "list_events",
+    { title: "Calendar events", description: "Events on the signed-in user's calendar between two times (recurring ones as their single occurrences).", inputSchema: { start: z.string().describe("ISO time, e.g. 2026-12-22T00:00:00Z"), end: z.string(), timeZone: z.string().max(64).optional().describe("Times in this zone (IANA), else UTC") }, annotations: read },
+    ({ start, end, timeZone }) =>
+      run(async () => {
+        const q = new URLSearchParams({ startDateTime: start, endDateTime: end, $select: SELECT_EVENT, $orderby: "start/dateTime", $top: "100" });
+        const out = await graph.call<{ value: Record<string, unknown>[] }>("GET", `/me/calendarView?${q.toString()}`, undefined, timeZone ? { prefer: `outlook.timezone="${timeZone.replace(/"/g, "")}"` } : {});
+        return out.value.map(event);
+      })(),
+  );
+
+  s.registerTool(
+    "free_busy",
+    { title: "Free and busy times", description: "When people (the user's colleagues, by email) are busy between two times, to find a slot for a meeting.", inputSchema: { emails: z.array(z.string().email()).min(1).max(20), start: when, end: when }, annotations: read },
+    ({ emails, start, end }) =>
+      run(async () => {
+        const out = await graph.call<{ value: { scheduleId: string; scheduleItems?: { status: string; start: { dateTime: string }; end: { dateTime: string } }[]; error?: { message?: string } }[] }>("POST", "/me/calendar/getSchedule", { schedules: emails, startTime: start, endTime: end, availabilityViewInterval: 30 });
+        return out.value.map((p) => ({ email: p.scheduleId, ...(p.error ? { error: p.error.message } : { busy: (p.scheduleItems ?? []).map((i) => `${i.start.dateTime}–${i.end.dateTime} ${i.status}`) }), timeZone: start.timeZone }));
+      })(),
+  );
+
+  const eventFields = {
+    subject: z.string().max(500),
+    start: when,
+    end: when,
+    attendees: z.array(z.string().email()).max(100).optional(),
+    body: z.string().max(50_000).optional(),
+    location: z.string().max(500).optional(),
+    online: z.boolean().optional().describe("With a Teams meeting link"),
+  };
+  const eventBody = (e: { subject?: string; start?: unknown; end?: unknown; attendees?: string[]; body?: string; location?: string; online?: boolean }) => ({
+    ...(e.subject !== undefined ? { subject: e.subject } : {}),
+    ...(e.start ? { start: e.start } : {}),
+    ...(e.end ? { end: e.end } : {}),
+    ...(e.attendees ? { attendees: e.attendees.map((address) => ({ emailAddress: { address }, type: "required" })) } : {}),
+    ...(e.body !== undefined ? { body: { contentType: "Text", content: e.body } } : {}),
+    ...(e.location !== undefined ? { location: { displayName: e.location } } : {}),
+    ...(e.online ? { isOnlineMeeting: true, onlineMeetingProvider: "teamsForBusiness" } : {}),
+  });
+
+  s.registerTool("create_event", { title: "Create an event", description: "A new event on the user's calendar; attendees get an invitation.", inputSchema: eventFields, annotations: write }, (args) =>
+    run(async () => event(await graph.call("POST", "/me/events", eventBody(args))))(),
+  );
+
+  s.registerTool(
+    "update_event",
+    { title: "Change an event", description: "Changes an event the user organizes: only the fields given. Attendees given replace the list.", inputSchema: { id: z.string().min(1).max(500), ...Object.fromEntries(Object.entries(eventFields).map(([k, v]) => [k, v.optional()])) }, annotations: write },
+    (args) =>
+      run(async () => {
+        const { id, ...rest } = args as { id: string } & Record<string, unknown>;
+        return event(await graph.call("PATCH", `/me/events/${encodeURIComponent(id)}`, eventBody(rest)));
+      })(),
+  );
+
+  s.registerTool("cancel_event", { title: "Cancel an event", description: "Cancels an event the user organizes; attendees get the cancellation with the comment.", inputSchema: { id: z.string().min(1).max(500), comment: z.string().max(5000).optional() }, annotations: { ...write, destructiveHint: true } }, ({ id, comment }) =>
+    run(async () => {
+      await graph.call("POST", `/me/events/${encodeURIComponent(id)}/cancel`, { comment: comment ?? "" });
+      return "Cancelled.";
+    })(),
+  );
+
+  return s;
+}
+
+/**
+ * Whether a token is still good, so that one that ran out gets HTTP 401 before any tool runs:
+ * a work or school account's token says when it runs out; another (a personal account's, which
+ * isn't a JWT) is asked about at Graph.
+ */
+async function live(token: string, o: { base: string; fetchImpl: typeof fetch; now: () => number }): Promise<boolean> {
+  try {
+    const exp = decodeJwt(token).exp;
+    if (typeof exp === "number") return exp * 1000 > o.now() + 30_000;
+  } catch {
+    // Not a JWT.
+  }
+  const res = await o.fetchImpl(`${o.base}/me?$select=id`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(20_000) }).catch(() => null);
+  return !!res && res.status !== 401;
+}
+
+export function microsoftMcpRouter(o: MicrosoftMcpOptions): Router {
+  const r = express.Router();
+  const base = o.graph ?? GRAPH;
+  const fetchImpl = o.fetchImpl ?? fetch;
+  const now = o.now ?? Date.now;
+  const resource = `${o.origin}${MICROSOFT_MCP_PATH}`;
+  const metadata = `${o.origin}/.well-known/oauth-protected-resource${MICROSOFT_MCP_PATH}`;
+  const refuse = (res: Response, error?: string) =>
+    res
+      .status(401)
+      .set("www-authenticate", `Bearer ${error ? `error="${error}", ` : ""}resource_metadata="${metadata}", scope="${MICROSOFT_SCOPES.join(" ")}"`)
+      .json({ error: error ?? "unauthorized" });
+
+  // Where to sign in: Microsoft's own sign-in, with Ambient's Microsoft app (the gateway's).
+  r.get(`/.well-known/oauth-protected-resource${MICROSOFT_MCP_PATH}`, (_req, res) => {
+    res.json({ resource, authorization_servers: [o.authority ?? AUTHORITY], scopes_supported: MICROSOFT_SCOPES, bearer_methods_supported: ["header"], resource_name: "Microsoft 365 (Ambient)" });
+  });
+
+  r.post(MICROSOFT_MCP_PATH, express.json({ limit: "2mb" }), async (req: Request, res: Response) => {
+    const header = req.headers.authorization ?? "";
+    const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+    if (!token) return refuse(res);
+    if (!(await live(token, { base, fetchImpl, now }))) return refuse(res, "invalid_token");
+    const s = server(new Graph(token, { base, fetchImpl }));
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+    res.on("close", () => {
+      void transport.close();
+      void s.close();
+    });
+    await s.connect(transport);
+    await transport.handleRequest(req, res, req.body as unknown);
+  });
+  r.all(MICROSOFT_MCP_PATH, (_req, res) => res.status(405).set("allow", "POST").json({ error: "method_not_allowed" }));
+  return r;
+}
