@@ -1595,7 +1595,9 @@ a bot's run ──▶ POST /v1/bot/mcp/:id (its run token) ──▶ the gateway
   GitHub is one of those (`api.githubcopilot.com/mcp/` with a fine-grained token): that's how Amb
   gets GitHub, since the bots' GitHub App tokens are only for bot runs. Connecting one without a
   token answers 400 `needs_key` with where to make it; nothing is tried at the service. Gmail,
-  Google Calendar and Google Drive (Google's own MCP servers, `*mcp.googleapis.com/mcp/v1`) take
+  Google Calendar, Google Drive and Google Analytics (Google's own MCP servers,
+  `*mcp.googleapis.com/mcp/v1` and `analyticsdata.googleapis.com/mcp/v1`, read-only reports; it
+  lists no properties, so a bot is told the property id) take
   only an app registered by hand: their entries name it (`app: "google"`) and the permissions to
   ask for (`scope`), Ambient signs in with its Google client from the server's configuration
   (`BRAIN_GOOGLE_SERVICES_*`, [configuration.md](configuration.md)), asking Google for offline
