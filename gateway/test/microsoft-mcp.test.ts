@@ -59,6 +59,11 @@ beforeAll(async () => {
         }
         if (url.pathname === "/v1.0/me/messages" && req.method === "POST") return json(201, { id: "d1", webLink: "https://outlook/d1" });
         if (url.pathname === "/v1.0/me/calendarView") return json(200, { value: [] });
+        if (url.pathname === "/v1.0/me/mailFolders" && req.method === "GET") return json(200, { value: [{ id: "f-inbox", displayName: "Inbox", childFolderCount: 1, unreadItemCount: 3, totalItemCount: 40 }] });
+        if (url.pathname === "/v1.0/me/mailFolders/inbox/childFolders" && req.method === "POST") return json(201, { id: "f-offers", displayName: (JSON.parse(raw) as { displayName: string }).displayName });
+        const move = /^\/v1\.0\/me\/messages\/([^/]+)\/move$/.exec(url.pathname);
+        if (move && req.method === "POST") return move[1] === "gone" ? json(404, { error: { message: "The specified object was not found in the store." } }) : json(201, { id: `${move[1]}-moved` });
+        if (/^\/v1\.0\/me\/messages\/[^/]+$/.test(url.pathname) && req.method === "PATCH") return json(200, {});
         return json(404, { error: { message: "Not here." } });
       }
       res.writeHead(404).end();
@@ -98,7 +103,7 @@ describe("Ambient's Microsoft 365 server", () => {
     valid.add("t-direct");
     const client = await direct("t-direct");
     const tools = (await client.listTools()).tools.map((t) => t.name);
-    expect(tools).toEqual(["get_me", "search_mail", "get_message", "get_thread", "create_draft", "reply_draft", "send_draft", "list_events", "free_busy", "create_event", "update_event", "cancel_event"]);
+    expect(tools).toEqual(["get_me", "search_mail", "get_message", "get_thread", "create_draft", "reply_draft", "send_draft", "list_folders", "create_folder", "move_messages", "update_message", "list_events", "free_busy", "create_event", "update_event", "cancel_event"]);
     const found = JSON.parse(text(await client.callTool({ name: "search_mail", arguments: { query: "offer", top: 5 } }))) as Record<string, unknown>[];
     expect(found[0]).toMatchObject({ id: "m1", subject: "Offer", from: "Max <max@example.com>", unread: true, preview: "Here's the offer" });
     const search = graphSeen.findLast((g) => g.path.startsWith("/me/messages?"))!;
@@ -107,6 +112,15 @@ describe("Ambient's Microsoft 365 server", () => {
     const draft = JSON.parse(text(await client.callTool({ name: "create_draft", arguments: { to: ["max@example.com"], subject: "Re: Offer", body: "Thanks!" } }))) as Record<string, unknown>;
     expect(draft).toEqual({ draft: "d1", link: "https://outlook/d1" });
     expect(graphSeen.at(-1)).toMatchObject({ method: "POST", path: "/me/messages", body: { subject: "Re: Offer", body: { contentType: "Text", content: "Thanks!" }, toRecipients: [{ emailAddress: { address: "max@example.com" } }] } });
+    // Sorting mail into folders: list, create inside the inbox, move (new ids back; one that's gone is reported), mark.
+    expect(JSON.parse(text(await client.callTool({ name: "list_folders", arguments: {} })))).toEqual([{ id: "f-inbox", name: "Inbox", messages: 40, unread: 3, subfolders: 1 }]);
+    expect(JSON.parse(text(await client.callTool({ name: "create_folder", arguments: { name: "Offers", parent: "inbox" } })))).toEqual({ id: "f-offers", name: "Offers" });
+    expect(graphSeen.at(-1)).toMatchObject({ method: "POST", path: "/me/mailFolders/inbox/childFolders", body: { displayName: "Offers" } });
+    const moved = JSON.parse(text(await client.callTool({ name: "move_messages", arguments: { ids: ["m1", "gone"], folder: "f-offers" } }))) as Record<string, unknown>;
+    expect(moved).toMatchObject({ moved: 1, results: [{ id: "m1", newId: "m1-moved" }], failed: [{ id: "gone" }] });
+    expect(graphSeen.find((g) => g.path === "/me/messages/m1/move")).toMatchObject({ body: { destinationId: "f-offers" } });
+    expect(text(await client.callTool({ name: "update_message", arguments: { id: "m1-moved", read: true, categories: ["Offer"] } }))).toBe("Updated.");
+    expect(graphSeen.at(-1)).toMatchObject({ method: "PATCH", path: "/me/messages/m1-moved", body: { isRead: true, categories: ["Offer"] } });
     forbid = true;
     const refused = await client.callTool({ name: "get_me", arguments: {} });
     forbid = false;
@@ -147,7 +161,7 @@ describe("the Outlook connection", () => {
     const id = (await services()).find((x) => x.id === "outlook")!.connection!.id;
 
     const [checked] = (await call("POST", "/v1/app/mcp-connections/check", { id })).json.checks as { ok: boolean; probe: string; tools: number }[];
-    expect(checked).toMatchObject({ ok: true, probe: "get_me", tools: 12 });
+    expect(checked).toMatchObject({ ok: true, probe: "get_me", tools: 16 });
     expect(graphSeen.at(-1)).toMatchObject({ path: "/me?$select=displayName,mail,userPrincipalName,jobTitle", auth: `Bearer graph-${issued}` });
 
     // The token ran out: Ambient's server answers 401, the gateway renews the sign-in with the app, and the check passes.
@@ -156,5 +170,25 @@ describe("the Outlook connection", () => {
     expect(renewed).toMatchObject({ ok: true });
     expect(tokenRequests.at(-1)!.get("grant_type")).toBe("refresh_token");
     expect(tokenRequests.at(-1)!.has("resource")).toBe(false);
+  });
+
+  it("a connection made before a deploy that brought new tools gets them on its next use", async () => {
+    type Mcp = { startedAt: number; read: (o: unknown, id: string) => Promise<{ tools: { name: string }[]; checkedAt: number } & Record<string, unknown>>; write: (o: unknown, c: unknown) => Promise<void>; granted: (o: unknown, id: string, who: unknown) => Promise<{ tools: { name: string }[] } | null> };
+    const mcp = s.folders.mcp as unknown as Mcp;
+    const owner = { kind: "user", uid: lena.user.uid };
+    const id = (await services()).find((x) => x.id === "outlook")!.connection!.id;
+    expect((await call("PUT", `/v1/app/mcp-connections/${id}/grants`, { amb: true, on: true })).status).toBe(200);
+    // As kept before the deploy: without the folder tools.
+    const kept = await mcp.read(owner, id);
+    await mcp.write(owner, { ...kept, tools: kept.tools.filter((t) => !["list_folders", "create_folder", "move_messages", "update_message"].includes(t.name)) });
+    expect((await mcp.granted(owner, id, { amb: true }))!.tools).toHaveLength(12);
+    // The gateway restarted after that: the next use asks the server again, and keeps what it said.
+    mcp.startedAt = Date.now() + 1000;
+    try {
+      expect((await mcp.granted(owner, id, { amb: true }))!.tools.map((t) => t.name)).toContain("move_messages");
+      expect((await mcp.read(owner, id)).tools).toHaveLength(16);
+    } finally {
+      mcp.startedAt = 0;
+    }
   });
 });

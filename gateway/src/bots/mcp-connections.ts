@@ -45,6 +45,8 @@ const DESCRIPTION_MAX = 2_000;
 const SCHEMA_MAX = 20_000;
 const CONNECT_TIMEOUT_MS = 20_000;
 const CALL_TIMEOUT_MS = 120_000;
+/** How long a connection's kept tools are used before the server is asked again. */
+const TOOLS_STALE_MS = 24 * 60 * 60_000;
 /** A call that waits on its owner's confirmation (elicitation) may take this long in all. */
 const CALL_WITH_CONFIRMATION_MAX_MS = 30 * 60_000;
 
@@ -327,6 +329,8 @@ const sameUrl = (a: string, b: string) => a.replace(/\/$/, "") === b.replace(/\/
 export class McpConnections {
   /** Servers known not to speak the stateless version (by address, until when): they get the older one at once. */
   private legacy = new Map<string, number>();
+  /** When this gateway started: a connection's tools kept from before are asked for again. */
+  private startedAt = Date.now();
   constructor(
     private d: {
       control: Control;
@@ -812,11 +816,23 @@ export class McpConnections {
 
   // ---- the relay: a run's calls, with the grant checked each time ----
 
-  /** The connection, when this bot (or Amb) has it now; null otherwise. */
+  /**
+   * The connection, when this bot (or Amb) has it now; null otherwise. Its tools are asked for
+   * again on its first use after the gateway started (a deploy may bring Ambient's own servers new
+   * tools) and once a day (services change theirs); when that fails, the kept ones are used.
+   */
   async granted(owner: Owner, id: string, who: { routineId: string } | { amb: true }): Promise<{ name: string; tools: McpTool[] } | null> {
     const c = /^[0-9a-f]{16}$/.test(id) ? await this.read(owner, id) : null;
     if (!c?.id) return null;
     if ("amb" in who ? !c.amb : !c.bots.includes(who.routineId)) return null;
+    if (c.checkedAt < this.startedAt || this.now() - c.checkedAt > TOOLS_STALE_MS) {
+      const tools = await this.fetchTools(c, () => this.write(owner, c)).catch(() => null);
+      if (tools) {
+        const latest = (await this.read(owner, c.id)) ?? c;
+        await this.write(owner, { ...latest, tools, checkedAt: this.now() }).catch(() => undefined);
+        return { name: c.name, tools };
+      }
+    }
     return { name: c.name, tools: c.tools };
   }
 
