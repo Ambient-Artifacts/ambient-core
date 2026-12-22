@@ -408,14 +408,14 @@ function server(graph: Graph): McpServer {
 
   s.registerTool(
     "upload_file",
-    { title: "Save a file", description: "Saves a file (up to 4 MB) at a path in the user's OneDrive, or in a folder by its id (with driveId for SharePoint). Text as is, or other files as base64. An existing file of that name is replaced unless keep: true, which saves it under a new name.", inputSchema: { name: z.string().min(1).max(255), path: z.string().max(1000).optional().describe("Folder path in OneDrive, e.g. Documents/Offers; the root when left out"), folderId: z.string().max(500).optional(), driveId: z.string().max(500).optional(), text: z.string().max(4_000_000).optional(), base64: z.string().max(5_600_000).optional(), keep: z.boolean().optional() }, annotations: write },
-    ({ name, path, folderId, driveId, text, base64, keep }) =>
+    { title: "Save a file", description: "Saves a file (up to 4 MB) at a path in the user's OneDrive, or in a folder by its id (with driveId for SharePoint). Text as is, or other files as base64. An existing file of that name is kept, and the new one gets a new name; replace: true overwrites it instead (only when the user asked for that).", inputSchema: { name: z.string().min(1).max(255), path: z.string().max(1000).optional().describe("Folder path in OneDrive, e.g. Documents/Offers; the root when left out"), folderId: z.string().max(500).optional(), driveId: z.string().max(500).optional(), text: z.string().max(4_000_000).optional(), base64: z.string().max(5_600_000).optional(), replace: z.boolean().optional() }, annotations: write },
+    ({ name, path, folderId, driveId, text, base64, replace }) =>
       run(async () => {
         if ((text === undefined) === (base64 === undefined)) throw new GraphFailure(400, "Give the file as text or as base64, one of them.");
         const body = text !== undefined ? Buffer.from(text, "utf8") : Buffer.from(base64!, "base64");
         if (body.length > 4 * 1024 * 1024) throw new GraphFailure(400, "Files over 4 MB can't be saved this way.");
         const where = folderId ? `${at(folderId, driveId)}:/${encodeURIComponent(name)}:` : `/me/drive/root:/${[drivePath(path ?? ""), encodeURIComponent(name)].filter(Boolean).join("/")}:`;
-        const saved = await graph.put(`${where}/content?@microsoft.graph.conflictBehavior=${keep ? "rename" : "replace"}`, body, text !== undefined ? "text/plain" : "application/octet-stream");
+        const saved = await graph.put(`${where}/content?@microsoft.graph.conflictBehavior=${replace ? "replace" : "rename"}`, body, text !== undefined ? "text/plain" : "application/octet-stream");
         return item(saved as unknown as DriveItem);
       })(),
   );

@@ -145,7 +145,10 @@ describe("Ambient's Microsoft 365 server", () => {
     expect(JSON.parse(text(await client.callTool({ name: "get_file", arguments: { id: "f1" } })))).toMatchObject({ name: "notes.md", text: "# Notes\nHi!\n" });
     expect(JSON.parse(text(await client.callTool({ name: "get_file", arguments: { id: "x1", driveId: "d-sp" } })))).toMatchObject({ name: "Offer.docx", download: "https://sp/download/x1?tempauth=abc" });
     expect(JSON.parse(text(await client.callTool({ name: "upload_file", arguments: { name: "notes new.md", path: "Documents", text: "# New" } })))).toMatchObject({ id: "f2", name: "notes new.md", in: "/Documents" });
-    expect(graphSeen.at(-1)).toMatchObject({ method: "PUT", path: "/me/drive/root:/Documents/notes%20new.md:/content?@microsoft.graph.conflictBehavior=replace" });
+    expect(graphSeen.at(-1)).toMatchObject({ method: "PUT", path: "/me/drive/root:/Documents/notes%20new.md:/content?@microsoft.graph.conflictBehavior=rename" });
+    // Overwriting only when asked.
+    await client.callTool({ name: "upload_file", arguments: { name: "notes new.md", path: "Documents", text: "# Newer", replace: true } });
+    expect(graphSeen.at(-1)!.path).toBe("/me/drive/root:/Documents/notes%20new.md:/content?@microsoft.graph.conflictBehavior=replace");
     expect(JSON.parse(text(await client.callTool({ name: "create_drive_folder", arguments: { name: "Leica", path: "Documents" } })))).toMatchObject({ id: "fo2", name: "Leica", folder: true });
     expect((await client.callTool({ name: "upload_file", arguments: { name: "x.txt" } })).isError).toBe(true);
     forbid = true;
