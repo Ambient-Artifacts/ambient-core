@@ -1573,7 +1573,8 @@ a bot's run ──▶ POST /v1/bot/mcp/:id (its run token) ──▶ the gateway
   calls, whose addresses come from the server's own headers.
 - **Tools only**, over Streamable HTTP: no resources or prompts, no server that only speaks the
   older SSE transport. Up to 200 tools per connection; a tool's description and schema are cut to
-  what a model should have to read. The key goes as `Authorization: Bearer`, or in another header
+  what a model should have to read (in a schema over 20,000 characters the descriptions get
+  shorter; its fields and types stay). The key goes as `Authorization: Bearer`, or in another header
   when the service wants one (`header`).
 - **A sign-in instead of a key.** A server that refuses without a key and offers OAuth the way MCP
   has it (protected-resource and authorization-server metadata, PKCE) is connected by signing in
