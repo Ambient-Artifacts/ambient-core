@@ -104,7 +104,8 @@ export const CATALOG: CatalogEntry[] = [
   r("gmail", "Gmail", "https://gmailmcp.googleapis.com/mcp/v1", "Read, search, draft and send email", "work", "google", "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.settings.basic"),
   r("googlecalendar", "Google Calendar", "https://calendarmcp.googleapis.com/mcp/v1", "Events, calendars and free times", "work", "google", "https://www.googleapis.com/auth/calendar"),
   // Ambient's own server over Microsoft Graph (microsoft-mcp.ts): Microsoft's sign-in, with Ambient's Microsoft app.
-  r("outlook", "Outlook", `${SELF}/v1/microsoft/mcp`, "Mail and calendar in Microsoft 365", "work", "microsoft", "offline_access User.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite"),
+  // Its id stays "outlook" (connections and the app's logo are keyed by it); since 2026-12-22 it has files too.
+  r("outlook", "Microsoft 365", `${SELF}/v1/microsoft/mcp`, "Outlook mail, calendar, OneDrive and SharePoint files", "work", "microsoft", "offline_access User.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite Files.ReadWrite.All"),
   r("googledrive", "Google Drive", "https://drivemcp.googleapis.com/mcp/v1", "Files, folders and comments", "work", "google", "https://www.googleapis.com/auth/drive"),
   e("notion", "Notion", "https://mcp.notion.com/mcp", "Read, search and write pages and databases", "work"),
   e("atlassian", "Jira and Confluence", "https://mcp.atlassian.com/v1/mcp", "Issues, sprints and wiki pages", "work"),

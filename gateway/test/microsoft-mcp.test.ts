@@ -50,7 +50,13 @@ beforeAll(async () => {
       if (url.pathname.startsWith("/v1.0/")) {
         const path = url.pathname.slice(5) + url.search;
         const auth = req.headers.authorization;
-        graphSeen.push({ method: req.method ?? "GET", path, auth, ...(raw ? { body: JSON.parse(raw) as unknown } : {}) });
+        let body: unknown = raw;
+        try {
+          body = raw ? (JSON.parse(raw) as unknown) : undefined;
+        } catch {
+          // A file's bytes, kept as text.
+        }
+        graphSeen.push({ method: req.method ?? "GET", path, auth, ...(body !== undefined ? { body } : {}) });
         if (!valid.has(auth?.slice(7) ?? "")) return json(401, { error: { code: "InvalidAuthenticationToken", message: "Access token has expired." } });
         if (forbid) return json(403, { error: { code: "ErrorAccessDenied", message: "Access is denied." } });
         if (url.pathname === "/v1.0/me") return json(200, { id: "u1", displayName: "Lena Vogel", mail: "lena@example.com", jobTitle: "COO" });
@@ -59,6 +65,17 @@ beforeAll(async () => {
         }
         if (url.pathname === "/v1.0/me/messages" && req.method === "POST") return json(201, { id: "d1", webLink: "https://outlook/d1" });
         if (url.pathname === "/v1.0/me/calendarView") return json(200, { value: [] });
+        // OneDrive and SharePoint files.
+        const doc = { id: "x1", name: "Offer.docx", size: 52000, file: { mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }, parentReference: { driveId: "d-sp", path: "/drives/d-sp/root:/Sales" }, webUrl: "https://sp/x1", lastModifiedDateTime: "2026-12-20T10:00:00Z", "@microsoft.graph.downloadUrl": "https://sp/download/x1?tempauth=abc" };
+        const notes = { id: "f1", name: "notes.md", size: 12, file: { mimeType: "text/markdown" }, parentReference: { driveId: "d-me", path: "/drive/root:" }, webUrl: "https://od/f1" };
+        if (url.pathname === "/v1.0/search/query" && req.method === "POST") return json(200, { value: [{ hitsContainers: [{ hits: [{ summary: "the <c0>offer</c0> for Leica", resource: doc }] }] }] });
+        if (url.pathname === "/v1.0/me/drive/root/children" && req.method === "GET") return json(200, { value: [{ id: "fo1", name: "Documents", folder: { childCount: 3 }, parentReference: { driveId: "d-me", path: "/drive/root:" } }, notes] });
+        if (url.pathname === "/v1.0/me/drive/root:/Documents/Offers:/children" && req.method === "GET") return json(200, { value: [] });
+        if (url.pathname === "/v1.0/me/drive/items/f1") return json(200, notes);
+        if (url.pathname === "/v1.0/me/drive/items/f1/content") return res.writeHead(200, { "content-type": "text/markdown", "content-length": "12" }).end("# Notes\nHi!\n");
+        if (url.pathname === "/v1.0/drives/d-sp/items/x1") return json(200, doc);
+        if (url.pathname === "/v1.0/me/drive/root:/Documents/notes%20new.md:/content" && req.method === "PUT") return json(201, { id: "f2", name: "notes new.md", size: raw.length, file: { mimeType: "text/markdown" }, parentReference: { driveId: "d-me", path: "/drive/root:/Documents" } });
+        if (url.pathname === "/v1.0/me/drive/root:/Documents:/children" && req.method === "POST") return json(201, { id: "fo2", name: (JSON.parse(raw) as { name: string }).name, folder: { childCount: 0 }, parentReference: { driveId: "d-me", path: "/drive/root:/Documents" } });
         if (url.pathname === "/v1.0/me/mailFolders" && req.method === "GET") return json(200, { value: [{ id: "f-inbox", displayName: "Inbox", childFolderCount: 1, unreadItemCount: 3, totalItemCount: 40 }] });
         if (url.pathname === "/v1.0/me/mailFolders/inbox/childFolders" && req.method === "POST") return json(201, { id: "f-offers", displayName: (JSON.parse(raw) as { displayName: string }).displayName });
         const move = /^\/v1\.0\/me\/messages\/([^/]+)\/move$/.exec(url.pathname);
@@ -103,7 +120,7 @@ describe("Ambient's Microsoft 365 server", () => {
     valid.add("t-direct");
     const client = await direct("t-direct");
     const tools = (await client.listTools()).tools.map((t) => t.name);
-    expect(tools).toEqual(["get_me", "search_mail", "get_message", "get_thread", "create_draft", "reply_draft", "send_draft", "list_folders", "create_folder", "move_messages", "update_message", "list_events", "free_busy", "create_event", "update_event", "cancel_event"]);
+    expect(tools).toEqual(["get_me", "search_mail", "get_message", "get_thread", "create_draft", "reply_draft", "send_draft", "list_folders", "create_folder", "move_messages", "update_message", "list_events", "free_busy", "create_event", "update_event", "cancel_event", "search_files", "list_files", "get_file", "upload_file", "create_drive_folder"]);
     const found = JSON.parse(text(await client.callTool({ name: "search_mail", arguments: { query: "offer", top: 5 } }))) as Record<string, unknown>[];
     expect(found[0]).toMatchObject({ id: "m1", subject: "Offer", from: "Max <max@example.com>", unread: true, preview: "Here's the offer" });
     const search = graphSeen.findLast((g) => g.path.startsWith("/me/messages?"))!;
@@ -121,11 +138,21 @@ describe("Ambient's Microsoft 365 server", () => {
     expect(graphSeen.find((g) => g.path === "/me/messages/m1/move")).toMatchObject({ body: { destinationId: "f-offers" } });
     expect(text(await client.callTool({ name: "update_message", arguments: { id: "m1-moved", read: true, categories: ["Offer"] } }))).toBe("Updated.");
     expect(graphSeen.at(-1)).toMatchObject({ method: "PATCH", path: "/me/messages/m1-moved", body: { isRead: true, categories: ["Offer"] } });
+    // Files: search across OneDrive and SharePoint, list by path, read a text file, a Word file as a link, save, make a folder.
+    expect(JSON.parse(text(await client.callTool({ name: "search_files", arguments: { query: "offer" } })))).toEqual([{ id: "x1", driveId: "d-sp", name: "Offer.docx", size: 52000, type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", in: "/Sales", modified: "2026-12-20T10:00:00Z", link: "https://sp/x1", match: "the offer for Leica" }]);
+    expect((JSON.parse(text(await client.callTool({ name: "list_files", arguments: {} }))) as { name: string }[]).map((f) => f.name)).toEqual(["Documents", "notes.md"]);
+    expect(JSON.parse(text(await client.callTool({ name: "list_files", arguments: { path: "Documents/Offers" } })))).toEqual([]);
+    expect(JSON.parse(text(await client.callTool({ name: "get_file", arguments: { id: "f1" } })))).toMatchObject({ name: "notes.md", text: "# Notes\nHi!\n" });
+    expect(JSON.parse(text(await client.callTool({ name: "get_file", arguments: { id: "x1", driveId: "d-sp" } })))).toMatchObject({ name: "Offer.docx", download: "https://sp/download/x1?tempauth=abc" });
+    expect(JSON.parse(text(await client.callTool({ name: "upload_file", arguments: { name: "notes new.md", path: "Documents", text: "# New" } })))).toMatchObject({ id: "f2", name: "notes new.md", in: "/Documents" });
+    expect(graphSeen.at(-1)).toMatchObject({ method: "PUT", path: "/me/drive/root:/Documents/notes%20new.md:/content?@microsoft.graph.conflictBehavior=replace" });
+    expect(JSON.parse(text(await client.callTool({ name: "create_drive_folder", arguments: { name: "Leica", path: "Documents" } })))).toMatchObject({ id: "fo2", name: "Leica", folder: true });
+    expect((await client.callTool({ name: "upload_file", arguments: { name: "x.txt" } })).isError).toBe(true);
     forbid = true;
     const refused = await client.callTool({ name: "get_me", arguments: {} });
     forbid = false;
     expect(refused.isError).toBe(true);
-    expect(text(refused)).toContain("admin may need to allow Ambient's app");
+    expect(text(refused)).toContain("signs in again under Connections");
     await client.close();
   });
 });
@@ -147,7 +174,7 @@ describe("the Outlook connection", () => {
     const link = new URL(String((out.json.signIn as { url: string }).url));
     expect(`${link.origin}${link.pathname}`).toBe(`${base}/common/oauth2/v2.0/authorize`);
     expect(link.searchParams.get("client_id")).toBe("ambient-ms");
-    expect(link.searchParams.get("scope")).toBe("offline_access User.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite");
+    expect(link.searchParams.get("scope")).toBe("offline_access User.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite Files.ReadWrite.All");
     expect(link.searchParams.get("prompt")).toBe("select_account");
     expect(link.searchParams.has("resource")).toBe(false);
     expect(JSON.stringify(out.json)).not.toContain("ms-s3cret");
@@ -161,7 +188,7 @@ describe("the Outlook connection", () => {
     const id = (await services()).find((x) => x.id === "outlook")!.connection!.id;
 
     const [checked] = (await call("POST", "/v1/app/mcp-connections/check", { id })).json.checks as { ok: boolean; probe: string; tools: number }[];
-    expect(checked).toMatchObject({ ok: true, probe: "get_me", tools: 16 });
+    expect(checked).toMatchObject({ ok: true, probe: "get_me", tools: 21 });
     expect(graphSeen.at(-1)).toMatchObject({ path: "/me?$select=displayName,mail,userPrincipalName,jobTitle", auth: `Bearer graph-${issued}` });
 
     // The token ran out: Ambient's server answers 401, the gateway renews the sign-in with the app, and the check passes.
@@ -181,12 +208,12 @@ describe("the Outlook connection", () => {
     // As kept before the deploy: without the folder tools.
     const kept = await mcp.read(owner, id);
     await mcp.write(owner, { ...kept, tools: kept.tools.filter((t) => !["list_folders", "create_folder", "move_messages", "update_message"].includes(t.name)) });
-    expect((await mcp.granted(owner, id, { amb: true }))!.tools).toHaveLength(12);
+    expect((await mcp.granted(owner, id, { amb: true }))!.tools).toHaveLength(17);
     // The gateway restarted after that: the next use asks the server again, and keeps what it said.
     mcp.startedAt = Date.now() + 1000;
     try {
       expect((await mcp.granted(owner, id, { amb: true }))!.tools.map((t) => t.name)).toContain("move_messages");
-      expect((await mcp.read(owner, id)).tools).toHaveLength(16);
+      expect((await mcp.read(owner, id)).tools).toHaveLength(21);
     } finally {
       mcp.startedAt = 0;
     }
