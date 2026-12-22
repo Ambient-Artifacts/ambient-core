@@ -1,5 +1,5 @@
 // Ambient's own MCP server for Microsoft 365 (docs/bots.md, "MCP connections"): Outlook mail (and
-// its folders) and calendar over Microsoft Graph, for the services Microsoft offers no MCP server of its own for
+// its folders), calendar, and files (OneDrive, and SharePoint files the person can open) over Graph, for the services Microsoft offers no MCP server of its own for
 // that a company can use (its Mail and Calendar servers want a Copilot licence, 2026-12).
 //
 //   a bot's call ──▶ the gateway's relay (McpConnections, the person's Microsoft sign-in with
@@ -21,7 +21,10 @@ export const MICROSOFT_MCP_PATH = "/v1/microsoft/mcp";
 const GRAPH = "https://graph.microsoft.com/v1.0";
 const AUTHORITY = "https://login.microsoftonline.com/common/v2.0";
 /** The delegated permissions the catalogue asks for (mcp-catalog.ts), as Microsoft names them. */
-export const MICROSOFT_SCOPES = ["offline_access", "User.Read", "Mail.ReadWrite", "Mail.Send", "Calendars.ReadWrite"];
+export const MICROSOFT_SCOPES = ["offline_access", "User.Read", "Mail.ReadWrite", "Mail.Send", "Calendars.ReadWrite", "Files.ReadWrite.All"];
+/** Files read into a tool result as text, at most (bigger or binary ones come as a download link). */
+const FILE_TEXT_MAX = 200_000;
+const TEXT_TYPES = /^(text\/|application\/(json|xml|csv|x-yaml|yaml|javascript))/;
 const TEXT_MAX = 20_000;
 const SELECT_MAIL = "id,subject,from,toRecipients,ccRecipients,receivedDateTime,bodyPreview,conversationId,isRead,hasAttachments,webLink,parentFolderId,categories";
 const SELECT_EVENT = "id,subject,start,end,location,attendees,organizer,isOnlineMeeting,onlineMeeting,bodyPreview,isCancelled,webLink";
@@ -69,6 +72,32 @@ class Graph {
       throw new GraphFailure(res.status, message || `Microsoft answered ${res.status}.`);
     }
     return (text ? JSON.parse(text) : {}) as T;
+  }
+
+  /** A file's bytes (Graph answers with a redirect to the storage, which carries no token). */
+  async bytes(path: string, max: number): Promise<{ type: string; data: Buffer } | null> {
+    const res = await this.o.fetchImpl(`${this.o.base}${path}`, { headers: { authorization: `Bearer ${this.token}` }, signal: AbortSignal.timeout(60_000) });
+    if (!res.ok) throw new GraphFailure(res.status, `Microsoft answered ${res.status} for the file's content.`);
+    const length = Number(res.headers.get("content-length") ?? "0");
+    if (length > max) return null;
+    const data = Buffer.from(await res.arrayBuffer());
+    return data.length > max ? null : { type: res.headers.get("content-type") ?? "", data };
+  }
+
+  /** Uploads a small file (up to 4 MB, Graph's limit for a single request). */
+  async put(path: string, body: Buffer, type: string): Promise<Record<string, unknown>> {
+    const res = await this.o.fetchImpl(`${this.o.base}${path}`, { method: "PUT", headers: { authorization: `Bearer ${this.token}`, "content-type": type }, body: new Uint8Array(body), signal: AbortSignal.timeout(120_000) });
+    const text = await res.text();
+    if (!res.ok) {
+      let message = text.slice(0, 300);
+      try {
+        message = (JSON.parse(text) as { error?: { message?: string } }).error?.message ?? message;
+      } catch {
+        // Kept as Graph sent it.
+      }
+      throw new GraphFailure(res.status, message);
+    }
+    return text ? (JSON.parse(text) as Record<string, unknown>) : {};
   }
 }
 
@@ -125,7 +154,7 @@ function server(graph: Graph): McpServer {
       return ok(await fn());
     } catch (err) {
       const e = err as GraphFailure;
-      return { content: [{ type: "text" as const, text: e.status === 403 ? `Microsoft refused it: ${e.message} (the company's admin may need to allow Ambient's app this permission).` : `Microsoft: ${e.message}` }], isError: true };
+      return { content: [{ type: "text" as const, text: e.status === 403 ? `Microsoft refused it: ${e.message} (a connection made before Ambient asked for this permission signs in again under Connections; in a company, its admin may need to allow it first).` : `Microsoft: ${e.message}` }], isError: true };
     }
   };
   const read = { readOnlyHint: true, destructiveHint: false, openWorldHint: true };
@@ -320,6 +349,85 @@ function server(graph: Graph): McpServer {
       await graph.call("POST", `/me/events/${encodeURIComponent(id)}/cancel`, { comment: comment ?? "" });
       return "Cancelled.";
     })(),
+  );
+
+  // ---- files: OneDrive, and SharePoint files the person can open ----
+
+  type DriveItem = { id: string; name: string; size?: number; webUrl?: string; lastModifiedDateTime?: string; folder?: { childCount?: number }; file?: { mimeType?: string }; parentReference?: { driveId?: string; path?: string }; lastModifiedBy?: { user?: { displayName?: string } }; "@microsoft.graph.downloadUrl"?: string };
+  const item = (i: DriveItem) => ({
+    id: i.id,
+    driveId: i.parentReference?.driveId,
+    name: i.name,
+    ...(i.folder ? { folder: true, items: i.folder.childCount } : { size: i.size, type: i.file?.mimeType }),
+    ...(i.parentReference?.path ? { in: i.parentReference.path.replace(/^\/drives?(\/[^/]+)?\/root:?/, "") || "/" } : {}),
+    modified: i.lastModifiedDateTime,
+    ...(i.lastModifiedBy?.user?.displayName ? { by: i.lastModifiedBy.user.displayName } : {}),
+    link: i.webUrl,
+  });
+  /** An item by its id, in the person's OneDrive or in another drive (a SharePoint library, a shared folder). */
+  const at = (id: string, driveId?: string) => (driveId ? `/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(id)}` : `/me/drive/items/${encodeURIComponent(id)}`);
+  const drivePath = (path: string) => path.split("/").filter(Boolean).map(encodeURIComponent).join("/");
+
+  s.registerTool(
+    "search_files",
+    { title: "Search files", description: "Finds files and folders by name and content across the user's OneDrive, files shared with them, and SharePoint sites they can open. Gives ids (with driveId) for get_file and list_files.", inputSchema: { query: z.string().min(1).max(500), top: z.number().int().min(1).max(50).optional() }, annotations: read },
+    ({ query, top }) =>
+      run(async () => {
+        const out = await graph.call<{ value?: { hitsContainers?: { hits?: { summary?: string; resource: DriveItem }[] }[] }[] }>("POST", "/search/query", { requests: [{ entityTypes: ["driveItem"], query: { queryString: query }, from: 0, size: top ?? 15 }] });
+        return (out.value?.[0]?.hitsContainers?.[0]?.hits ?? []).map((h) => ({ ...item(h.resource), ...(h.summary ? { match: h.summary.replace(/<[^>]+>/g, "") } : {}) }));
+      })(),
+  );
+
+  s.registerTool(
+    "list_files",
+    { title: "List a folder", description: "What's in a folder: the user's OneDrive root when nothing is given, a path in their OneDrive (Documents/Offers), or a folder's id (with driveId for a SharePoint library or shared folder).", inputSchema: { path: z.string().max(1000).optional(), id: z.string().max(500).optional(), driveId: z.string().max(500).optional() }, annotations: read },
+    ({ path, id, driveId }) =>
+      run(async () => {
+        const base = id ? `${at(id, driveId)}/children` : path && drivePath(path) ? `/me/drive/root:/${drivePath(path)}:/children` : "/me/drive/root/children";
+        const out = await graph.call<{ value: DriveItem[] }>("GET", `${base}?$top=200`);
+        return out.value.map(item);
+      })(),
+  );
+
+  s.registerTool(
+    "get_file",
+    { title: "Read a file", description: "A file's details, and its text when it's a text file (txt, md, csv, json…) up to 200 KB. Other files (Word, Excel, PDF, images) come with a download link good for about an hour, to fetch and open with your own tools.", inputSchema: { id: z.string().min(1).max(500), driveId: z.string().max(500).optional() }, annotations: read },
+    ({ id, driveId }) =>
+      run(async () => {
+        const i = await graph.call<DriveItem>("GET", at(id, driveId));
+        if (i.folder) return { ...item(i), note: "A folder: list_files shows what's in it." };
+        const type = i.file?.mimeType ?? "";
+        const textish = TEXT_TYPES.test(type) || /\.(txt|md|csv|tsv|json|xml|ya?ml|log|html?)$/i.test(i.name);
+        if (textish && (i.size ?? 0) <= FILE_TEXT_MAX) {
+          const got = await graph.bytes(`${at(id, driveId)}/content`, FILE_TEXT_MAX);
+          if (got) return { ...item(i), text: got.data.toString("utf8") };
+        }
+        return { ...item(i), download: i["@microsoft.graph.downloadUrl"] };
+      })(),
+  );
+
+  s.registerTool(
+    "upload_file",
+    { title: "Save a file", description: "Saves a file (up to 4 MB) at a path in the user's OneDrive, or in a folder by its id (with driveId for SharePoint). Text as is, or other files as base64. An existing file of that name is kept, and the new one gets a new name; replace: true overwrites it instead (only when the user asked for that).", inputSchema: { name: z.string().min(1).max(255), path: z.string().max(1000).optional().describe("Folder path in OneDrive, e.g. Documents/Offers; the root when left out"), folderId: z.string().max(500).optional(), driveId: z.string().max(500).optional(), text: z.string().max(4_000_000).optional(), base64: z.string().max(5_600_000).optional(), replace: z.boolean().optional() }, annotations: write },
+    ({ name, path, folderId, driveId, text, base64, replace }) =>
+      run(async () => {
+        if ((text === undefined) === (base64 === undefined)) throw new GraphFailure(400, "Give the file as text or as base64, one of them.");
+        const body = text !== undefined ? Buffer.from(text, "utf8") : Buffer.from(base64!, "base64");
+        if (body.length > 4 * 1024 * 1024) throw new GraphFailure(400, "Files over 4 MB can't be saved this way.");
+        const where = folderId ? `${at(folderId, driveId)}:/${encodeURIComponent(name)}:` : `/me/drive/root:/${[drivePath(path ?? ""), encodeURIComponent(name)].filter(Boolean).join("/")}:`;
+        const saved = await graph.put(`${where}/content?@microsoft.graph.conflictBehavior=${replace ? "replace" : "rename"}`, body, text !== undefined ? "text/plain" : "application/octet-stream");
+        return item(saved as unknown as DriveItem);
+      })(),
+  );
+
+  s.registerTool(
+    "create_drive_folder",
+    { title: "Create a folder in OneDrive", description: "A new folder at a path in the user's OneDrive, or inside a folder by its id (with driveId for SharePoint). An existing folder of that name is kept, and the new one gets a new name.", inputSchema: { name: z.string().min(1).max(255), path: z.string().max(1000).optional(), parentId: z.string().max(500).optional(), driveId: z.string().max(500).optional() }, annotations: write },
+    ({ name, path, parentId, driveId }) =>
+      run(async () => {
+        const base = parentId ? `${at(parentId, driveId)}/children` : path && drivePath(path) ? `/me/drive/root:/${drivePath(path)}:/children` : "/me/drive/root/children";
+        return item(await graph.call<DriveItem>("POST", base, { name, folder: {}, "@microsoft.graph.conflictBehavior": "rename" }));
+      })(),
   );
 
   return s;
