@@ -20,6 +20,7 @@ import { sha256Hex } from "../crypto.ts";
 import type { Team } from "../directory.ts";
 import type { Notifier, PushMessage } from "../push.ts";
 import { botThreadPush } from "../channels/channel.ts";
+import { sessionFits, type SessionTools, type ToolShapes } from "../bots/session-tools.ts";
 import type { Owner, RoutineKeys } from "./keys.ts";
 import type { CodeHasher } from "../auth/codes.ts";
 import type { Author, BotFolder } from "../bots/folder.ts";
@@ -32,6 +33,8 @@ export const RUN_TOKEN_PREFIX = "ambient_run_";
 const KEEP_RESULT_CHARS = 400;
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no 0/O/1/I
 const CODE_TTL_MS = 30 * 60_000;
+/** How long a run's start waits for its connections' tools (the computer gives up after 30 s). */
+const TOOL_SHAPES_MS = 8_000;
 const SUMMARY_MAX = 4_000;
 /** A computer that hasn't checked in for this long is shown as offline. */
 const OFFLINE_AFTER_MS = 5 * 60_000;
@@ -504,6 +507,11 @@ export class RoutineService {
   private runLanes = new Map<string, { owner: Owner; routineId: string; lane: string; place?: { label: string; url?: string } }>();
   /** The MCP servers a bot was given (bots/mcp-connections.ts): the name its tools carry and its address at the gateway. */
   mcpFor?: (owner: Owner, routineId: string) => Promise<{ name: string; path: string }[]>;
+  /** The shape of a bot's tools from its connections, and which shape its sessions know (bots/session-tools.ts). */
+  toolShapesFor?: (owner: Owner, routineId: string) => Promise<ToolShapes>;
+  sessionTools?: SessionTools;
+  /** The tools a running run's session will know: kept for the session it ends with. */
+  private runTools = new Map<string, ToolShapes>();
   /** A bot said something at the end of a run (its result): Slack answers the thread that asked. */
   onBotSaid?: (owner: Owner, routineId: string, text: string, final: boolean, runId: string) => void;
   /** A bot's run starts (its id and its token's hash): the Slack messages waiting are its to answer. */
@@ -1367,8 +1375,14 @@ export class RoutineService {
     }
     let prompt = await this.d.keys.open(owner, "routine:prompt", r.promptIv, r.promptCt);
     let workspace: { system: string; skills: { path: string; content: string }[]; memory: string } | undefined;
+    let previous = (out as unknown as { previous: { session: string | null; startedAt: number | null; finishedAt: number | null } | null }).previous;
+    // A session whose tools have changed since isn't resumed: it would go on calling them the old way.
+    const outdated = r.bot && r.bot.runtime !== "codex" ? await this.outdatedSession(owner, r.id, String(out.runId), resume ? resume.sessionId : (previous?.session ?? null)) : false;
+    if (outdated) {
+      if (resume) resume = { ...resume, sessionId: null };
+      if (previous) previous = { ...previous, session: null };
+    }
     if (r.bot && this.d.folder) {
-      const previous = (out as unknown as { previous: { session: string | null; startedAt: number | null; finishedAt: number | null } | null }).previous;
       const pendingId = (out.resume as { id?: string } | null)?.id ? String((out.resume as { id: string }).id) : null;
       const thread = await this.threadSince(owner, r.id, previous?.startedAt ?? 0, pendingId);
       const github = this.githubFor ? await this.githubFor(owner, r.id).catch(() => null) : null;
@@ -1380,6 +1394,7 @@ export class RoutineService {
       resume = woken.resume;
       workspace = woken.workspace;
     }
+    if (outdated) prompt += "\n\nThe tools of your connections may have changed since your last run, so this is a new session. What failed with them before may work now: try it again before you say it doesn't.";
     const mcp = r.bot && this.mcpFor ? await this.mcpFor(owner, r.id).catch((err: Error) => (console.warn(`[mcp] a run's connections weren't read: ${err.message}`), [])) : [];
     return {
       run: { id: String(out.runId), trigger: out.trigger },
@@ -1391,6 +1406,31 @@ export class RoutineService {
       ...(mcp.length ? { mcp } : {}),
       ...(workspace ? { workspace } : {}),
     };
+  }
+
+  /**
+   * Whether the session a run would resume knows a connection's tool by an older shape. Notes what
+   * the run's session will know when it ends. When the tools can't be had in time, the session is
+   * resumed as before and nothing is noted.
+   */
+  private async outdatedSession(owner: Owner, routineId: string, runId: string, session: string | null): Promise<boolean> {
+    if (!this.toolShapesFor || !this.sessionTools) return false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const late = new Promise<null>((done) => (timer = setTimeout(() => done(null), TOOL_SHAPES_MS)));
+      const now = await Promise.race([this.toolShapesFor(owner, routineId), late]);
+      if (!now) return false;
+      const known = session ? await this.sessionTools.of(owner, routineId, session) : null;
+      const outdated = Boolean(session) && !sessionFits(known, now);
+      // Resumed: a tool stays as the session first saw it, also one it doesn't have right now.
+      this.runTools.set(runId, session && !outdated ? { ...now, ...known } : now);
+      return outdated;
+    } catch (err) {
+      console.warn(`[mcp] a run's tools weren't compared: ${(err as Error).message}`);
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** What the owner and Amb wrote in a bot's thread since `after` (a fresh run's wake-up), oldest first. */
@@ -1453,6 +1493,12 @@ export class RoutineService {
     if (lane) {
       this.runLanes.delete(runId);
       if ((sessionId || lost) && this.botLanes) await this.botLanes.put(lane.owner, lane.routineId, lane.lane, { session: sessionId, seen: this.now() }).catch((err: Error) => console.warn(`[bots] a thread's session wasn't kept: ${err.message}`));
+    }
+    // The tools its session knows now. A gateway restarted in between doesn't say: that session isn't resumed.
+    const tools = this.runTools.get(runId);
+    this.runTools.delete(runId);
+    if (who.bot && tools && sessionId && Object.keys(tools).length && this.sessionTools) {
+      await this.sessionTools.keep(owner, String((who as unknown as { routineId: string }).routineId), sessionId, tools).catch((err: Error) => console.warn(`[mcp] a session's tools weren't kept: ${err.message}`));
     }
     // A bot's handoff and memory for its next run (docs/bots.md, "How a bot wakes up").
     if (who.bot && this.d.folder) {

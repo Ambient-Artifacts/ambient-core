@@ -11,6 +11,7 @@
 // team's), a version per change with who made it and why, so undo is restoring a version. Code
 // here decides how a bot wakes up: continue its session, or start fresh with its handoffs.
 import { api, type Control } from "../control.ts";
+import { SESSION_TOOLS } from "./session-tools.ts";
 import type { Owner, RoutineKeys } from "../routines/keys.ts";
 import { githubInstructions, type WatchMode } from "./github.ts";
 
@@ -402,7 +403,7 @@ export class BotFolder {
 
   /** A bot is deleted: its files and handoffs go too. */
   async removeAll(owner: Owner, routineId: string): Promise<void> {
-    for (const kind of [FILE, HANDOFF]) {
+    for (const kind of [FILE, HANDOFF, SESSION_TOOLS]) {
       for (let i = 0; i < 50; i++) {
         const out = await this.d.control.m(api.records.removeAll, { ...ownerArgs(owner), kind, prefix: `${routineId}/` });
         if (!out.removed) break;
