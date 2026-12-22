@@ -82,10 +82,48 @@ export class McpConnectionError extends Error {
   }
 }
 
+/** Keywords whose value is data, not a schema: a "description" in there is somebody's value. */
+const SCHEMA_DATA = new Set(["const", "default", "enum", "examples"]);
+/** Keywords whose value names schemas: a key in there is a name, whatever it's called. */
+const SCHEMA_MAPS = new Set(["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"]);
+
+/** A schema with its descriptions cut to `max` characters (0: without them); what it accepts stays the same. */
+function cutDescriptions(node: unknown, max: number): unknown {
+  if (Array.isArray(node)) return node.map((x) => cutDescriptions(x, max));
+  if (!node || typeof node !== "object") return node;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(node)) {
+    if (SCHEMA_DATA.has(k)) out[k] = v;
+    else if (SCHEMA_MAPS.has(k) && v && typeof v === "object") out[k] = Object.fromEntries(Object.entries(v).map(([name, x]) => [name, cutDescriptions(x, max)]));
+    else if (k === "description" && typeof v === "string") {
+      if (max) out[k] = v.length > max ? `${v.slice(0, max - 1)}…` : v;
+    } else out[k] = cutDescriptions(v, max);
+  }
+  return out;
+}
+
+/**
+ * A tool's schema within SCHEMA_MAX. The words go first, never the shape: without the fields and
+ * their types a model sends lists as text, and the service refuses the call (Google Analytics'
+ * run_report, 27,000 characters, most of them descriptions). Only a schema whose bare shape is
+ * still too long is cut to its top-level fields and their types.
+ */
+export function fitSchema(schema: Record<string, unknown>): Record<string, unknown> {
+  const fits = (x: unknown) => JSON.stringify(x).length <= SCHEMA_MAX;
+  if (fits(schema)) return schema;
+  for (const max of [300, 120, 0]) {
+    const cut = cutDescriptions(schema, max) as Record<string, unknown>;
+    if (fits(cut)) return cut;
+  }
+  const properties = Object.fromEntries(Object.entries((schema.properties ?? {}) as Record<string, { type?: unknown }>).map(([name, p]) => [name, p?.type ? { type: p.type } : {}]));
+  const flat = { type: "object", properties, ...(Array.isArray(schema.required) ? { required: schema.required } : {}) };
+  return fits(flat) ? flat : { type: "object" };
+}
+
 export interface McpTool {
   name: string;
   description: string;
-  /** The tool's JSON Schema for its arguments, as the server gave it. */
+  /** The tool's JSON Schema for its arguments, as the server gave it (a very long one with shorter descriptions, fitSchema). */
   inputSchema: Record<string, unknown>;
 }
 
@@ -550,11 +588,10 @@ export class McpConnections {
     try {
       const out = await client.listTools(undefined, { timeout: CONNECT_TIMEOUT_MS });
       return out.tools.slice(0, TOOLS_MAX).map((t) => {
-        const schema = JSON.stringify(t.inputSchema ?? {});
         return {
           name: t.name,
           description: (t.description ?? "").slice(0, DESCRIPTION_MAX),
-          inputSchema: schema.length > SCHEMA_MAX ? { type: "object" } : (t.inputSchema as Record<string, unknown>),
+          inputSchema: fitSchema((t.inputSchema ?? {}) as Record<string, unknown>),
         };
       });
     } catch (err) {

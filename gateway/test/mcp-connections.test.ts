@@ -11,7 +11,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { McpError } from "@modelcontextprotocol/sdk/types.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
-import { slugOf } from "../src/bots/mcp-connections.ts";
+import { fitSchema, slugOf } from "../src/bots/mcp-connections.ts";
 import { CATALOG, CATEGORIES } from "../src/bots/mcp-catalog.ts";
 import { appCall, mcpClient, signIn, startStack, text, type AppSession, type Stack } from "./helpers.ts";
 
@@ -872,5 +872,40 @@ describe("paused services", () => {
 
   it("RevenueCat is reached with an API key, and says where to make it", () => {
     expect(CATALOG.find((x) => x.id === "revenuecat")).toMatchObject({ signIn: "key", key: { url: "https://app.revenuecat.com/projects" } });
+  });
+});
+
+describe("a tool with a very long schema (Google Analytics' run_report)", () => {
+  const long = "What this field is for, at length. ".repeat(60);
+  const field = (i: number) => [`field${i}`, { type: "string", description: long }] as const;
+  const report = {
+    type: "object",
+    $defs: { DateRange: { type: "object", description: long, properties: { startDate: { type: "string", description: long }, endDate: { type: "string" } } } },
+    properties: {
+      dateRanges: { type: "array", items: { $ref: "#/$defs/DateRange" }, description: long },
+      // A field that is itself called "description", and a default that has one: neither is prose.
+      description: { type: "string", default: { description: long.slice(0, 400) } },
+      ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => field(i))),
+    },
+    required: ["dateRanges"],
+  };
+
+  it("keeps every field and type, and shortens only the descriptions", () => {
+    expect(JSON.stringify(report).length).toBeGreaterThan(20_000);
+    const out = fitSchema(report) as typeof report;
+    expect(JSON.stringify(out).length).toBeLessThanOrEqual(20_000);
+    expect(out.properties.dateRanges).toMatchObject({ type: "array", items: { $ref: "#/$defs/DateRange" } });
+    expect(out.properties.dateRanges.description.length).toBeLessThanOrEqual(300);
+    expect(Object.keys(out.properties)).toEqual(Object.keys(report.properties));
+    expect(Object.keys(out.$defs.DateRange.properties)).toEqual(["startDate", "endDate"]);
+    expect(out.properties.description).toEqual(report.properties.description);
+    expect(out.required).toEqual(["dateRanges"]);
+  });
+
+  it("leaves a schema that fits as it is, and keeps the top-level types of one that never will", () => {
+    const small = { type: "object", properties: { title: { type: "string", description: long } } };
+    expect(fitSchema(small)).toBe(small);
+    const huge = { type: "object", properties: { rows: { type: "array", items: { enum: Array.from({ length: 5_000 }, (_, i) => `value-${i}`) } } }, required: ["rows"] };
+    expect(fitSchema(huge)).toEqual({ type: "object", properties: { rows: { type: "array" } }, required: ["rows"] });
   });
 });
