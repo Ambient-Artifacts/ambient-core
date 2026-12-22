@@ -1355,7 +1355,7 @@ registration and a free Azure Bot (F0) in the company's Azure subscription
 - **A bot's app, one call.** `POST /v1/app/routines/:id/teams` → `{ "url", "chatUrl", "installer",
   "installed" }`, as that admin: the app registration (`<name> (Ambient bot)`, `AzureADMyOrg`), a
   secret (two years), its service principal; the Azure Bot (`ambient-<name>-<hex>`, `SingleTenant`,
-  its endpoint `/v1/hooks/teams/<hook>`, its `iconUrl` `/v1/teams/icon/<signed>.png?v=<hash>`; asked again a few times while the new registration reaches
+  its endpoint `/v1/hooks/teams/<hook>`, its `iconUrl` `/v1/teams/icon/<signed>/<hash>.png` (Azure wants a link ending in .png; the earlier `<signed>.png?v=<hash>` links still serve); asked again a few times while the new registration reaches
   Azure) with the Teams channel on; the app package (manifest 1.25 with `supportsChannelFeatures: "tier1"`, which Teams requires since 2026, the bot's 192 px face and a
   32 px outline) into the company's Teams app catalog. Each step is kept as it's done, so asking
   again after a failure goes on where it stopped; a refusal names the role the admin lacks. `url`
@@ -1615,7 +1615,11 @@ a bot's run ──▶ POST /v1/bot/mcp/:id (its run token) ──▶ the gateway
   asked for again on its first use after the gateway starts (a deploy can bring new ones) and
   once a day. Other services that want
   an app registered by hand and take no personal token (Asana, HubSpot, Slack, Box) aren't
-  there. A connection remembers its entry (`catalog`),
+  there. Services whose sign-in refuses Ambient today stay in the catalogue but aren't offered
+  (`PAUSED` in mcp-catalog.ts: Figma, Dropbox, Intercom, Square, Vercel, Canva, Shortcut, Cal.com);
+  connections made before stay. RevenueCat takes an API v2 secret key. `ops/check-connections.ts`
+  tries every entry up to its sign-in page, with no account (`--only`, `--json`, `--origin`), and
+  fails when an offered one fails or a paused one works again. A connection remembers its entry (`catalog`),
   which is how the app finds its logo; the app holds the logos, by id. Asking for a service that's
   connected gives that connection back, never a second one.
 - **Clients with a secret.** Most services take Ambient as a client without a secret. Where the
@@ -1641,11 +1645,17 @@ The app's API (with `?team=<slug>` for a team's):
 - `GET /v1/mcp/connected?code=…&state=…` → the page the service sends the person back to; it opens
   `ambient://connections`.
 - `POST /v1/app/mcp-connections/:id/refresh` → asks for the tools again.
+- `POST /v1/app/mcp-connections/check` with `{}` (every connection) or `{ id }` → `{ "checks": [{ id,
+  name, catalog, ok, failed?: "sign-in" | "tools" | "probe" | "call", error?, tools, added, removed,
+  probe, ms }] }`: whether each works without changing anything at the service: its sign-in
+  (renewed when it ran out), its tools (and which came or went; they're kept, as refresh does) and,
+  where Ambient knows one (`PROBES`: Gmail, Outlook, Notion, Linear, GitHub, Context7, DeepWiki), one
+  call that only reads, made the way a run makes it.
 - `DELETE /v1/app/mcp-connections/:id` → 204.
 - `PUT /v1/app/mcp-connections/:id/grants` with `{ bot, on }` or `{ amb: true, on }` → `{ "connection" }`.
 
 MCP tools: `mcp_connections` (the list; `services`, `add` by `service` or by address, `remove`,
-`refresh`, `sign_in`) and `grant_mcp_connection`
+`refresh`, `check` (an id or `all`), `sign_in`) and `grant_mcp_connection`
 (`connection`, `bot` or `amb`, `on`), for the person's AI and for Amb, only when they ask.
 
 ## Automations
