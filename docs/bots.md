@@ -1617,7 +1617,8 @@ a bot's run ──▶ POST /v1/bot/mcp/:id (its run token) ──▶ the gateway
   link), upload_file (up to 4 MB; keeps an existing file and saves under a new name unless asked to replace) and create_drive_folder; the catalogue calls it "Microsoft 365",
   its id stays `outlook`. A connection's tools are kept with it and
   asked for again on its first use after the gateway starts (a deploy can bring new ones) and
-  once a day. Other services that want
+  once a day; when the service doesn't answer, the kept ones are used and it's asked again after
+  10 minutes. Other services that want
   an app registered by hand and take no personal token (Asana, HubSpot, Slack, Box) aren't
   there. Services whose sign-in refuses Ambient today stay in the catalogue but aren't offered
   (`PAUSED` in mcp-catalog.ts: Figma, Dropbox, Intercom, Square, Vercel, Canva, Shortcut, Cal.com);
@@ -1653,7 +1654,7 @@ The app's API (with `?team=<slug>` for a team's):
   name, catalog, ok, failed?: "sign-in" | "tools" | "probe" | "call", error?, tools, added, removed,
   probe, ms }] }`: whether each works without changing anything at the service: its sign-in
   (renewed when it ran out), its tools (and which came or went; they're kept, as refresh does) and,
-  where Ambient knows one (`PROBES`: Gmail, Outlook, Notion, Linear, GitHub, Context7, DeepWiki), one
+  where Ambient knows one (`PROBES`: Gmail, Microsoft 365, Google Analytics, Notion, Linear, GitHub, Context7, DeepWiki), one
   call that only reads, made the way a run makes it.
 - `DELETE /v1/app/mcp-connections/:id` → 204.
 - `PUT /v1/app/mcp-connections/:id/grants` with `{ bot, on }` or `{ amb: true, on }` → `{ "connection" }`.
