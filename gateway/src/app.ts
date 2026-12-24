@@ -45,6 +45,7 @@ import { TeamAmb } from "./bots/team-amb.ts";
 import { sameName, TeamCorrections } from "./channels/teams-corrections.ts";
 import { SessionBackups } from "./bots/session-backups.ts";
 import { BotLanes } from "./bots/bot-lanes.ts";
+import { SessionTools } from "./bots/session-tools.ts";
 import { TurnQueue } from "./bots/turn-queue.ts";
 import type { TeamTurnPayload } from "./channels/amb-doors.ts";
 import { sha256Hex } from "./crypto.ts";
@@ -333,6 +334,7 @@ export function createApp(deps: AppDeps) {
   // A bot's conversation lanes (bots/bot-lanes.ts): each Slack or Teams thread resumes its own session.
   const botLanes = new BotLanes({ control, keys: routines.keys });
   routines.botLanes = botLanes;
+  routines.sessionTools = new SessionTools({ control, keys: routines.keys });
   // Lanes' sessions, backed up (product/conversations.md): a wiped or replaced computer resumes them.
   const sessionBackups = new SessionBackups({ control, keys: routines.keys });
   startNow = (hostId, routineId) => computers.start(hostId, routineId);
@@ -480,6 +482,7 @@ export function createApp(deps: AppDeps) {
   const mcpConnections = new McpConnections({ control, keys: routineKeys, origin: config.origin, allowLocal: deps.mcpConnections?.allowLocal, apps: { ...(config.googleServices ? { google: config.googleServices } : {}), ...(config.microsoftServices ? { microsoft: config.microsoftServices } : {}) } });
   folders.mcp = mcpConnections;
   routines.mcpFor = async (owner, id) => (await mcpConnections.forBot(owner, id)).map((c) => ({ name: c.name, path: mcpRelayPath(c.id) }));
+  routines.toolShapesFor = (owner, id) => mcpConnections.shapesFor(owner, id);
   ambientMcp = async (uid) => (await mcpConnections.forAmb(uid)).map((c) => ({ name: c.name, path: mcpRelayPath(c.id), title: c.title }));
   // Amb in Slack and Teams (channels/amb-doors.ts): a direct message is a door to the writer's own
   // Amb chat; a channel gets the team's Amb, on the team's computer with the team's brain only.

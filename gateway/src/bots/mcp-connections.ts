@@ -29,6 +29,7 @@ import { CATALOG, CATEGORIES, PAUSED, PROBES, SELF, type CatalogEntry, type Prob
 import type { OAuthClientInformationMixed, OAuthClientMetadata, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { isPrivateAddress } from "@brain/wiki";
 import { api, type Control } from "../control.ts";
+import { toolShape, type ToolShapes } from "./session-tools.ts";
 import type { Owner, RoutineKeys } from "../routines/keys.ts";
 
 const KIND = "mcp:connection";
@@ -848,6 +849,12 @@ export class McpConnections {
   /** What a bot's run gets: each connection it has, by the name its tools carry and its id. */
   async forBot(owner: Owner, routineId: string): Promise<{ name: string; id: string }[]> {
     return (await this.all(owner)).filter((c) => c.bots.includes(routineId)).map((c) => ({ name: c.slug, id: c.id }));
+  }
+
+  /** The shape of every tool this bot has now, asked for again first when due (as `granted` does). */
+  async shapesFor(owner: Owner, routineId: string): Promise<ToolShapes> {
+    const all = await Promise.all((await this.forBot(owner, routineId)).map(async (c) => ({ slug: c.name, tools: (await this.granted(owner, c.id, { routineId }))?.tools ?? [] })));
+    return Object.fromEntries(all.flatMap((c) => c.tools.map((t) => toolShape(c.slug, t.name, cutDescriptions(t.inputSchema, 0)))));
   }
 
   async forAmb(uid: string): Promise<{ name: string; id: string; title: string }[]> {

@@ -27,6 +27,10 @@ let serviceUrl = "";
 let s: Stack;
 let lena: AppSession;
 let host = "";
+/** The fields of find_page beyond its title: a service changes a tool. */
+let findPageExtra: Record<string, z.ZodType> = {};
+let findPageAbout = "Finds a page by its title.";
+let moreTools = false;
 let computer = "";
 
 const call = (method: string, path: string, body?: unknown) => appCall(s, lena.access_token, method, path, body);
@@ -209,11 +213,12 @@ beforeAll(async () => {
         if (req.method !== "POST") return res.writeHead(405).end();
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
         const server = new McpServer({ name: "pages", version: "1.0.0" });
-        server.registerTool("find_page", { description: "Finds a page by its title.", inputSchema: { title: z.string() } }, async ({ title }) => {
+        server.registerTool("find_page", { description: "Finds a page by its title.", inputSchema: { title: z.string().describe(findPageAbout), ...findPageExtra } }, async ({ title }: { title: string }) => {
           seen.push({ auth: req.headers.authorization, tool: "find_page", args: { title } });
           return { content: [{ type: "text", text: `Found “${title}”: 3 paragraphs.` }] };
         });
         server.registerTool("delete_page", { description: "Deletes a page.", inputSchema: { id: z.string() } }, async () => ({ content: [{ type: "text", text: "No such page." }], isError: true }));
+        if (moreTools) server.registerTool("count_pages", { description: "Counts pages.", inputSchema: {} }, async () => ({ content: [{ type: "text", text: "3" }] }));
         const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
         res.on("close", () => {
           void transport.close();
@@ -907,5 +912,83 @@ describe("a tool with a very long schema (Google Analytics' run_report)", () => 
     expect(fitSchema(small)).toBe(small);
     const huge = { type: "object", properties: { rows: { type: "array", items: { enum: Array.from({ length: 5_000 }, (_, i) => `value-${i}`) } } }, required: ["rows"] };
     expect(fitSchema(huge)).toEqual({ type: "object", properties: { rows: { type: "array" } }, required: ["rows"] });
+  });
+});
+
+describe("a session whose tools have changed", () => {
+  type Started = { run: { id: string }; routine: { prompt: string }; resume: { sessionId: string | null; message: string } | null };
+  let id = "";
+  let reporter = "";
+  let plain = "";
+  const write = async (b: string, words: string) => {
+    await call("POST", `/v1/app/routines/${b}/thread`, { text: words });
+    return (await startRun(b)) as unknown as Started;
+  };
+  const end = (run: Started, sessionId: string, handoff = "Status: done\nDone.") => hostCall(host, "POST", `/v1/host/runs/${run.run.id}`, { status: "succeeded", summary: `Ended ${sessionId}.`, sessionId, handoff });
+  /** The kept tools are asked for again on the next use. */
+  const due = () => ((s.folders.mcp as unknown as { startedAt: number }).startedAt = Date.now() + 60_000);
+
+  beforeAll(async () => {
+    id = ((await call("POST", "/v1/app/mcp-connections", { name: "Reports", url: serviceUrl, key: KEY })).json.connection as Connection).id;
+    reporter = await bot("Reporter");
+    plain = await bot("Plain");
+    await call("PUT", `/v1/app/mcp-connections/${id}/grants`, { bot: reporter, on: true });
+  });
+  afterAll(() => {
+    findPageExtra = {};
+    findPageAbout = "Finds a page by its title.";
+    moreTools = false;
+    (s.folders.mcp as unknown as { startedAt: number }).startedAt = Date.now();
+  });
+
+  it("is resumed while its tools stay as they were, also with a new tool or a reworded one", async () => {
+    await end((await startRun(reporter)) as unknown as Started, "r-1");
+    const same = await write(reporter, "And now?");
+    expect(same.resume?.sessionId).toBe("r-1");
+    await end(same, "r-1");
+    moreTools = true;
+    findPageAbout = "The page's title, or a part of it.";
+    due();
+    const more = await write(reporter, "And with one more tool?");
+    expect(more.resume?.sessionId).toBe("r-1");
+    await end(more, "r-1");
+  });
+
+  it("starts fresh once a tool it knows has other fields, with the message and what it handed over; then goes on in the new one", async () => {
+    findPageExtra = { ids: z.array(z.string()).optional() };
+    due();
+    const fresh = await write(reporter, "Can you check again?");
+    expect(fresh.resume?.sessionId).toBeNull();
+    expect(fresh.resume?.message).toContain("Can you check again?");
+    expect(fresh.routine.prompt).toContain("Your last runs, newest first");
+    expect(fresh.routine.prompt).toContain("may work now");
+    await end(fresh, "r-2", "Status: continue\nHalf the report.");
+    const next = await write(reporter, "Thanks");
+    expect(next.resume?.sessionId).toBe("r-2");
+    expect(next.routine.prompt).not.toContain("may work now");
+    await end(next, "r-2", "Status: continue\nHalf the report.");
+  });
+
+  it("nor does a handoff that said continue bring the old session back", async () => {
+    findPageExtra = { ids: z.array(z.number()).optional() };
+    due();
+    const run = (await startRun(reporter)) as unknown as Started;
+    expect(run.resume).toBeNull();
+    expect(run.routine.prompt).toContain("Half the report.");
+    await end(run, "r-3");
+  });
+
+  it("a session from before this was kept starts fresh once; a bot without connections just goes on", async () => {
+    const first = (await startRun(reporter)) as unknown as Started;
+    // As after a gateway restart in the middle of the run: nobody knows what this session saw.
+    (s.routines as unknown as { runTools: Map<string, unknown> }).runTools.clear();
+    await end(first, "r-4");
+    const again = await write(reporter, "Hello?");
+    expect(again.resume?.sessionId).toBeNull();
+    await end(again, "r-5");
+    await end((await startRun(plain)) as unknown as Started, "p-1");
+    const on = await write(plain, "Hello?");
+    expect(on.resume?.sessionId).toBe("p-1");
+    await end(on, "p-1");
   });
 });

@@ -796,7 +796,12 @@ Code decides, every run:
    ago, and its session is known. It's told what's new in its thread since.
    A bot moved to another computer has no session to continue (it was left on the old one), and
    a run that fails with "No conversation found with session ID" clears it, so the next run
-   starts fresh.
+   starts fresh. A session also isn't continued when a tool it knows from an MCP connection has
+   other fields now: Claude Code keeps a tool as the session first saw it, so it would go on
+   calling it the old way (`gateway/src/bots/session-tools.ts`). A new or removed tool changes
+   nothing, nor does a reworded description. A session whose tools aren't known (from before this
+   was kept, or a gateway restart during the run) starts fresh once if the bot has connections.
+   Not for Codex.
 2. **Otherwise it starts fresh with a handoff:** its `AGENTS.md`, its `memory.md`, its last three
    handoffs, and every message in its thread since its last run (the owner's, and Amb's answers
    for them). Anything older it finds with `search_history`.
