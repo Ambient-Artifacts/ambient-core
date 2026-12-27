@@ -208,7 +208,8 @@ export function alerts(state: AlertState, problems: Problem[], now: number, dail
     if (!next.open[key]) messages.push(`🟢 Recovered: ${prev.text}`);
   }
   if (daily) {
-    messages.push(problems.length ? `Ambient daily: ${problems.length} open problem(s).\n${summary.join("\n")}` : `Ambient daily: all green.\n${summary.join("\n")}`);
+    // Named here too: their own reminders come at another hour, far from this count.
+    messages.push(problems.length ? `Ambient daily: ${problems.length} open problem(s).\n${problems.map((p) => `🔴 ${p.text}`).join("\n")}\n\n${summary.join("\n")}` : `Ambient daily: all green.\n${summary.join("\n")}`);
   }
   return { messages, state: next };
 }
