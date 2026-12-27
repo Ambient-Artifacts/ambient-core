@@ -606,6 +606,29 @@ export function botAppRoutes(
       slackFail(res, err);
     }
   });
+  // Another app's posts that wake it: the choice, and the apps that posted lately in its channels.
+  r.get("/v1/app/routines/:id/slack/alerts", d.auth, async (req, res) => {
+    const sl = d.slack?.();
+    if (!sl) return notEnabled(res);
+    try {
+      const f = await d.routines.folderOf(await actor(res), id(req), true);
+      res.json(await sl.alerts(f.owner, f.routineId));
+    } catch (err) {
+      slackFail(res, err);
+    }
+  });
+  r.put("/v1/app/routines/:id/slack/alerts", d.auth, d.json, async (req, res) => {
+    const sl = d.slack?.();
+    if (!sl) return notEnabled(res);
+    const body = z.object({ alerts: z.object({ channel: z.string().max(40), app: z.string().max(40), starts: z.string().max(100).nullish() }).nullable() }).safeParse(req.body);
+    if (!body.success) return res.status(400).json({ error: "bad_request", message: "Send alerts: { channel, app, starts? } from the sources, or null for none." });
+    try {
+      const f = await d.routines.folderOf(await actor(res), id(req), true);
+      res.json({ alerts: await sl.setAlerts(f.owner, f.routineId, body.data.alerts) });
+    } catch (err) {
+      slackFail(res, err);
+    }
+  });
   // An app from before channel names: its permissions are brought up to date, and Allow is asked once more.
   r.post("/v1/app/routines/:id/slack/allow", d.auth, async (req, res) => {
     const sl = d.slack?.();
