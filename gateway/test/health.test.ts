@@ -66,5 +66,10 @@ describe("alerts", () => {
 
   it("posts the daily heartbeat even when all is green", () => {
     expect(alerts({ open: {} }, [], 0, true, ["gateway ok"]).messages).toEqual(["Ambient daily: all green.\ngateway ok"]);
+    // Problems already reported are still named, not only counted.
+    const open = { open: { "team:acme:down": { since: 0, lastAlert: 0, text: "Team Acme server unreachable" } } };
+    expect(alerts(open, [{ key: "team:acme:down", text: "Team Acme server unreachable" }], 1 * H, true, ["gateway ok"]).messages).toEqual([
+      "Ambient daily: 1 open problem(s).\n🔴 Team Acme server unreachable\n\ngateway ok",
+    ]);
   });
 });
