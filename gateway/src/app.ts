@@ -88,6 +88,7 @@ import { botPrincipal } from "./mcp/bot-principal.ts";
 import { Attachments } from "./bots/attachments.ts";
 import { relayingFetch, type Relay } from "./relay.ts";
 import { teamBundler, type TeamBundle } from "./team-bundle.ts";
+import { opsStatusRouter, RecentErrors } from "./ops-status.ts";
 
 export const VERSION = "0.1.0";
 
@@ -313,6 +314,11 @@ export function createApp(deps: AppDeps) {
   app.get("/health", (_req, res) => {
     res.json({ status: "ok", service: "brain-gateway", version: VERSION });
   });
+  if (config.opsToken) {
+    const errors = new RecentErrors();
+    errors.watch();
+    app.use(opsStatusRouter({ token: config.opsToken, errors, stateFile: process.env.BRAIN_HEALTH_STATE ?? "/var/lib/brain-health/state.json", version: VERSION, startedAt: Date.now() }));
+  }
 
   app.use(protectedResourceRouter(config.origin));
 

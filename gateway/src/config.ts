@@ -97,6 +97,8 @@ export interface GatewayConfig {
   githubApp?: GitHubAppConfig;
   /** Amb's iMessage line at Linq (channels/imessage.ts), from BRAIN_LINQ_*. None: no iMessage. */
   linq?: LinqConfig;
+  /** Opens `GET /v1/ops/status` (ops-status.ts) to whoever holds it. None: the address isn't there. */
+  opsToken?: string;
   /** Speech-to-text for voice memos (channels/transcribe.ts), from BRAIN_TRANSCRIBE_*. None: voice memos aren't taken. */
   transcribe?: TranscribeConfig;
 }
@@ -124,6 +126,14 @@ export function parseSignups(raw: string | undefined): { allow: string[] } | und
     .filter(Boolean)
     .map((s) => (s.includes("@") ? s : `@${s}`));
   return { allow };
+}
+
+/** BRAIN_OPS_TOKEN: long enough that it can't be guessed. */
+function parseOpsToken(raw: string | undefined): string | undefined {
+  const token = raw?.trim();
+  if (!token) return undefined;
+  if (token.length < 32) throw new Error("BRAIN_OPS_TOKEN must be at least 32 characters");
+  return token;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig {
@@ -162,6 +172,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
     microsoftConnect: loadMicrosoftConnect(env),
     adminCodes: env.BRAIN_ADMIN_CODES === "true",
     signups: parseSignups(env.BRAIN_SIGNUPS),
+    opsToken: parseOpsToken(env.BRAIN_OPS_TOKEN),
     requireSignInNonce: env.BRAIN_SIGNIN_NONCE === "required",
     msteamsBots: parseMsTeamsBots(env.BRAIN_MSTEAMS_BOTS),
     teamsApps: loadTeamsApps(env),
