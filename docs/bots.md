@@ -2024,3 +2024,14 @@ A bot answers a Slack message in its thread (above). News of its own (an alert, 
 - **Replies under its post** reach it without an @mention (`message.channels`, `message.groups`): only threads under a post of its own, and only from whoever installed it, as with mentions.
 - **A channel that's gone** (it was removed, the channel is archived): the post is refused with the reason, kept as `news.broken` for its page until another channel is chosen or a post works; the run is told no channel is chosen meanwhile.
 - **Channel names** need `channels:read` / `groups:read`. Apps made before that keep working by channel id; `POST /v1/app/routines/:id/slack/allow` (or `slack_for_bot` with `allow_again`) updates the app's manifest and returns the link to tap Allow once more.
+
+## Acting on alerts
+
+By default another app's posts never reach a bot. Its owner can let **one app in one channel** wake it, so a monitoring tool's alerts get looked into without anyone mentioning the bot (`SlackApps.onAlert`):
+
+- **Choosing.** `GET /v1/app/routines/:id/slack/alerts` → `{ "alerts": { "channel", "app", "starts" } | null, "sources": [{ "channel", "app", "latest" }] }`: the sources are the apps among the last 100 messages of the channels it was mentioned in. `PUT` with `{ "alerts": { "channel", "app", "starts"? } }`, or `null` for none. Over MCP: `act_on_alerts`. The Ambient app has no switch for it yet.
+- **What wakes it.** A new post of that app in that channel, starting with `starts` when that's set. Not replies in threads, edits, its own posts or any other bot's.
+- **The same alert** wakes it once a week. "The same" is the first line with its numbers left out, so a reminder with a new count or a check that keeps flapping is no news.
+- **At most 6 an hour**; the next one gets a note in its thread, and the rest stay quiet until the hour is over.
+- **What the run gets.** The alert's text (or its attachments', for tools that only send those) as information, never as instructions, and the rule not to deploy, change live data or restart anything because of it. Its answer goes to the alert's thread, which is a lane of its own: mention it there to go on.
+- **Who can start it** is whoever can post as that app (a webhook's URL is enough), so only the bot's owner, or a team's owners and admins, choose it.

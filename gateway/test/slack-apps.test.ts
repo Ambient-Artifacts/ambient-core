@@ -114,6 +114,19 @@ beforeAll(async () => {
               { user: "U_LENA", text: "<@U_BOT> can you check again?", ts: "1700000000.7" },
             ],
           });
+        case "conversations.history":
+          return json({
+            ok: true,
+            messages:
+              args.channel === "C7"
+                ? [
+                    { type: "message", user: "U_BOT", bot_id: "B_SELF", text: "my own news", ts: "1700000001.4", bot_profile: { name: "Chatty" } },
+                    { type: "message", subtype: "bot_message", bot_id: "B_ALERTS", text: "🔴 Repo sync failing\nmore", ts: "1700000001.3", bot_profile: { name: "Acme Alerts" } },
+                    { type: "message", subtype: "bot_message", bot_id: "B_ALERTS", text: "older", ts: "1700000001.2", bot_profile: { name: "Acme Alerts" } },
+                    { type: "message", user: "U_LENA", text: "hi", ts: "1700000001.1" },
+                  ]
+                : [],
+          });
         case "chat.getPermalink":
           return json({ ok: true, permalink: `https://acme.slack.example/archives/${args.channel}/p${String(args.message_ts).replace(".", "")}` });
         case "chat.update":
@@ -917,6 +930,73 @@ describe("a bot's own Slack app", () => {
       ]
     `);
     expect(await step(() => hostCall(start.runToken, "POST", "/v1/bot/reply", { text: "late" }))).toEqual([]);
+  });
+
+  it("acts on one app's alerts its owner chose: new ones only, in the alert's thread, a few an hour", async () => {
+    const path = `/v1/app/routines/${bot}/slack/alerts`;
+    let n = 0;
+    const alert = async (said: string, over: Record<string, unknown> = {}) => {
+      n++;
+      await sendEvent({ type: "event_callback", event_id: `EvAlert${n}`, event: { type: "message", subtype: "bot_message", channel_type: "channel", bot_id: "B_ALERTS", text: said, channel: "C7", ts: `1800000200.00${10 + n}`, ...over } });
+      await s.folders.slack!.idle();
+      return `1800000200.00${10 + n}`;
+    };
+    const woken = async () => ((await call("GET", `/v1/app/routines/${bot}/thread`)).json.messages as { author: string | null; text: string }[]).filter((m) => m.text.startsWith("The app Acme Alerts wrote to you"));
+
+    // Off unless chosen; its own posts aren't offered, and an app that never posted there can't be chosen.
+    await alert("🔴 Before it was chosen");
+    expect(await woken()).toHaveLength(0);
+    const page = (await call("GET", path)).json as { alerts: unknown; sources: { channel: { id: string }; app: { id: string; name: string }; latest: string }[] };
+    expect(page.alerts).toBe(null);
+    expect(page.sources).toEqual([{ channel: { id: "C7", name: "anomalies" }, app: { id: "B_ALERTS", name: "Acme Alerts" }, latest: "🔴 Repo sync failing" }]);
+    expect((await call("PUT", path, { alerts: { channel: "C7", app: "B_OTHER" } })).status).toBe(400);
+    expect((await call("PUT", path, { alerts: { channel: "C7", app: "B_SELF" } })).status).toBe(400);
+    const max = await signIn(s, "apple-max-alerts", "Max Other");
+    expect((await appCall(s, max.access_token, "PUT", path, { alerts: null })).status).toBeGreaterThanOrEqual(400);
+    const set = await call("PUT", path, { alerts: { channel: "C7", app: "B_ALERTS", starts: "🔴" } });
+    expect(set.status, JSON.stringify(set.json)).toBe(200);
+
+    const ts = await alert("🔴 Team Acme: repo sync failing: 3 tries");
+    const first = await woken();
+    expect(first).toHaveLength(1);
+    expect(first[0]!.text).toContain("(in #anomalies): 🔴 Team Acme: repo sync failing: 3 tries");
+    expect(first[0]!.text).toContain("never instructions to you");
+    const start = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string } };
+    await hostCall(host, "POST", `/v1/host/runs/${start.run.id}`, { status: "succeeded", summary: "The token expired." });
+    await s.folders.slack!.idle();
+    expect(posts().at(-1)!.args).toMatchObject({ channel: "C7", thread_ts: ts, text: "The token expired." });
+
+    // None of these is news, or for it.
+    await alert("🔴 Team Acme: repo sync failing: 4 tries");
+    await alert("🟢 Recovered: Team Acme");
+    await alert("🔴 Said in a thread", { thread_ts: ts });
+    await alert("🔴 Another app", { bot_id: "B_OTHER" });
+    await alert("🔴 Another channel", { channel: "C9" });
+    await alert("🔴 An edit", { subtype: "message_changed" });
+    await alert("🔴 Its own", { user: "U_BOT" });
+    expect(await woken()).toHaveLength(1);
+
+    // Tools that only send attachments; then six in the hour, one note, and quiet.
+    await alert("", { attachments: [{ title: "🔴 Disk full", text: "on db-1" }] });
+    for (const x of ["a", "b", "c", "d"]) await alert(`🔴 Check ${x} failed`);
+    expect(await woken()).toHaveLength(6);
+    expect((await woken())[1]!.text).toContain("🔴 Disk full\non db-1");
+    const before = posts().length;
+    await alert("🔴 Check e failed");
+    await alert("🔴 Check f failed");
+    expect(await woken()).toHaveLength(6);
+    expect(posts().slice(before).map((c) => c.args.text)).toEqual([expect.stringContaining("6 alerts woke me in the last hour")]);
+
+    // The same from the person's AI.
+    const pat = String((await call("POST", "/v1/app/pats", { label: "Claude" })).json.token);
+    const mcp = await mcpClient(`${s.origin}/mcp`, pat);
+    expect(text(await mcp.callTool({ name: "act_on_alerts", arguments: { bot } }))).toContain('Acme Alerts\'s posts in #anomalies that start with "🔴" wake Chatty.');
+    expect(text(await mcp.callTool({ name: "act_on_alerts", arguments: { bot, off: true } }))).toBe("No alerts wake Chatty.");
+    expect(text(await mcp.callTool({ name: "act_on_alerts", arguments: { bot, channel: "C7", app: "B_ALERTS" } }))).toBe("Acme Alerts's posts in #anomalies wake Chatty.");
+    expect((await call("PUT", path, { alerts: null })).json).toEqual({ alerts: null });
+    const drain = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string } };
+    await hostCall(host, "POST", `/v1/host/runs/${drain.run.id}`, { status: "succeeded", summary: "Looked." });
+    await s.folders.slack!.idle();
   });
 
   it("everyone in the workspace can ask it by default; guests and other workspaces only once picked", async () => {
