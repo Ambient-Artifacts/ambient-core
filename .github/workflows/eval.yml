@@ -3,7 +3,7 @@ name: Eval
 # The placement and consolidation evals (eval/README.md) on changes to what the model is
 # told and how its answers become pages: the MCP instructions, the upkeep and session prompts,
 # the nightly consolidation, decision and overview steps, and the evals themselves. Needs the
-# repository secret ANTHROPIC_API_KEY; without it the jobs pass with a notice.
+# repository secret ANTHROPIC_API_KEY; without it both evals show as skipped, never as passed.
 on:
   pull_request:
     paths:
@@ -25,7 +25,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # `secrets` can't be read in a job's `if`, so this job says whether there's a key.
+  key:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      set: ${{ steps.key.outputs.set }}
+    steps:
+      - id: key
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -n "$ANTHROPIC_API_KEY" ]; then echo "set=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo "set=false" >> "$GITHUB_OUTPUT"
+          echo "::warning::No ANTHROPIC_API_KEY secret: the evals didn't run."
+
   eval:
+    needs: key
+    if: needs.key.outputs.set == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -38,14 +55,11 @@ jobs:
       - name: Eval
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-        run: |
-          if [ -z "$ANTHROPIC_API_KEY" ]; then
-            echo "::notice::No ANTHROPIC_API_KEY secret: the eval was skipped."
-            exit 0
-          fi
-          npm run -s eval
+        run: npm run -s eval
 
   consolidation:
+    needs: key
+    if: needs.key.outputs.set == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -58,9 +72,4 @@ jobs:
       - name: Consolidation eval
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-        run: |
-          if [ -z "$ANTHROPIC_API_KEY" ]; then
-            echo "::notice::No ANTHROPIC_API_KEY secret: the consolidation eval was skipped."
-            exit 0
-          fi
-          npm run -s eval:consolidation
+        run: npm run -s eval:consolidation

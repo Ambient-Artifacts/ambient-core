@@ -69,4 +69,8 @@ for _ in $(seq 20); do
 done
 [ "$ok" = 1 ] || { echo "deployed $rev ($role) but its health check fails: journalctl -u ${units%% *}" >&2; exit 1; }
 echo "deployed $rev ($role)"
+# Without a webhook the health check and failed units only write to this machine's journal.
+if ! grep -qsE '^BRAIN_ALERT_WEBHOOK=.' /etc/brain/alert.env /etc/brain/gateway.env; then
+  echo "WARNING: BRAIN_ALERT_WEBHOOK isn't set on this machine: nobody is told when something breaks (ops/README.md)" >&2
+fi
 REMOTE
