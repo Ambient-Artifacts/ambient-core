@@ -204,4 +204,6 @@ export interface Folders {
   reach?: import("../channels/reach.ts").AmbReach;
   /** Wake-ups bots book for themselves (docs/bots.md, "Wake-ups"). */
   wakes?: import("./wakes.ts").Wakes;
+  /** Bots' questions to each other (docs/bots.md, "Bots ask each other"). */
+  asks?: import("./asks.ts").BotAsks;
 }

@@ -4,6 +4,7 @@
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server.js";
+import { mayAsk } from "./asks.js";
 import { assertAccount } from "./lib/account.js";
 import { assertService, secretArg } from "./lib/service.js";
 import { routineFor, teamComputer } from "./routines.js";
@@ -26,6 +27,7 @@ function messageShape(m: Doc<"botMessages">) {
     authorName: m.authorName ?? null,
     answeredAt: m.answeredAt ?? null,
     replyTo: m.replyTo ?? null,
+    aside: m.aside ?? false,
     createdAt: m.createdAt,
   };
 }
@@ -108,7 +110,7 @@ export const latest = query({
         .query("botMessages")
         .withIndex("by_routine", (q) => q.eq("routineId", r._id))
         .order("desc")
-        .filter((q) => q.eq(q.field("role"), "bot"))
+        .filter((q) => q.and(q.eq(q.field("role"), "bot"), q.neq(q.field("aside"), true)))
         .first();
       out.push({ id: r._id, question: question ? messageShape(question) : null, last: last ? messageShape(last) : null });
     }
@@ -258,6 +260,16 @@ export async function runByToken(ctx: { db: QueryCtx["db"] }, runTokenHash: stri
   return r?.bot ? { run, r } : null;
 }
 
+/**
+ * The same, for what a run does as its bot: ask its owner, write in its thread, book a wake-up,
+ * change its files. A run that answers another bot only answers (asks.ts); it does none of that.
+ */
+export async function ownRunByToken(ctx: { db: QueryCtx["db"] }, runTokenHash: string) {
+  const found = await runByToken(ctx, runTokenHash);
+  if (!found) return { error: "run_over" as const };
+  return found.run.askId ? { error: "answering" as const } : found;
+}
+
 /** Who a run's text is sealed for (the gateway asks before sealing a question). */
 export const runOwner = query({
   args: { ...secretArg, runTokenHash: v.string() },
@@ -265,7 +277,7 @@ export const runOwner = query({
     assertService(secret);
     const found = await runByToken(ctx, runTokenHash);
     return found
-      ? { routineId: found.r._id, name: found.r.name, face: found.r.bot?.face ?? "classic", color: found.r.bot?.color ?? null, wear: found.r.bot?.wear ?? null, createdBy: found.r.userId, teamId: found.r.teamId ?? null, delegate: found.r.bot?.delegate ?? "brain" }
+      ? { routineId: found.r._id, name: found.r.name, face: found.r.bot?.face ?? "classic", color: found.r.bot?.color ?? null, wear: found.r.bot?.wear ?? null, createdBy: found.r.userId, teamId: found.r.teamId ?? null, delegate: found.r.bot?.delegate ?? "brain", runId: found.run._id, chain: found.run.chain ?? String(found.run._id), answers: Boolean(found.run.askId), asks: await mayAsk(ctx, found.run, found.r) }
       : null;
   },
 });
@@ -279,8 +291,8 @@ export const setOwnPrompt = mutation({
   args: { ...secretArg, runTokenHash: v.string(), promptIv: v.string(), promptCt: v.string(), now: v.number() },
   handler: async (ctx, { secret, runTokenHash, promptIv, promptCt, now }) => {
     assertService(secret);
-    const found = await runByToken(ctx, runTokenHash);
-    if (!found) return { ok: false as const, error: "run_over" };
+    const found = await ownRunByToken(ctx, runTokenHash);
+    if ("error" in found) return { ok: false as const, error: found.error };
     const { r } = found;
     await ctx.db.patch(r._id, { promptIv, promptCt, updatedAt: now, source: "bot" });
     return { ok: true as const, routineId: r._id, teamId: r.teamId ?? null, createdBy: r.userId, beforeIv: r.promptIv, beforeCt: r.promptCt };
@@ -292,8 +304,8 @@ export const ask = mutation({
   args: { ...secretArg, runTokenHash: v.string(), iv: v.string(), ct: v.string(), now: v.number() },
   handler: async (ctx, { secret, runTokenHash, iv, ct, now }) => {
     assertService(secret);
-    const found = await runByToken(ctx, runTokenHash);
-    if (!found) return { ok: false as const, error: "run_over" };
+    const found = await ownRunByToken(ctx, runTokenHash);
+    if ("error" in found) return { ok: false as const, error: found.error };
     const { run, r } = found;
     const questionId = await ctx.db.insert("botMessages", { routineId: r._id, teamId: r.teamId, role: "bot", kind: "question", iv, ct, runId: run._id, createdAt: now });
     await ctx.db.patch(r._id, { openQuestionId: questionId });
@@ -339,6 +351,8 @@ export const claimInbox = mutation({
     if (!found) return { ok: false as const, error: "run_over" };
     const { run, r } = found;
     const since = after ?? run.startedAt;
+    // Answering another bot, it isn't the bot's own run: what its owner writes starts the next one.
+    if (run.askId) return { ok: true as const, owner: { teamId: r.teamId ?? null, createdBy: r.userId }, cursor: since, messages: [] };
     const rows = await ctx.db
       .query("botMessages")
       .withIndex("by_routine", (q) => q.eq("routineId", r._id).gt("createdAt", since))
@@ -349,7 +363,7 @@ export const claimInbox = mutation({
       .withIndex("by_routine", (q) => q.eq("routineId", r._id).gte("createdAt", run.startedAt))
       .take(200);
     const ownAnswers = new Set(asked.filter((m) => m.kind === "question" && m.runId === run._id && m.answerId).map((m) => String(m.answerId)));
-    const out = rows.filter((m) => m.role !== "bot" && !ownAnswers.has(String(m._id)));
+    const out = rows.filter((m) => m.role !== "bot" && !m.aside && !ownAnswers.has(String(m._id)));
     if (out.length && (r.pendingMessageId === undefined || out.some((m) => m._id === r.pendingMessageId))) {
       await ctx.db.patch(r._id, { pendingMessageId: undefined, runRequestedAt: undefined, runRequestedBy: undefined });
     }
@@ -367,8 +381,8 @@ export const runReply = mutation({
   args: { ...secretArg, runTokenHash: v.string(), iv: v.string(), ct: v.string(), now: v.number() },
   handler: async (ctx, { secret, runTokenHash, iv, ct, now }) => {
     assertService(secret);
-    const found = await runByToken(ctx, runTokenHash);
-    if (!found) return { ok: false as const, error: "run_over" };
+    const found = await ownRunByToken(ctx, runTokenHash);
+    if ("error" in found) return { ok: false as const, error: found.error };
     const id = await ctx.db.insert("botMessages", { routineId: found.r._id, teamId: found.r.teamId, role: "bot", kind: "result", iv, ct, runId: found.run._id, createdAt: now });
     return { ok: true as const, id };
   },

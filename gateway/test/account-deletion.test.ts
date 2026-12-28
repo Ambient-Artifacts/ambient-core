@@ -63,6 +63,7 @@ async function fill(uid: string): Promise<{ bots: string[]; files: string[] }> {
     const run = await db.insert("routineRuns", { routineId: bot, userId: uid, hostId: host, trigger: "manual", status: "succeeded", startedAt: at });
     const message = await db.insert("botMessages", { routineId: bot, role: "bot", kind: "question", ...sealed, runId: run, createdAt: at });
     await db.insert("botWakes", { routineId: bot, at, ...sealed, status: "pending", createdAt: at });
+    await db.insert("botAsks", { fromId: bot, toId: bot, fromRunId: run, chain: String(run), hash: "h", status: "queued", createdAt: at, expiresAt: at });
     // They also read a team's bot, which stays the team's.
     const other = await signedTeamBot(db, team, loop);
     await db.insert("botReads", { routineId: other, userId: uid, at });
@@ -155,6 +156,7 @@ async function fillTeam(uid: string, slug: string, serverUrl?: string) {
     // More than a batch of messages.
     for (let i = 0; i < 230; i++) await db.insert("botMessages", { routineId: bot, teamId: team, role: "bot", kind: "question", ...sealed, runId: run, createdAt: at + i });
     await db.insert("botWakes", { routineId: bot, teamId: team, at, ...sealed, status: "pending", createdAt: at });
+    await db.insert("botAsks", { fromId: bot, toId: bot, fromRunId: run, chain: String(run), hash: "h", status: "queued", createdAt: at, expiresAt: at });
     await db.insert("botReads", { routineId: bot, userId: left, at });
     await db.insert("githubApps", { key: `own-${team}`, role: "bot", slug: "x", appId: "1", name: "X", account: "x", hookId: `k-${team}`, routineId: bot, keyIv: "iv", keyCt: "ct", secretIv: "iv", secretCt: "ct", createdAt: at });
     await db.insert("approvals", { hostId: host, uid: left, ...sealed, status: "pending", createdAt: at, expiresAt: at });
@@ -313,7 +315,7 @@ describe("what earlier deletions left behind", () => {
     const hisBefore = await rowsOf(stays, []);
 
     const counted = await s.t.action(internal.leftovers.clean, {});
-    expect(counted).toMatchObject({ removed: false, found: { ambientChat: 1, decisions: 1, approvals: 1, records: 121, sessionBackups: 1, turns: 1, attachments: 1, botMessages: 1, botWakes: 1, githubApps: 1 } });
+    expect(counted).toMatchObject({ removed: false, found: { ambientChat: 1, decisions: 1, approvals: 1, records: 121, sessionBackups: 1, turns: 1, attachments: 1, botMessages: 1, botWakes: 1, botAsks: 1, githubApps: 1 } });
     expect(await stored(mine.files)).toBe(2);
 
     expect(await s.t.action(internal.leftovers.clean, { remove: true })).toEqual({ ...counted, removed: true });

@@ -109,6 +109,8 @@ export class Wakes {
         throw refused("admins_only", "Only the team's owners and admins can change its bots.", 403);
       case "no_such_bot":
         throw refused("no_such_bot", "There's no such bot.", 404);
+      case "answering":
+        throw refused("answering", "You're answering another bot's question: no wake-ups are booked or cancelled in this run.", 409);
       default:
         throw refused("run_over", "This run is over.", 409);
     }

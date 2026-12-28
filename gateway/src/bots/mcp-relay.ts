@@ -16,7 +16,7 @@ import { RUN_TOKEN_PREFIX } from "../routines/service.ts";
 import { McpConnectionError, type McpConnections } from "./mcp-connections.ts";
 import type { McpConfirmations } from "./mcp-confirm.ts";
 
-type Who = { owner: Owner; who: { routineId: string } | { amb: true }; runTokenHash?: string };
+type Who = { owner: Owner; who: { routineId: string } | { amb: true }; runTokenHash?: string; readOnly?: boolean };
 
 export function mcpRelayPath(id: string): string {
   return `/v1/bot/mcp/${id}`;
@@ -52,7 +52,7 @@ export function mcpRelayRouter(d: {
       const run = await d.control.q(api.bots.runOwner, { runTokenHash });
       if (!run) return null;
       const owner: Owner = run.teamId ? { kind: "team", teamId: String(run.teamId) } : { kind: "user", uid: String(run.createdBy) };
-      return { owner, who: { routineId: String(run.routineId) }, runTokenHash };
+      return { owner, who: { routineId: String(run.routineId) }, runTokenHash, readOnly: run.answers };
     }
     const uid = d.ambUid?.(token);
     return uid ? { owner: { kind: "user", uid }, who: { amb: true } } : null;
@@ -73,7 +73,8 @@ export function mcpRelayRouter(d: {
       // Not theirs, taken away or removed: the same answer, so a run can't probe for ids.
       if (!granted) return res.status(404).json({ error: "not_found", error_description: "This connection isn't given to you." });
       res.locals.me = me;
-      res.locals.granted = granted;
+      // A run that answers another bot only reads: the tools the service itself marks so.
+      res.locals.granted = me.readOnly ? { ...granted, tools: granted.tools.filter((t) => t.readOnly) } : granted;
       next();
     } catch (err) {
       next(err);
@@ -91,8 +92,9 @@ export function mcpRelayRouter(d: {
     }));
     server.setRequestHandler(CallToolRequestSchema, async (request) => {
       try {
+        if (me.readOnly && !granted.tools.some((t) => t.name === request.params.name)) throw new McpConnectionError("read_only", "You're answering another bot's question: only tools that read can be used in this run.", 403);
         // A bot's run can be confirmed for by its owner; Amb's session on a computer can't yet.
-        const confirm = me.runTokenHash && d.confirmations ? d.confirmations.forRun(me.runTokenHash, id, granted.name) : undefined;
+        const confirm = me.runTokenHash && !me.readOnly && d.confirmations ? d.confirmations.forRun(me.runTokenHash, id, granted.name) : undefined;
         const out = await connections.call(me.owner, id, me.who, request.params.name, (request.params.arguments ?? {}) as Record<string, unknown>, confirm);
         return out as never;
       } catch (err) {

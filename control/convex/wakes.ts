@@ -5,7 +5,7 @@
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server.js";
-import { runByToken } from "./bots.js";
+import { ownRunByToken, runByToken } from "./bots.js";
 import { assertService, secretArg } from "./lib/service.js";
 import { manages, routineFor, teamComputer } from "./routines.js";
 
@@ -38,7 +38,7 @@ async function keepNext(ctx: MutationCtx, routineId: Id<"routines">) {
   if (r && r.nextWakeAt !== next?.at) await ctx.db.patch(routineId, { nextWakeAt: next?.at });
 }
 
-type Refusal = "run_over" | "too_soon" | "too_far" | "too_many" | "too_close";
+type Refusal = "run_over" | "answering" | "too_soon" | "too_far" | "too_many" | "too_close";
 
 async function book(ctx: MutationCtx, r: Doc<"routines">, at: number, iv: string, ct: string, now: number, runId?: Id<"routineRuns">) {
   const refuse = (error: Refusal, extra: Record<string, unknown> = {}) => ({ ok: false as const, error, ...extra });
@@ -68,8 +68,8 @@ export const bookForRun = mutation({
   args: { ...secretArg, runTokenHash: v.string(), at: v.number(), iv: v.string(), ct: v.string(), now: v.number() },
   handler: async (ctx, { secret, runTokenHash, at, iv, ct, now }) => {
     assertService(secret);
-    const found = await runByToken(ctx, runTokenHash);
-    if (!found) return { ok: false as const, error: "run_over" as const };
+    const found = await ownRunByToken(ctx, runTokenHash);
+    if ("error" in found) return { ok: false as const, error: found.error };
     return book(ctx, found.r, at, iv, ct, now, found.run._id);
   },
 });
@@ -88,8 +88,8 @@ export const cancelForRun = mutation({
   args: { ...secretArg, runTokenHash: v.string(), wakeId: v.string() },
   handler: async (ctx, { secret, runTokenHash, wakeId }) => {
     assertService(secret);
-    const found = await runByToken(ctx, runTokenHash);
-    if (!found) return { ok: false as const, error: "run_over" as const };
+    const found = await ownRunByToken(ctx, runTokenHash);
+    if ("error" in found) return { ok: false as const, error: found.error };
     return cancel(ctx, found.r, wakeId, "bot");
   },
 });

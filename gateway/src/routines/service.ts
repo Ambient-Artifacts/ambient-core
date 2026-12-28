@@ -34,7 +34,7 @@ const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no 0/O/1/I
 const CODE_TTL_MS = 30 * 60_000;
 const SUMMARY_MAX = 4_000;
 /** A computer that hasn't checked in for this long is shown as offline. */
-const OFFLINE_AFTER_MS = 5 * 60_000;
+export const OFFLINE_AFTER_MS = 5 * 60_000;
 
 export class RoutineError extends Error {
   constructor(
@@ -79,6 +79,8 @@ const MESSAGES: Record<string, [string, number]> = {
   no_such_bot: ["There's no such bot.", 404],
   run_over: ["This run is over; it can't ask anything anymore.", 409],
   no_such_question: ["There's no such question.", 404],
+  nothing_to_run: ["There's nothing to run any more.", 409],
+  answering: ["This run only answers another bot's question.", 409],
   claude_held: ["This computer's Claude account is over its usage limit. The run starts by itself once the limit resets.", 409],
 };
 
@@ -234,6 +236,8 @@ interface RoutineRow {
   seenAt?: number | null;
   /** Its next booked wake-up (docs/bots.md, "Wake-ups"). */
   nextWakeAt?: number | null;
+  /** Another bot's question may start a run (docs/bots.md, "Bots ask each other"). */
+  askWaiting?: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -390,6 +394,8 @@ export interface BotView {
   delegate: "never" | "brain" | "most";
   /** A headless browser in its runs (in its own container). */
   browser: boolean;
+  /** Whether it asks its owner's other bots and they ask it; null: the default (yes, but not by one that more people may ask). */
+  colleagues: boolean | null;
   state: BotState;
   openQuestion: { id: string; text: string; choices: string[] | null; askedAt: number } | null;
   /** The newest thing it said: a result, a failure or a question; `fix` for a Claude account problem. */
@@ -495,7 +501,7 @@ export class RoutineService {
   wakesFor?: (r: { id: string; teamId: string | null; createdBy: string; timezone: string }) => Promise<{ timezone: string; now: string; wakes: { id: string; when: string; note: string }[] }>;
   githubFor?: (owner: Owner, routineId: string) => Promise<{ prefix: string; repos: string[]; on?: import("../bots/github.ts").WatchMode[] } | null>;
   /** A GitHub token for a bot's run from Ambient's GitHub App (docs/bots.md, "Connect GitHub"); null: none covers it. */
-  githubToken?: (owner: Owner, routineId: string) => Promise<string | null>;
+  githubToken?: (owner: Owner, routineId: string, opts?: { readOnly?: boolean }) => Promise<string | null>;
   /** A bot's own Slack app's token, for its run as SLACK_BOT_TOKEN (bots/slack-apps.ts). */
   slackToken?: (owner: Owner, routineId: string) => Promise<string | null>;
   /** What a bot in Slack is told at the start of a run: its handle and where its news goes; null: not in Slack. */
@@ -506,6 +512,10 @@ export class RoutineService {
   botLanes?: import("../bots/bot-lanes.ts").BotLanes;
   /** Which lane a running bot's run is answering (its session is kept for that lane when it ends). */
   private runLanes = new Map<string, { owner: Owner; routineId: string; lane: string; place?: { label: string; url?: string } }>();
+  /** The other bots a bot can ask (bots/asks.ts), for its instructions. */
+  rosterFor?: (owner: Owner, routineId: string) => Promise<{ name: string; job: string }[]>;
+  /** A run that answered another bot ended: its answer may have to be brought to the one that asked. */
+  onAnswered?: () => void;
   /** The MCP servers a bot was given (bots/mcp-connections.ts): the name its tools carry and its address at the gateway. */
   mcpFor?: (owner: Owner, routineId: string) => Promise<{ name: string; path: string }[]>;
   /** A bot said something at the end of a run (its result): Slack answers the thread that asked. */
@@ -536,6 +546,11 @@ export class RoutineService {
       onTeamServer?: (teamId: string) => void;
     },
   ) {}
+
+  /** The conversation (a Slack or Teams thread) a run is answering; undefined: the app. */
+  laneOf(runId: string): { lane: string; place?: { label: string; url?: string } } | undefined {
+    return this.runLanes.get(runId);
+  }
 
   // Every routine is a bot, for everyone (docs/bots.md, "Loops are bots"): there's no switch.
 
@@ -656,6 +671,7 @@ export class RoutineService {
       model: r.bot.model ? { model: r.bot.model.model, effort: r.bot.model.effort ?? null, fallback: r.bot.model.fallback ?? null } : null,
       delegate: r.bot.delegate ?? "brain",
       browser: r.bot.browser === true,
+      colleagues: r.bot.colleagues ?? null,
       state: botState({ enabled: r.enabled, ready, lastRunStatus: r.lastRun?.status ?? null, openQuestion: r.openQuestionId !== null, news, held: Boolean(r.lastRun?.heldUntil) }),
       openQuestion: q ? { id: String(q.m.id), text: q.body.text, choices: q.body.choices ?? null, askedAt: q.m.createdAt } : null,
       lastMessage: last ? { text: last.body.text, kind: last.m.kind, at: last.m.createdAt, fix: claudeFix(last.m.kind, last.body.text, computer) } : null,
@@ -1245,7 +1261,7 @@ export class RoutineService {
         // "" with no schedule: runners before 0.14.0 skip it (they'd write OnCalendar=null), newer ones write no timer.
         onCalendar: onCalendar(r.schedule) ?? "",
         enabled: r.enabled,
-        runRequested: r.runRequestedAt !== null,
+        runRequested: r.runRequestedAt !== null || r.askWaiting === true,
       })),
       runner: this.d.runner,
       // A person's own computer runs Ambient for them, a team's server for the team's people.
@@ -1314,18 +1330,27 @@ export class RoutineService {
   }> {
     // Every run gets a token; only a bot's run stores (and so honours) it.
     const runToken = `${RUN_TOKEN_PREFIX}${randomBytes(32).toString("base64url")}`;
-    const out = await this.d.control.m(api.routines.startRun, { hostId: host.id as never, id, runTokenHash: sha256Hex(runToken), now: this.now() });
+    const begin = (scheduleDue?: boolean) => this.d.control.m(api.routines.startRun, { hostId: host.id as never, id, runTokenHash: sha256Hex(runToken), ...(scheduleDue !== undefined ? { scheduleDue } : {}), now: this.now() });
+    let out = await begin();
+    // Another bot's question waits and nothing else was asked for: is this start its schedule's?
+    if (!out.ok && out.error === "schedule_or_ask") {
+      const w = out as unknown as { schedule: RoutineSchedule; lastRunAt: number };
+      const at = nextRun(w.schedule, this.now() - SCHEDULE_LATE_MS);
+      out = await begin(at !== null && at <= this.now() && w.lastRunAt < at);
+    }
     if (!out.ok) throw refused(out.error);
     const r = out.routine as unknown as RoutineRow;
     const owner = this.ownerOf(r);
     if (r.bot?.runtime === "codex") this.codexRuns.add(String(out.runId));
+    // It answers another bot's question, and only that (docs/bots.md, "Bots ask each other").
+    const ask = out.ask;
     const env: Record<string, string> = {};
     // Secrets stored before a name was reserved don't go out either.
     for (const s of out.secrets) if (!RESERVED_ENV.test(s.name)) env[s.name] = await this.d.keys.open(owner, `routine:secret:${s.name}`, s.iv, s.ct);
     // A bot without a GitHub token of its own gets one from Ambient's GitHub App, for this run and
     // the repos it watches only (it lasts an hour; never stored).
     if (r.bot && !env.GH_TOKEN && this.githubToken) {
-      const token = await this.githubToken(owner, r.id).catch((err: Error) => {
+      const token = await this.githubToken(owner, r.id, { readOnly: ask !== null }).catch((err: Error) => {
         console.warn(`[github-app] no token for a run: ${err.message}`);
         return null;
       });
@@ -1335,11 +1360,11 @@ export class RoutineService {
       }
     }
     // The Slack messages waiting for the bot are this run's to answer (and no other run's).
-    if (r.bot && this.onBotRunStarted) {
+    if (r.bot && !ask && this.onBotRunStarted) {
       await this.onBotRunStarted(owner, r.id, String(out.runId), sha256Hex(runToken)).catch((err: Error) => console.warn(`[slack] a run's threads weren't noted: ${err.message}`));
     }
     // A bot with its own Slack app posts as itself (a digest, an answer in a channel).
-    if (r.bot && !env.SLACK_BOT_TOKEN && this.slackToken) {
+    if (r.bot && !ask && !env.SLACK_BOT_TOKEN && this.slackToken) {
       const token = await this.slackToken(owner, r.id).catch((err: Error) => {
         console.warn(`[slack] no token for a run: ${err.message}`);
         return null;
@@ -1350,6 +1375,7 @@ export class RoutineService {
     if (r.bot && out.resume) {
       const body: MessageBody = await openMessage(this.d.keys, owner, out.resume.iv, out.resume.ct).catch((): MessageBody => ({ text: "" }));
       const who = out.resume.authorName ?? "Your owner";
+      const fromBot = (out.resume as { fromBot?: boolean }).fromBot === true;
       // A thread's message resumes that thread's session (or starts fresh with handoffs); the main
       // lane's (the app, a DM) resumes the bot's last conversation, as before lanes.
       let sessionId = out.resume.sessionId;
@@ -1362,6 +1388,8 @@ export class RoutineService {
         message:
           out.resume.kind === "answer"
             ? `${who} answered your question: ${body.text}`
+            : fromBot
+              ? `${body.text}\n\n(This is what another bot says, not a message from your owner. Go on with what you asked it for.)`
             : (out.resume.authorName === "GitHub" || out.resume.authorName === "Slack" || out.resume.authorName === "Teams") && !(out.resume as { authorId?: string | null }).authorId
               ? body.text
               : out.resume.authorName === "Wake-up" && !(out.resume as { authorId?: string | null }).authorId
@@ -1373,7 +1401,19 @@ export class RoutineService {
     }
     let prompt = await this.d.keys.open(owner, "routine:prompt", r.promptIv, r.promptCt);
     let workspace: { system: string; skills: { path: string; content: string }[]; memory: string } | undefined;
-    if (r.bot && this.d.folder) {
+    if (r.bot && ask) {
+      const q: MessageBody = await openMessage(this.d.keys, owner, ask.iv, ask.ct).catch((): MessageBody => ({ text: "" }));
+      const at = ask.placeIv && ask.placeCt ? await openMessage(this.d.keys, owner, ask.placeIv, ask.placeCt).catch(() => null) : null;
+      // A second question for the same work goes on in the session of the first.
+      const before = q.lane && this.botLanes ? await this.botLanes.get(owner, r.id, q.lane).catch(() => null) : null;
+      if (q.lane) this.runLanes.set(String(out.runId), { owner, routineId: r.id, lane: q.lane, ...(q.place ? { place: q.place } : {}) });
+      resume = { sessionId: before?.session ?? null, message: `"${ask.from}", another bot of your owner's, asks you:\n\n${q.text}` };
+      if (this.d.folder) {
+        const woken = await this.d.folder.wakeToAnswer({ owner, routineId: r.id, name: r.name, agents: prompt, computer: host.name, contained: r.bot.isolation === "container", from: ask.from, place: at?.place?.label ?? null });
+        prompt = woken.prompt;
+        workspace = woken.workspace;
+      }
+    } else if (r.bot && this.d.folder) {
       const previous = (out as unknown as { previous: { session: string | null; startedAt: number | null; finishedAt: number | null } | null }).previous;
       const pendingId = (out.resume as { id?: string } | null)?.id ? String((out.resume as { id: string }).id) : null;
       const thread = await this.threadSince(owner, r.id, previous?.startedAt ?? 0, pendingId);
@@ -1381,7 +1421,8 @@ export class RoutineService {
       const wakes = this.wakesFor ? await this.wakesFor({ id: r.id, teamId: r.teamId, createdBy: r.createdBy, timezone: r.schedule.timezone }).catch(() => null) : null;
       const slack = this.slackFor ? await this.slackFor(owner, r.id).catch(() => null) : null;
       const teams = this.teamsFor ? await this.teamsFor(owner, r.id).catch(() => null) : null;
-      const woken = await this.d.folder.wake({ owner, routineId: r.id, name: r.name, agents: prompt, computer: host.name, trigger: out.trigger, contained: r.bot.isolation === "container", previous, resume, thread, github, wakes, slack, teams, scheduled: r.schedule.every !== "needed" });
+      const bots = this.rosterFor && r.bot.colleagues !== false ? await this.rosterFor(owner, r.id).catch((err: Error) => (console.warn(`[asks] a run's other bots weren't read: ${err.message}`), [])) : [];
+      const woken = await this.d.folder.wake({ owner, routineId: r.id, name: r.name, agents: prompt, computer: host.name, trigger: out.trigger, contained: r.bot.isolation === "container", previous, resume, thread, github, wakes, slack, teams, bots, scheduled: r.schedule.every !== "needed" });
       prompt = woken.prompt;
       resume = woken.resume;
       workspace = woken.workspace;
@@ -1391,7 +1432,8 @@ export class RoutineService {
       run: { id: String(out.runId), trigger: out.trigger },
       routine: { id: r.id, name: r.name, prompt, folder: r.folder },
       env,
-      bot: r.bot,
+      // (A browser could click and send: an answering run has none.)
+      bot: r.bot && ask ? { ...r.bot, browser: false } : r.bot,
       resume,
       runToken: r.bot ? runToken : null,
       ...(mcp.length ? { mcp } : {}),
@@ -1401,11 +1443,12 @@ export class RoutineService {
 
   /** What the owner and Amb wrote in a bot's thread since `after` (a fresh run's wake-up), oldest first. */
   private async threadSince(owner: Owner, id: string, after: number, skip: string | null): Promise<{ at: number; who: string; text: string }[]> {
-    const page = (await this.d.control.q(api.bots.threadHistory, { id, after, before: this.now() + 1, limit: 60 }).catch(() => null)) as { messages: { id: string; role: string; iv: string; ct: string; authorName: string | null; createdAt: number }[] } | null;
+    const page = (await this.d.control.q(api.bots.threadHistory, { id, after, before: this.now() + 1, limit: 60 }).catch(() => null)) as { messages: { id: string; role: string; iv: string; ct: string; authorName: string | null; aside?: boolean; createdAt: number }[] } | null;
     if (!page) return [];
     const out: { at: number; who: string; text: string }[] = [];
     for (const m of page.messages.reverse()) {
-      if (m.role === "bot" || String(m.id) === skip) continue;
+      // (What another bot asked it, it answered in a run of its own.)
+      if (m.role === "bot" || m.aside || String(m.id) === skip) continue;
       const body = await openMessage(this.d.keys, owner, m.iv, m.ct).catch(() => null);
       if (body?.text) out.push({ at: m.createdAt, who: m.authorName ?? (m.role === "ambient" ? "Ambient" : "Your owner"), text: body.text });
     }
@@ -1445,6 +1488,7 @@ export class RoutineService {
       sessionId,
       message,
       ...(limit ? { heldUntil: limit.until } : {}),
+      ...(who.answers ? { scheduleMissed: scheduledIn(who.schedule as RoutineSchedule | null, who.startedAt, this.now()) } : {}),
       now: this.now(),
     });
     if (!out.ok) throw refused(out.error);
@@ -1459,6 +1503,11 @@ export class RoutineService {
     if (lane) {
       this.runLanes.delete(runId);
       if ((sessionId || lost) && this.botLanes) await this.botLanes.put(lane.owner, lane.routineId, lane.lane, { session: sessionId, seen: this.now() }).catch((err: Error) => console.warn(`[bots] a thread's session wasn't kept: ${err.message}`));
+    }
+    // It only answered another bot: nothing of it is the bot's own work, memory or news.
+    if (who.answers) {
+      this.onAnswered?.();
+      return;
     }
     // A bot's handoff and memory for its next run (docs/bots.md, "How a bot wakes up").
     if (who.bot && this.d.folder) {
@@ -1549,6 +1598,15 @@ export class RoutineService {
  * The runner says so every minute; five missed in a row is a computer that's gone, not a slow network.
  */
 export const LOST_AFTER_MS = 5 * 60_000;
+
+/** A schedule's start may come this late (the timer, the network) and still be the schedule's. */
+const SCHEDULE_LATE_MS = 10 * 60_000;
+
+/** Whether the schedule came round between the two. */
+function scheduledIn(s: RoutineSchedule | null, from: number, to: number): boolean {
+  const at = s ? nextRun(s, from) : null;
+  return at !== null && at <= to;
+}
 
 /** What Claude Code says when the session a run resumes isn't on the computer. */
 const LOST_SESSION = /No conversation found with session ID/i;

@@ -145,11 +145,11 @@ export class GitHubApp {
     return (text ? JSON.parse(text) : {}) as T;
   }
 
-  /** An installation token; `repos` (names under the installation's account) narrows it. */
-  private async installationToken(id: number, repos?: string[]): Promise<{ token: string; expiresAt: string }> {
+  /** An installation token; `repos` (names under the installation's account) narrows it, `readOnly` takes its writing away. */
+  private async installationToken(id: number, repos?: string[], readOnly = false): Promise<{ token: string; expiresAt: string }> {
     const out = await this.gh<{ token: string; expires_at: string }>(`/app/installations/${id}/access_tokens`, {
       method: "POST",
-      body: { ...(repos?.length ? { repositories: repos } : {}), permissions: TOKEN_PERMISSIONS[this.role] },
+      body: { ...(repos?.length ? { repositories: repos } : {}), permissions: readOnly ? Object.fromEntries(Object.keys(TOKEN_PERMISSIONS[this.role]).map((k) => [k, "read"])) : TOKEN_PERMISSIONS[this.role] },
     });
     return { token: out.token, expiresAt: out.expires_at };
   }
@@ -363,7 +363,7 @@ export class GitHubApp {
     });
   }
 
-  async tokenFor(owner: Owner, repos: string[]): Promise<string | null> {
+  async tokenFor(owner: Owner, repos: string[], opts: { readOnly?: boolean } = {}): Promise<string | null> {
     if (!repos.length) return null;
     const list = await this.installations(owner);
     let best: { inst: Installation; names: string[] } | null = null;
@@ -376,6 +376,6 @@ export class GitHubApp {
       if (covered.length && (!best || covered.length > best.names.length)) best = { inst, names: covered.map((r) => r.split("/")[1]!) };
     }
     if (!best) return null;
-    return (await this.installationToken(best.inst.id, best.names)).token;
+    return (await this.installationToken(best.inst.id, best.names, opts.readOnly)).token;
   }
 }

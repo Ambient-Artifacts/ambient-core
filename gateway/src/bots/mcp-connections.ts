@@ -125,6 +125,8 @@ export interface McpTool {
   description: string;
   /** The tool's JSON Schema for its arguments, as the server gave it (a very long one with shorter descriptions, fitSchema). */
   inputSchema: Record<string, unknown>;
+  /** The server says it only reads (readOnlyHint): what a run that answers another bot may use (bots/asks.ts). */
+  readOnly?: true;
 }
 
 interface Stored {
@@ -597,6 +599,7 @@ export class McpConnections {
           name: t.name,
           description: (t.description ?? "").slice(0, DESCRIPTION_MAX),
           inputSchema: fitSchema((t.inputSchema ?? {}) as Record<string, unknown>),
+          ...(t.annotations?.readOnlyHint === true ? { readOnly: true as const } : {}),
         };
       });
     } catch (err) {

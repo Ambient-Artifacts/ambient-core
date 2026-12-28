@@ -41,6 +41,7 @@ import { GitHubEvents } from "./bots/github.ts";
 import { GitHubApps } from "./bots/github-apps.ts";
 import { SlackApps } from "./bots/slack-apps.ts";
 import { BotAskers } from "./bots/askers.ts";
+import { BotAsks } from "./bots/asks.ts";
 import { TeamsApps } from "./bots/teams-apps.ts";
 import { TeamAmb } from "./bots/team-amb.ts";
 import { sameName, TeamCorrections } from "./channels/teams-corrections.ts";
@@ -245,6 +246,11 @@ export function createApp(deps: AppDeps) {
   const wakes = new Wakes({ routines, startNow: (hostId, routineId) => startNow?.(hostId, routineId) ?? false });
   folders.wakes = wakes;
   routines.wakesFor = (r) => wakes.forRun(r);
+  // Bots ask each other (bots/asks.ts): the answer is taken by the run that waits, or starts a new one.
+  const asks = new BotAsks({ routines, askers: () => folders.askers, startNow: (hostId, routineId) => startNow?.(hostId, routineId) ?? false });
+  folders.asks = asks;
+  routines.rosterFor = (owner, id) => asks.roster(owner, id);
+  routines.onAnswered = () => void asks.tick();
   const userName = async (uid: string) => (await directory.user(uid))?.name;
   const readers: ReaderSource = {
     personal: (uid) => wiki.reader(uid),
@@ -491,7 +497,7 @@ export function createApp(deps: AppDeps) {
   const githubApp = new GitHubApps({ control, keys: routineKeys, master: config.masterKey, origin: config.origin, github, shared: config.githubApp, apiBase: config.githubApp?.apiBase, fetchImpl: deps.githubFetch ?? deps.fetchImpl });
   folders.githubApp = githubApp;
   github.appOf = async (owner, bot) => (await githubApp.appFor(owner, bot))?.key ?? null;
-  routines.githubToken = async (owner, id) => githubApp.tokenFor(owner, { id, ...(await github.watchOf(owner, id)) });
+  routines.githubToken = async (owner, id, opts) => githubApp.tokenFor(owner, { id, ...(await github.watchOf(owner, id)) }, opts);
   // MCP servers people connect once and give to bots or to Amb (docs/bots.md, "MCP connections");
   // a run reaches them through the gateway (bots/mcp-relay.ts), never with their key.
   const mcpConnections = new McpConnections({ control, keys: routineKeys, origin: config.origin, allowLocal: deps.mcpConnections?.allowLocal, apps: { ...(config.googleServices ? { google: config.googleServices } : {}), ...(config.microsoftServices ? { microsoft: config.microsoftServices } : {}) } });
@@ -628,6 +634,7 @@ export function createApp(deps: AppDeps) {
     heartbeat.start();
     automations.start();
     wakes.start();
+    asks.start();
     learning.start();
     // Runs whose computer went away mid-run end with a note (routines/service.ts, endLostRuns).
     routines.startLostRuns();

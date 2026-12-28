@@ -20,7 +20,7 @@ export interface Principal {
   teams: Team[];
   /** A bot's run (mcp/bot-principal.ts): the brain as an employee's AI app has it, no more. */
   /** A bot's run (bot-principal.ts); runTokenHash proves it's that bot, for its own files. */
-  bot?: { routineId: string; name: string; teamId?: string | null; runTokenHash?: string };
+  bot?: { routineId: string; name: string; teamId?: string | null; runTokenHash?: string; /** It only answers another bot's question (bots/asks.ts). */ answers?: boolean; /** It may ask other bots. */ asks?: boolean };
   /** A team's Amb answering in a channel: the conversations it's answering in now (read_channel). */
   channels?: string[];
 }
