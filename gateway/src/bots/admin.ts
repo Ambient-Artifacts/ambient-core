@@ -63,7 +63,7 @@ export class AdminService {
   async codexLogin(actor: Actor, ref: string): Promise<{ computer: string; url: string; code: string; expiresAt: number }> {
     const c = await this.d.routines.openaiComputer(actor, ref);
     if (!this.d.computers.connected(c.id))
-      throw refused("not_connected", `${c.name} isn't connected to Ambient right now (its runner signs Codex in). Or sign in there yourself: codex login --device-auth, as the loops' user.`, 409);
+      throw refused("not_connected", `${c.name} isn't connected to Ambient right now (its runner signs Codex in). Or sign in there yourself: codex login --device-auth, as the user the bots run as.`, 409);
     try {
       return { computer: c.name, ...(await this.d.computers.codexLogin(c.id)) };
     } catch (err) {

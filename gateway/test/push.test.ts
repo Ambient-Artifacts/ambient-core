@@ -8,7 +8,7 @@ import { apnsSender, type PushDevice, type PushMessage, type PushOutcome } from 
 import { appCall, signIn, startStack, type Stack } from "./helpers.ts";
 
 const TOKEN = "a1".repeat(32);
-const message: PushMessage = { title: "Loop failed", body: "“Blog draft” didn't finish.", url: "ambient://routine/r1?run=x1", thread: "routines", collapseId: "routine-failed-r1" };
+const message: PushMessage = { title: "Bot failed", body: "“Blog draft” didn't finish.", url: "ambient://routine/r1?run=x1", thread: "routines", collapseId: "routine-failed-r1" };
 
 describe("the APNs sender", () => {
   let apple: Http2Server;
@@ -49,7 +49,7 @@ describe("the APNs sender", () => {
     const jwt = String(headers.authorization).replace(/^bearer /, "");
     expect(decodeProtectedHeader(jwt)).toMatchObject({ alg: "ES256", kid: "KEY1234567" });
     expect((await jwtVerify(jwt, publicKey, { issuer: "TEAM123456" })).payload.iat).toBeTypeOf("number");
-    expect(JSON.parse(body)).toEqual({ aps: { alert: { title: "Loop failed", body: "“Blog draft” didn't finish." }, sound: "default", "thread-id": "routines" }, url: "ambient://routine/r1?run=x1" });
+    expect(JSON.parse(body)).toEqual({ aps: { alert: { title: "Bot failed", body: "“Blog draft” didn't finish." }, sound: "default", "thread-id": "routines" }, url: "ambient://routine/r1?run=x1" });
   });
 
   it("keeps its provider token, and renews it when Apple says it expired", async () => {
@@ -139,7 +139,7 @@ describe("a failed routine run", () => {
     expect(sent[0]).toEqual({
       device: { token: TOKEN, sandbox: true, platform: "ios" },
       message: {
-        title: "Loop failed",
+        title: "Bot failed",
         body: "“Blog draft” didn't finish. Open it to see what went wrong.",
         url: `ambient://routine/${id}?run=${runId}`,
         thread: "routines",
