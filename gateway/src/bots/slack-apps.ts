@@ -686,6 +686,21 @@ export class SlackApps {
     return true;
   }
 
+  /** The owner's account goes: every app of theirs is taken out of Slack, its token first, and the workspace forgotten. */
+  async leave(owner: Owner): Promise<boolean> {
+    const rows = (await this.d.control.q(api.records.list, { ...ownerArgs(owner), kind: APP, prefix: "" })) as { key: string }[];
+    const out = await Promise.all(
+      rows.map(async ({ key }) => {
+        const token = await this.botToken(owner, key);
+        const revoked = token ? await this.call("auth.revoke", token, {}, { form: true }).catch(() => ({ ok: false, error: "unreachable" })) : { ok: true };
+        await this.remove(owner, key);
+        return revoked.ok || ["invalid_auth", "token_revoked", "account_inactive"].includes(String(revoked.error));
+      }),
+    );
+    if ((await this.workspace(owner)).connected) await this.disconnect(owner);
+    return out.every(Boolean);
+  }
+
   /** A run's Slack token (SLACK_BOT_TOKEN): it posts as the bot itself. */
   async botToken(owner: Owner, routineId: string): Promise<string | null> {
     return (await this.get<AppRecord>(owner, APP, routineId))?.botToken ?? null;

@@ -132,6 +132,7 @@ beforeAll(async () => {
         case "chat.update":
           return json({ ok: true });
         case "reactions.add":
+        case "auth.revoke":
         case "apps.manifest.delete":
         case "apps.icon.set":
           return json({ ok: true });
@@ -1550,5 +1551,20 @@ describe("pinned: a team's Ambient in a Slack channel", () => {
         },
       ]
     `);
+  });
+});
+
+describe("deleting the account", () => {
+  it("ends its bots' Slack tokens and deletes their apps", async () => {
+    expect((await call("PUT", "/v1/app/slack", { refreshToken: "xoxe-1-last" })).status).toBeLessThan(300);
+    const add = await call("POST", "/v1/app/slack/ambient", { name: "Acme Brain" });
+    const state = new URL(String(add.json.url)).searchParams.get("state")!;
+    await fetch(`${s.origin}/v1/slack/installed?code=good-code&state=${encodeURIComponent(state)}`, { redirect: "manual" });
+    expect((await call("GET", "/v1/app/slack/ambient")).json).toMatchObject({ app: { installed: true } });
+    const from = calls.length;
+    expect((await call("DELETE", "/v1/app/me", {})).json).toMatchObject({ deleted: true, unfinished: [] });
+    const ended = calls.slice(from);
+    expect(ended.filter((c) => c.method === "auth.revoke").map((c) => c.auth)).toContain("Bearer xoxb-chatty");
+    expect(ended.filter((c) => c.method === "apps.manifest.delete").map((c) => c.args.app_id)).toContain("A1");
   });
 });

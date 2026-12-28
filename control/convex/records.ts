@@ -4,6 +4,7 @@
 import { v } from "convex/values";
 import type { Doc } from "./_generated/dataModel.js";
 import { mutation, query, type MutationCtx } from "./_generated/server.js";
+import { assertAccount } from "./lib/account.js";
 import { assertService, secretArg } from "./lib/service.js";
 
 const owner = { ownerKind: v.union(v.literal("user"), v.literal("team")), ownerId: v.string() };
@@ -96,6 +97,7 @@ export const put = mutation({
   },
   handler: async (ctx, { secret, keep, ifVersion, now, ...a }) => {
     assertService(secret);
+    if (a.ownerKind === "user") await assertAccount(ctx, a.ownerId);
     const prev = await latestOf(ctx, a);
     if (ifVersion !== undefined && (prev?.version ?? 0) !== ifVersion) return { ok: false as const, error: "changed", version: prev?.version ?? 0 };
     if (prev) await ctx.db.patch(prev._id, { latest: false });

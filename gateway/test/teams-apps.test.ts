@@ -1027,6 +1027,16 @@ describe("Ambient itself in Teams", () => {
     expect(updated.length + sent.length).toBeGreaterThan(0);
     expect((await call("DELETE", "/v1/app/teams/ambient")).status).toBe(204);
   });
+
+  it("goes with its owner's account, like their bots' apps: deleted at Microsoft, and the tenant forgotten", async () => {
+    expect((await call("POST", "/v1/app/teams/ambient", { name: "Acme Brain" })).status).toBe(200);
+    const from = seen.length;
+    expect(await s.folders.teams!.leave({ kind: "user", uid: lena.user.uid })).toBe(true);
+    const deletes = seen.slice(from).filter((c) => c.method === "DELETE").map((c) => new URL(c.url).pathname);
+    expect(deletes.some((p) => p.startsWith("/v1.0/appCatalogs/teamsApps/"))).toBe(true);
+    expect(deletes.some((p) => p.startsWith("/v1.0/applications/"))).toBe(true);
+    expect((await call("GET", "/v1/app/teams/ambient")).json).toMatchObject({ tenant: false, app: null });
+  });
 });
 
 describe("Ambient for a team in Teams", () => {

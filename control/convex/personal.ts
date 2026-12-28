@@ -2,6 +2,7 @@
 // after reading; nothing here can read note text.
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server.js";
+import { assertAccount } from "./lib/account.js";
 import { assertService, secretArg } from "./lib/service.js";
 
 export const getKey = query({
@@ -20,6 +21,7 @@ export const putKeyIfAbsent = mutation({
     assertService(secret);
     const k = await ctx.db.query("userKeys").withIndex("by_user", (q) => q.eq("userId", uid)).unique();
     if (k) return { masterKeyId: k.masterKeyId, wrapped: k.wrapped };
+    await assertAccount(ctx, uid);
     await ctx.db.insert("userKeys", { userId: uid, masterKeyId, wrapped, createdAt: now });
     return { masterKeyId, wrapped };
   },

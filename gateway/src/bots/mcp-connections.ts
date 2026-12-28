@@ -167,6 +167,8 @@ export interface AppClient {
   clientSecret: string;
   /** Tests: where the app's secret may be sent (the app's own token endpoint otherwise, APP_TOKEN_ENDPOINTS). */
   tokenEndpoint?: string;
+  /** Tests: where a sign-in is revoked (APP_REVOKE_ENDPOINTS otherwise). */
+  revokeEndpoint?: string;
 }
 
 /**
@@ -177,6 +179,9 @@ const APP_TOKEN_ENDPOINTS: Record<RegisteredApp, string> = {
   google: "https://oauth2.googleapis.com/token",
   microsoft: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
 };
+
+/** Where a registered app's sign-in is revoked, with the token alone. Microsoft has no such address: the person removes Ambient at myapps.microsoft.com, or the sign-in runs out. */
+const APP_REVOKE_ENDPOINTS: Partial<Record<RegisteredApp, string>> = { google: "https://oauth2.googleapis.com/revoke" };
 
 /** Microsoft's sign-in (v2) refuses the `resource` parameter (RFC 8707): it's left out there. */
 const APP_NO_RESOURCE: Record<RegisteredApp, boolean> = { google: false, microsoft: true };
@@ -773,6 +778,51 @@ export class McpConnections {
   async remove(owner: Owner, id: string): Promise<void> {
     const c = await this.need(owner, id);
     await this.write(owner, c, true);
+  }
+
+  /** The owner's account goes: sign-ins are revoked where the service has a way, and ones under way are dropped. False when a service refused. */
+  async leave(owner: Owner): Promise<boolean> {
+    const pending = (await this.d.control.q(api.records.list, { ...ownerArgs(owner), kind: PENDING, prefix: "" })) as { key: string }[];
+    await Promise.all(pending.map((p) => this.setStateOwner(p.key, null)));
+    const out = await Promise.all(
+      (await this.all(owner)).map((c) =>
+        this.revoke(c).catch((err: Error) => {
+          console.warn(`[mcp] a sign-in at ${new URL(c.url).hostname} wasn't revoked: ${err.message}`);
+          return false;
+        }),
+      ),
+    );
+    return out.every(Boolean);
+  }
+
+  /** Ends a sign-in at its service (RFC 7009); true too when there's none, or no way to. */
+  private async revoke(c: Stored): Promise<boolean> {
+    const o = c.oauth;
+    if (!o?.tokens) return true;
+    const form: Record<string, string> = {};
+    const headers: Record<string, string> = { "content-type": "application/x-www-form-urlencoded" };
+    let endpoint: string | undefined;
+    if (o.app) {
+      endpoint = this.d.apps?.[o.app]?.revokeEndpoint ?? APP_REVOKE_ENDPOINTS[o.app];
+    } else {
+      const info = await discoverOAuthServerInfo(c.url, { fetchFn: this.guarded() });
+      endpoint = (info.authorizationServerMetadata as { revocation_endpoint?: string } | undefined)?.revocation_endpoint;
+      const secret = o.client?.client_secret;
+      if (o.client && secret && o.method === "client_secret_basic") headers.authorization = `Basic ${Buffer.from(`${encodeURIComponent(o.client.client_id)}:${encodeURIComponent(secret)}`).toString("base64")}`;
+      else if (o.client) Object.assign(form, { client_id: o.client.client_id, ...(secret ? { client_secret: secret } : {}) });
+    }
+    if (!endpoint) return true;
+    const end = async (token: string, hint: string) => {
+      const res = await this.guarded()(endpoint, { method: "POST", headers, body: new URLSearchParams({ ...form, token, token_type_hint: hint }).toString(), signal: AbortSignal.timeout(CONNECT_TIMEOUT_MS) });
+      if (!res.ok) console.warn(`[mcp] ${new URL(endpoint).hostname} didn't revoke a sign-in: ${res.status}`);
+      return res.ok;
+    };
+    const { refresh_token: refresh, access_token: access } = o.tokens;
+    if (!refresh) return end(access, "access_token");
+    const ok = await end(refresh, "refresh_token");
+    // Google ends the whole sign-in with either; others may leave the access token until it runs out.
+    if (!o.app) await end(access, "access_token").catch(() => false);
+    return ok;
   }
 
   private async need(owner: Owner, id: string): Promise<Stored> {

@@ -624,7 +624,9 @@ export default defineSchema({
     routineId: v.id("routines"),
     userId: v.id("users"),
     at: v.number(),
-  }).index("by_routine_user", ["routineId", "userId"]),
+  })
+    .index("by_routine_user", ["routineId", "userId"])
+    .index("by_user", ["userId"]),
 
   /**
    * A wake-up a bot booked for itself (docs/bots.md, "Wake-ups"): at `at` its thread gets the
@@ -684,7 +686,9 @@ export default defineSchema({
     ct: v.string(),
     attempts: v.number(),
     createdAt: v.number(),
-  }).index("by_created", ["createdAt"]),
+  })
+    .index("by_created", ["createdAt"])
+    .index("by_owner", ["ownerKind", "ownerId"]),
 
   // A lane's Claude Code session, backed up sealed (sessionBackups.ts): one per lane.
   sessionBackups: defineTable({

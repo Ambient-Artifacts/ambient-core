@@ -68,6 +68,7 @@ beforeAll(async () => {
       const json = (status: number, v: unknown) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(v));
       const inst = /^\/app\/installations\/(\d+)$/.exec(req.url ?? "");
       if (req.method === "GET" && inst) return jwtOk(auth) ? json(200, { id: Number(inst[1]), account: { login: "Acme-Org" }, repository_selection: selection }) : json(401, { message: "bad jwt" });
+      if (req.method === "DELETE" && inst) return jwtOk(auth) ? res.writeHead(204).end() : json(401, { message: "bad jwt" });
       if (req.method === "POST" && /^\/app\/installations\/\d+\/access_tokens$/.test(req.url ?? "")) {
         if (!jwtOk(auth)) return json(401, { message: "bad jwt" });
         return json(201, { token: `ghs_inst_${++tokens}`, expires_at: "2026-11-18T20:00:00Z" });
@@ -228,6 +229,22 @@ describe("unlinking and the tools", () => {
     expect(start.env.GH_TOKEN).toBeUndefined();
     await hostCall(host, "POST", `/v1/host/runs/${start.run.id}`, { status: "succeeded", summary: "ok" });
     expect((await appDeliver("pull_request", { action: "opened", installation: { id: 77 }, repository: { full_name: "Acme-Org/web" } })).json.result).toBe("not linked");
+  });
+});
+
+describe("deleting the account", () => {
+  it("removes the person's installations at GitHub, and not one that's someone else's by now", async () => {
+    const link = async (id: number, who: AppSession) => {
+      const { url } = (await call("POST", "/v1/app/github/connect", undefined, who)).json as { url: string };
+      await fetch(`${s.origin}/v1/github/installed?installation_id=${id}&setup_action=install&state=${encodeURIComponent(stateOf(url))}`);
+    };
+    await link(81, ben);
+    await link(82, ben);
+    await link(82, lena);
+    expect((await call("DELETE", "/v1/app/me", {}, ben)).json).toMatchObject({ deleted: true, unfinished: [] });
+    expect(seen.filter((x) => x.method === "DELETE").map((x) => x.path)).toEqual(["/app/installations/81"]);
+    expect((await installations()).map((i) => i.id)).toEqual([82]);
+    expect((await appDeliver("pull_request", { action: "opened", installation: { id: 81 }, repository: { full_name: "Acme-Org/web" } })).json.result).toBe("not linked");
   });
 });
 

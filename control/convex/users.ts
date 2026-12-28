@@ -357,8 +357,9 @@ export const beginDeletion = mutation({
 });
 
 const PURGE_BATCH = 200;
+const BIG_BATCH = 50;
 
-/** Deletes up to `PURGE_BATCH` of the user's rows; the user row last. Call until `done`. */
+/** Deletes up to `PURGE_BATCH` of the user's rows (lib/account.ts says which tables); the user row last. Call until `done`. */
 export const purgeBatch = mutation({
   args: { ...secretArg, uid: v.id("users") },
   handler: async (ctx, { secret, uid }) => {
@@ -372,7 +373,7 @@ export const purgeBatch = mutation({
       left -= ids.length;
     };
     const take = PURGE_BATCH;
-    const byUser = (table: "personalWork" | "userKeys" | "voices" | "repos" | "pairingCodes" | "appSessions" | "pats" | "routineHosts" | "pushDevices" | "widgetDevices" | "widgetReloads") =>
+    const byUser = (table: "personalWork" | "userKeys" | "voices" | "repos" | "pairingCodes" | "appSessions" | "pats" | "routineHosts" | "pushDevices" | "widgetDevices" | "widgetReloads" | "ambientChat" | "ambientState" | "decisions" | "botReads") =>
       ctx.db.query(table).withIndex("by_user", (q) => q.eq("userId", uid)).take(take);
 
     await drop((await ctx.db.query("personalPages").withIndex("by_user_path", (q) => q.eq("userId", uid)).take(left)).map((r) => r._id));
@@ -385,12 +386,27 @@ export const purgeBatch = mutation({
       for (const f of files) await ctx.storage.delete(f.storageId);
       await drop(files.map((r) => r._id));
     }
-    for (const table of ["personalWork", "userKeys", "voices", "repos", "pairingCodes", "appSessions", "pats", "routineHosts", "pushDevices", "widgetDevices", "widgetReloads"] as const) {
+    for (const table of ["personalWork", "userKeys", "voices", "repos", "pairingCodes", "appSessions", "pats", "routineHosts", "pushDevices", "widgetDevices", "widgetReloads", "ambientChat", "ambientState", "decisions", "botReads"] as const) {
       if (left <= 0) break;
       await drop((await byUser(table)).slice(0, left).map((r) => r._id));
     }
+    if (left > 0) await drop((await ctx.db.query("approvals").withIndex("by_user", (q) => q.eq("uid", uid)).take(left)).map((r) => r._id));
     if (left > 0) await purgeRoutines(ctx, uid, (n) => (left -= n), () => left);
     if (left <= 0) return { done: false };
+
+    // What's kept by owner: folders, memory and connections (records), sessions' backups with their
+    // stored bytes, and turns in flight. Bigger rows, so fewer at a time.
+    const mine = { ownerKind: "user" as const, ownerId: String(uid) };
+    const records = await ctx.db.query("records").withIndex("by_key", (q) => q.eq("ownerKind", mine.ownerKind).eq("ownerId", mine.ownerId)).take(BIG_BATCH);
+    await drop(records.map((r) => r._id));
+    if (records.length === BIG_BATCH) return { done: false };
+    const backups = await ctx.db.query("sessionBackups").withIndex("by_lane", (q) => q.eq("ownerKind", mine.ownerKind).eq("ownerId", mine.ownerId)).take(BIG_BATCH);
+    for (const b of backups) await ctx.storage.delete(b.storageId);
+    await drop(backups.map((r) => r._id));
+    if (backups.length === BIG_BATCH) return { done: false };
+    const turns = await ctx.db.query("turns").withIndex("by_owner", (q) => q.eq("ownerKind", mine.ownerKind).eq("ownerId", mine.ownerId)).take(BIG_BATCH);
+    await drop(turns.map((r) => r._id));
+    if (turns.length === BIG_BATCH) return { done: false };
 
     // Nothing of theirs is left: the user row goes too.
     await ctx.db.delete(uid);
@@ -398,7 +414,7 @@ export const purgeBatch = mutation({
   },
 });
 
-/** Their personal routines with their runs, and their personal secrets. A team's routines stay the team's. */
+/** Their personal routines and bots with their runs, threads, wake-ups and own GitHub Apps, and their personal secrets. A team's routines stay the team's. */
 async function purgeRoutines(ctx: MutationCtx, uid: Id<"users">, spent: (n: number) => void, left: () => number) {
   const routines = await ctx.db.query("routines").withIndex("by_user", (q) => q.eq("userId", uid)).collect();
   for (const r of routines) {
@@ -407,6 +423,17 @@ async function purgeRoutines(ctx: MutationCtx, uid: Id<"users">, spent: (n: numb
     for (const run of runs) await ctx.db.delete(run._id);
     spent(runs.length);
     if (left() <= 0) return;
+    for (const page of [
+      () => ctx.db.query("botMessages").withIndex("by_routine", (q) => q.eq("routineId", r._id)).take(left()),
+      () => ctx.db.query("botWakes").withIndex("by_routine", (q) => q.eq("routineId", r._id)).take(left()),
+      () => ctx.db.query("botReads").withIndex("by_routine_user", (q) => q.eq("routineId", r._id)).take(left()),
+      () => ctx.db.query("githubApps").withIndex("by_routine", (q) => q.eq("routineId", r._id)).take(left()),
+    ]) {
+      const rows: { _id: Id<any> }[] = await page();
+      for (const row of rows) await ctx.db.delete(row._id);
+      spent(rows.length);
+      if (left() <= 0) return;
+    }
     await ctx.db.delete(r._id);
     spent(1);
     if (left() <= 0) return;
