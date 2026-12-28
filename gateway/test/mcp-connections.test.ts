@@ -13,6 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { fitSchema, slugOf } from "../src/bots/mcp-connections.ts";
 import { CATALOG, CATEGORIES } from "../src/bots/mcp-catalog.ts";
+import { sha256Hex } from "../src/crypto.ts";
 import { appCall, mcpClient, signIn, startStack, text, type AppSession, type Stack } from "./helpers.ts";
 
 const KEY = "svc-key-123";
@@ -215,7 +216,7 @@ beforeAll(async () => {
         if (req.method !== "POST") return res.writeHead(405).end();
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
         const server = new McpServer({ name: "pages", version: "1.0.0" });
-        server.registerTool("find_page", { description: "Finds a page by its title.", inputSchema: { title: z.string() } }, async ({ title }) => {
+        server.registerTool("find_page", { description: "Finds a page by its title.", inputSchema: { title: z.string() }, annotations: { readOnlyHint: true } }, async ({ title }) => {
           seen.push({ auth: req.headers.authorization, tool: "find_page", args: { title } });
           return { content: [{ type: "text", text: `Found “${title}”: 3 paragraphs.` }] };
         });
@@ -371,6 +372,22 @@ describe("who has it", () => {
     await call("PUT", `/v1/app/mcp-connections/${id}/grants`, { bot: writer, on: true });
     await hostCall(host, "POST", `/v1/host/runs/${run.run.id}`, { status: "succeeded", summary: "ok" });
     await expect(relay(`/v1/bot/mcp/${id}`, run.runToken)).rejects.toThrow();
+  });
+
+  it("a run that only answers another bot gets the service's reading tools, and no other works", async () => {
+    await hostCall(host, "POST", "/v1/host/sync", { info });
+    const asking = await startRun(other);
+    Object.assign((s.folders.asks as unknown as { d: { waitMs: number } }).d, { waitMs: 10 });
+    await s.folders.asks!.ask(sha256Hex(asking.runToken), "Writer", "Is there a page about the roadmap?");
+    const run = await startRun(writer);
+    expect(JSON.stringify(run)).toContain("Is there a page about the roadmap?");
+    const client = await relay(`/v1/bot/mcp/${id}`, run.runToken);
+    expect((await client.listTools()).tools.map((t) => t.name)).toEqual(["find_page"]);
+    expect(text(await client.callTool({ name: "find_page", arguments: { title: "Roadmap" } }))).toContain("Found");
+    expect(text(await client.callTool({ name: "delete_page", arguments: { id: "x" } }))).toContain("only tools that read");
+    await client.close().catch(() => undefined);
+    await hostCall(host, "POST", `/v1/host/runs/${run.run.id}`, { status: "succeeded", summary: "Yes, one." });
+    await hostCall(host, "POST", `/v1/host/runs/${asking.run.id}`, { status: "succeeded", summary: "ok" });
   });
 
   it("Amb gets a connection of the person's own, by a switch of its own", async () => {

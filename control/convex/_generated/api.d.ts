@@ -9,6 +9,7 @@
  */
 
 import type * as admin from "../admin.js";
+import type * as asks from "../asks.js";
 import type * as attachments from "../attachments.js";
 import type * as auth from "../auth.js";
 import type * as bots from "../bots.js";
@@ -42,6 +43,7 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   admin: typeof admin;
+  asks: typeof asks;
   attachments: typeof attachments;
   auth: typeof auth;
   bots: typeof bots;

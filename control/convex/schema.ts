@@ -34,6 +34,8 @@ export const botSettings = v.object({
   delegate: v.optional(v.union(v.literal("never"), v.literal("brain"), v.literal("most"))),
   /** A headless browser in its runs (in its own container); absent: none. */
   browser: v.optional(v.boolean()),
+  /** Whether it asks its owner's other bots and they ask it (docs/bots.md, "Bots ask each other"); absent: yes, unless only picked people may ask it. */
+  colleagues: v.optional(v.boolean()),
 });
 /** A model choice: the model, its effort, and a model to fall back to (docs/bots.md). */
 export const modelChoice = v.object({ model: v.string(), effort: v.optional(v.string()), fallback: v.optional(v.string()) });
@@ -534,6 +536,8 @@ export default defineSchema({
     seenAt: v.optional(v.number()),
     /** Its next wake-up (botWakes), kept by the wake-up mutations; absent with none booked. */
     nextWakeAt: v.optional(v.number()),
+    /** Another bot's question waits for it (botAsks): its computer starts a run that answers it when nothing of its own is due. */
+    askRequestedAt: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
@@ -569,6 +573,12 @@ export default defineSchema({
     messageId: v.optional(v.id("botMessages")),
     /** It stopped at the computer's Claude limit, until then (docs/bots.md, "When Claude's limit is reached"). */
     heldUntil: v.optional(v.number()),
+    /** It answers another bot's question, and does nothing else (docs/bots.md, "Bots ask each other"). */
+    askId: v.optional(v.id("botAsks")),
+    /** An answering run: the bot's lastRun from before it, put back when it ends (it isn't the bot's own work). */
+    lastRunBefore: v.optional(v.object({ status: runStatus, startedAt: v.number(), finishedAt: v.optional(v.number()), heldUntil: v.optional(v.number()) })),
+    /** A run that starts with another bot's answer goes on with the work that asked: that work's first run (asks.ts counts by it). */
+    chain: v.optional(v.string()),
   })
     .index("by_routine", ["routineId", "startedAt"])
     .index("by_run_token", ["runTokenHash"])
@@ -595,6 +605,10 @@ export default defineSchema({
     answerId: v.optional(v.id("botMessages")),
     /** An answer to an older question than the open one: that question (shown as an inline reply). */
     replyTo: v.optional(v.id("botMessages")),
+    /** Part of an exchange between two bots: the question. */
+    askId: v.optional(v.id("botAsks")),
+    /** In the asked bot's thread: another bot's question and the answer to it. Shown there, but not the bot's own news and nothing its other runs act on. */
+    aside: v.optional(v.boolean()),
     createdAt: v.number(),
   }).index("by_routine", ["routineId", "createdAt"]),
 
@@ -660,6 +674,42 @@ export default defineSchema({
   })
     .index("by_routine", ["routineId", "status", "at"])
     .index("by_due", ["status", "at"]),
+
+  /**
+   * One bot's question to another bot of the same owner (docs/bots.md, "Bots ask each other").
+   * The question and the answer are messages in the asked bot's thread, sealed there.
+   */
+  botAsks: defineTable({
+    fromId: v.id("routines"),
+    toId: v.id("routines"),
+    /** The run that asked, and the one that answers. */
+    fromRunId: v.id("routineRuns"),
+    runId: v.optional(v.id("routineRuns")),
+    /** The work it was asked for: the first run of it (routineRuns.chain). */
+    chain: v.string(),
+    /** The question's hash: the same one asked again while it waits isn't a second one. */
+    hash: v.string(),
+    status: v.union(v.literal("queued"), v.literal("running"), v.literal("answered"), v.literal("failed"), v.literal("expired")),
+    questionId: v.optional(v.id("botMessages")),
+    answerId: v.optional(v.id("botMessages")),
+    /** The conversation it was asked in, sealed with the owner's data key: the answer goes back there. */
+    placeIv: v.optional(v.string()),
+    placeCt: v.optional(v.string()),
+    /** The run that waits for the answer itself, and until when. */
+    waitingRunId: v.optional(v.id("routineRuns")),
+    waitingUntil: v.optional(v.number()),
+    /** Over, and the bot that asked hasn't heard yet; absent before and after. */
+    undelivered: v.optional(v.literal(true)),
+    deliveredAt: v.optional(v.number()),
+    finishedAt: v.optional(v.number()),
+    createdAt: v.number(),
+    expiresAt: v.number(),
+  })
+    .index("by_from", ["fromId", "createdAt"])
+    .index("by_to", ["toId", "status", "createdAt"])
+    .index("by_chain", ["chain"])
+    .index("by_status", ["status", "expiresAt"])
+    .index("by_undelivered", ["undelivered"]),
 
   /**
    * A root command Ambient asked to run on a computer, waiting for the person who asked (or who

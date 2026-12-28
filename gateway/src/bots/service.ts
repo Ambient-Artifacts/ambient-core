@@ -70,6 +70,11 @@ function refused(code: string, message: string, status = 400) {
   return new RoutineError(code, message, status);
 }
 
+/** Why a run can't do what it asked for: it's over, or it's one that only answers another bot (bots/asks.ts). */
+function runRefusal(error: string, over = "This run is over."): RoutineError {
+  return error === "answering" ? refused(error, "You're answering another bot's question: you can't ask your owner or write in your thread in this run. Put what you know, and what's missing, in your last message.", 409) : refused("run_over", over, 409);
+}
+
 export class BotService {
   /** What happened in a bot's thread, for automations (docs/bots.md, "Automations"). */
   onEvent?: (e: AutomationEvent) => void;
@@ -291,7 +296,7 @@ export class BotService {
    */
   async askAs(runTokenHash: string, question: string, choices: string[] = [], details?: string, incoming: IncomingFile[] = [], opts: { ownerOnly?: boolean } = {}): Promise<{ id: string }> {
     const who = await this.d.routines.control.q(api.bots.runOwner, { runTokenHash });
-    if (!who) throw refused("run_over", "This run is over; it can't ask anything anymore.", 409);
+    if (!who || who.answers) throw runRefusal(who ? "answering" : "run_over", "This run is over; it can't ask anything anymore.");
     const owner = this.ownerOf({ teamId: who.teamId ? String(who.teamId) : null, createdBy: String(who.createdBy) });
     const text = question.trim().slice(0, QUESTION_MAX);
     const picks = choices.map((c) => c.trim().slice(0, 120)).filter(Boolean).slice(0, 6);
@@ -300,7 +305,7 @@ export class BotService {
     const files = incoming.length && this.d.attachments ? await this.d.attachments.save(owner, { routineId: String(who.routineId) }, incoming) : [];
     const sealed = await sealMessage(this.d.routines.keys, owner, { text, choices: picks, ...(work ? { details: work } : {}), files });
     const out = await this.d.routines.control.m(api.bots.ask, { runTokenHash, iv: sealed.iv, ct: sealed.ct, now: this.now() });
-    if (!out.ok) throw refused("run_over", "This run is over; it can't ask anything anymore.", 409);
+    if (!out.ok) throw runRefusal(out.error, "This run is over; it can't ask anything anymore.");
     this.onSaid?.(owner, String(out.routineId), [text, ...(picks.length ? [picks.map((p) => `• ${p}`).join("\n")] : []), "(Answer here or in Ambient.)"].join("\n\n"), runTokenHash, { id: String(out.questionId), text, choices: picks, ...(work ? { details: work } : {}) });
     this.onEvent?.({ kind: "bot_asked", uid: String(out.notify), routineId: String(out.routineId), bot: who.name, text, questionId: String(out.questionId) });
     // Ambient looks first (DecisionService): it answers for the owner, or brings it to them.
@@ -385,12 +390,12 @@ export class BotService {
   async runReply(authorization: string | undefined, text: string, incoming: IncomingFile[] = []): Promise<void> {
     const runTokenHash = this.tokenHash(authorization);
     const who = await this.d.routines.control.q(api.bots.runOwner, { runTokenHash });
-    if (!who) throw refused("run_over", "This run is over.", 409);
+    if (!who || who.answers) throw runRefusal(who ? "answering" : "run_over");
     const owner = this.ownerOf({ teamId: who.teamId ? String(who.teamId) : null, createdBy: String(who.createdBy) });
     const files = incoming.length && this.d.attachments ? await this.d.attachments.save(owner, { routineId: String(who.routineId) }, incoming) : [];
     const sealed = await sealMessage(this.d.routines.keys, owner, { text: text.trim().slice(0, MESSAGE_MAX), files });
     const out = await this.d.routines.control.m(api.bots.runReply, { runTokenHash, iv: sealed.iv, ct: sealed.ct, now: this.now() });
-    if (!out.ok) throw refused("run_over", "This run is over.", 409);
+    if (!out.ok) throw runRefusal(out.error);
     // This turn's answer is in the thread: its live text goes (the run goes on with the next).
     this.d.live?.endTurn(String(who.routineId));
     // Its files go where its words go (Slack, Teams), with their bytes so nothing is fetched again.

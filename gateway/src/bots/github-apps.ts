@@ -194,9 +194,9 @@ export class GitHubApps {
   }
 
   /** A run's token: from the bot's App, for its repos, with its role's access. */
-  async tokenFor(owner: Owner, bot: { id: string; repos: string[]; app?: string }): Promise<string | null> {
+  async tokenFor(owner: Owner, bot: { id: string; repos: string[]; app?: string }, opts: { readOnly?: boolean } = {}): Promise<string | null> {
     const a = await this.appFor(owner, bot);
-    return a ? a.tokenFor(owner, bot.repos) : null;
+    return a ? a.tokenFor(owner, bot.repos, opts) : null;
   }
 
   /** Whether the bot's repos are reached through an App (no webhook or GH_TOKEN needed then). */

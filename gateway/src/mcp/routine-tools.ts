@@ -84,7 +84,7 @@ const LOOKS_LINE = Object.entries(BOT_LOOKS).map(([job, wear]) => `${job}: ${wea
 function botLine(r: Routine): string | null {
   if (!r.bot) return null;
   const b = r.bot;
-  const parts = [`Bot: ${STATE_WORDS[b.state] ?? b.state}`, `a ${b.color} ${b.face}${b.wear.length ? ` wearing ${b.wear.join(", ")}` : ""}`, b.runtime === "codex" ? "runs on Codex" : "runs on Claude Code", b.isolation === "container" ? "own container" : "runs on the computer itself", ...(b.browser ? ["has a browser"] : []), `secrets: ${b.secrets === null ? "all of its owner's" : b.secrets.join(", ") || "none"}`, `reports ${b.report === "news" ? "news only" : "every run"}`];
+  const parts = [`Bot: ${STATE_WORDS[b.state] ?? b.state}`, `a ${b.color} ${b.face}${b.wear.length ? ` wearing ${b.wear.join(", ")}` : ""}`, b.runtime === "codex" ? "runs on Codex" : "runs on Claude Code", b.isolation === "container" ? "own container" : "runs on the computer itself", ...(b.browser ? ["has a browser"] : []), ...(b.colleagues === false ? ["doesn't ask or answer other bots"] : b.colleagues ? ["asks and answers other bots"] : []), `secrets: ${b.secrets === null ? "all of its owner's" : b.secrets.join(", ") || "none"}`, `reports ${b.report === "news" ? "news only" : "every run"}`];
   const q = b.openQuestion ? `\n  Asked ${new Date(b.openQuestion.askedAt).toISOString().slice(0, 16).replace("T", " ")} UTC: ${b.openQuestion.text}${b.openQuestion.choices ? ` (choices: ${b.openQuestion.choices.join(" / ")})` : ""}` : "";
   return `  ${parts.join(" · ")}${q}`;
 }
@@ -168,6 +168,7 @@ const BotArg = z
     model: ModelArg.nullable().optional().describe("Its own model; null: the computer's default."),
     delegate: z.enum(["never", "brain", "most"]).optional().describe('What Ambient may answer for the user when this bot asks: "never", "brain" (default: when the brain makes it clear), "most" (all but spending, publishing, deleting).'),
     browser: z.boolean().optional().describe("A headless browser (Chromium) in its runs, to open sites, click through them, fill forms and take screenshots: testing a web app, checking a page. Only in its own container (Claude Code or Codex). Default: on for a new bot in its own container."),
+    colleagues: z.boolean().nullable().optional().describe("Whether it can ask the same owner's other bots a question when it's stuck (ask_bot), and they can ask it. An answer comes from a run that only reads. null (default): yes, except that a bot only picked people may ask isn't asked by other bots; true: yes, that one too; false: neither."),
   })
   .describe("The bot's settings. Every routine is a bot: it has a face and a thread, and can ask the user while it runs.");
 
@@ -1026,7 +1027,7 @@ function registerAutomationTools(server: McpServer, actor: Actor, auto: import("
     {
       title: "Propose a change to a bot",
       description:
-        "Propose a change to one of the user's bots instead of making it: a new AGENTS.md (or other file), or settings (schedule, enabled, bot: isolation, secrets, report, delegate, model, runtime, browser). The user gets it as a decision in the chat with Apply / Not now; it's made only when they say yes. Use it for anything beyond a bot's memory.md and skills when they didn't ask for the change themselves.",
+        "Propose a change to one of the user's bots instead of making it: a new AGENTS.md (or other file), or settings (schedule, enabled, bot: isolation, secrets, report, delegate, model, runtime, browser, colleagues). The user gets it as a decision in the chat with Apply / Not now; it's made only when they say yes. Use it for anything beyond a bot's memory.md and skills when they didn't ask for the change themselves.",
       inputSchema: {
         id: z.string().max(64).describe("The bot's id."),
         path: z.string().max(200).optional().describe("The file to change, e.g. AGENTS.md."),

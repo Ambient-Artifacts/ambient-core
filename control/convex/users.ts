@@ -562,6 +562,7 @@ async function purgeRoutine(ctx: MutationCtx, r: Doc<"routines">, spent: (n: num
     () => ctx.db.query("routineRuns").withIndex("by_routine", (q) => q.eq("routineId", r._id)).take(left()),
     () => ctx.db.query("botMessages").withIndex("by_routine", (q) => q.eq("routineId", r._id)).take(left()),
     () => ctx.db.query("botWakes").withIndex("by_routine", (q) => q.eq("routineId", r._id)).take(left()),
+    () => ctx.db.query("botAsks").withIndex("by_from", (q) => q.eq("fromId", r._id)).take(left()),
     () => ctx.db.query("botReads").withIndex("by_routine_user", (q) => q.eq("routineId", r._id)).take(left()),
     () => ctx.db.query("githubApps").withIndex("by_routine", (q) => q.eq("routineId", r._id)).take(left()),
   ]) {
