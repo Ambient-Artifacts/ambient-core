@@ -4,14 +4,14 @@
 // message unanswered. What the turn needs is sealed by the gateway with its owner's key.
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server.js";
-import { assertAccount } from "./lib/account.js";
+import { assertOwner } from "./lib/account.js";
 import { assertService, secretArg } from "./lib/service.js";
 
 export const enqueue = mutation({
   args: { ...secretArg, kind: v.string(), ownerKind: v.union(v.literal("user"), v.literal("team")), ownerId: v.string(), iv: v.string(), ct: v.string(), now: v.number() },
   handler: async (ctx, { secret, now, ...a }) => {
     assertService(secret);
-    if (a.ownerKind === "user") await assertAccount(ctx, a.ownerId);
+    await assertOwner(ctx, a.ownerKind, a.ownerId);
     return String(await ctx.db.insert("turns", { ...a, attempts: 0, createdAt: now }));
   },
 });

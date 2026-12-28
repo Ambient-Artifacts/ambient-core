@@ -373,6 +373,16 @@ what runs there.
 - **Creating a team** shares the owner's computer with it only when they say so:
   `POST /v1/app/teams { "name": "…", "shareComputer": false }` leaves it theirs alone (`create_team`
   takes `share_computer`). Absent, from apps and tools before it asked: shared, as before.
+- **Its person deletes their account:** they choose, before (`GET /v1/app/me/deletion` says which
+  teams run on their computer; `DELETE /v1/app/me { "keepComputers": ["<id>"] }`). Kept, it becomes
+  the team's own with nobody running it: the wiki and the team's bots stay as they are, the stored
+  sign-ins and what they let Ambient do there go (`giveHostToTeam`). Claude Code's own login on the
+  computer is outside Ambient's reach, and they may still have root, so the owner is told both. The
+  team's owner and admins may remove it (`handedOver`), and a computer connected for the team takes
+  the bots before it. Otherwise it's
+  disconnected, the team's address is cleared (`releaseHost`, also when someone removes their
+  computer), and the next computer connected for the team takes over with an empty wiki; the old
+  one's files stay on it. The team's owner hears of it (`gateway/src/team-handover.ts`).
 - **Not built yet:** each person's own Claude sign-in for their runs on a shared computer (today a
   run uses the computer's), handing a team's computer to another person (and revoking its token when
   the person who ran it leaves: they may still have root there), and moving a team's brain between

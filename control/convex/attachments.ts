@@ -5,7 +5,7 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api.js";
 import { action, internalMutation, internalQuery, mutation, query } from "./_generated/server.js";
-import { assertAccount } from "./lib/account.js";
+import { assertAccount, assertOwner } from "./lib/account.js";
 import { assertService, secretArg } from "./lib/service.js";
 
 const owner = {
@@ -48,6 +48,7 @@ export const record = internalMutation({
   args: { ...owner, storageId: v.id("_storage"), iv: v.string(), metaIv: v.string(), metaCt: v.string(), size: v.number(), now: v.number() },
   handler: async (ctx, { now, ...a }) => {
     if (a.userId) await assertAccount(ctx, a.userId);
+    if (a.teamId) await assertOwner(ctx, "team", a.teamId);
     return ctx.db.insert("attachments", { ...a, createdAt: now });
   },
 });

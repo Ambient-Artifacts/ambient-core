@@ -162,14 +162,14 @@ const BotArg = z
     color: z.enum(BOT_COLORS).optional().describe("Its colour for life; without one it gets one picked by its name."),
     wear: z.array(z.enum(BOT_WEAR)).max(3).optional().describe(`What it wears, to show its job (up to 3; [] for nothing). Looks by job: ${LOOKS_LINE}.`),
     runtime: z.enum(["claude-code", "codex"]).optional().describe('What runs it: "claude-code" (default; a new bot on a computer where only Codex is signed in gets "codex") or "codex" (OpenAI\'s Codex, signed in with the computer\'s ChatGPT plan or an OpenAI key). Switching drops a model of the other runtime and starts its conversation afresh.'),
-    isolation: z.enum(BOT_ISOLATIONS).optional().describe('"container" (default): its own container and workspace with only its granted secrets; "host": on the computer itself, like a loop.'),
+    isolation: z.enum(BOT_ISOLATIONS).optional().describe('"container" (default): its own container and workspace with only its granted secrets; "host": on the computer itself, without a container.'),
     secrets: z.array(z.string().max(64)).max(30).nullable().optional().describe("The names of the secrets its runs get (see list_routines); null: all of its owner's."),
     report: z.enum(BOT_REPORTS).optional().describe('"news" (default): its thread gets a result only when it failed or says something new; "every_run".'),
     model: ModelArg.nullable().optional().describe("Its own model; null: the computer's default."),
     delegate: z.enum(["never", "brain", "most"]).optional().describe('What Ambient may answer for the user when this bot asks: "never", "brain" (default: when the brain makes it clear), "most" (all but spending, publishing, deleting).'),
     browser: z.boolean().optional().describe("A headless browser (Chromium) in its runs, to open sites, click through them, fill forms and take screenshots: testing a web app, checking a page. Only in its own container (Claude Code or Codex). Default: on for a new bot in its own container."),
   })
-  .describe("Make it a bot: a loop with a face and a thread, that can ask the user while it runs.");
+  .describe("The bot's settings. Every routine is a bot: it has a face and a thread, and can ask the user while it runs.");
 
 function commandText(r: CommandResult): string {
   if (r.status !== "done") return r.message;
@@ -360,7 +360,7 @@ export function registerRoutineTools(server: McpServer, principal: Principal, ro
         computer: z.string().max(80).optional(),
         folder: z.string().max(500).optional().describe('"" for the runner\'s own folder.'),
         enabled: z.boolean().optional(),
-        ...(hasBots ? { bot: BotArg.nullable().optional().describe("Bot settings to change; null makes it a plain loop again.") } : {}),
+        ...(hasBots ? { bot: BotArg.nullable().optional().describe("Bot settings to change. Leave out what stays; null is refused, since every routine is a bot.") } : {}),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
@@ -421,7 +421,7 @@ export function registerRoutineTools(server: McpServer, principal: Principal, ro
     {
       title: "Set a routine secret",
       description:
-        "Store a secret (a token or key) that runs get as an environment variable, e.g. GITHUB_TOKEN, for the user's own routines or a team's. Only with a value the user gave you and asked to store. Values can't be read back, not even here; remove: true deletes one. Storing one pauses the routines whose runs get it (loops, and bots granted it or all secrets) until the user turns them on again in the Ambient app; bots granted only other secrets keep running.",
+        "Store a secret (a token or key) that runs get as an environment variable, e.g. GITHUB_TOKEN, for the user's own routines or a team's. Only with a value the user gave you and asked to store. Values can't be read back, not even here; remove: true deletes one. Storing one pauses the bots whose runs get it (granted it, or all secrets) until the user turns them on again in the Ambient app; bots granted only other secrets keep running.",
       inputSchema: {
         name: z.string().max(64).describe("Capital letters, digits and _, e.g. GITHUB_TOKEN."),
         value: z.string().max(10_000).optional(),
@@ -455,7 +455,7 @@ export function registerRoutineTools(server: McpServer, principal: Principal, ro
     {
       title: "Switch whose Claude a computer uses",
       description:
-        "Switch which Claude sign-in a computer's runs (its loops and bots) and Ambient there use: its stored Claude plan, its stored API key, or the computer's own. Only when the user asks. Tokens and keys are never set here: when the one asked for isn't stored, give the user the link from the result to add it in the Ambient app (Markdown, e.g. [Add your Claude plan](link)).",
+        "Switch which Claude sign-in a computer's bots and Ambient there use: its stored Claude plan, its stored API key, or the computer's own. Only when the user asks. Tokens and keys are never set here: when the one asked for isn't stored, give the user the link from the result to add it in the Ambient app (Markdown, e.g. [Add your Claude plan](link)).",
       inputSchema: {
         computer: z.string().max(80).describe("The computer's id or name (see list_routines); a team's server by its id."),
         use: z.enum(["plan", "key", "computer"]).describe('"plan": the stored Claude plan, "key": the stored API key, "computer": the computer\'s own sign-in.'),
@@ -526,7 +526,7 @@ export function registerRoutineTools(server: McpServer, principal: Principal, ro
     "set_computer_model",
     {
       title: "Set a computer's default model",
-      description: "Set the default Claude model (and effort, and a model to fall back to) for a computer's bots and loops, and Ambient there; a bot's own model wins. Pass model null for Claude Code's own default. Only when the user asks.",
+      description: "Set the default Claude model (and effort, and a model to fall back to) for a computer's bots, and Ambient there; a bot's own model wins. Pass model null for Claude Code's own default. Only when the user asks.",
       inputSchema: { computer: z.string().max(80).describe("The computer's id or name (see list_routines)."), model: ModelArg.nullable() },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
@@ -963,7 +963,7 @@ function registerAutomationTools(server: McpServer, actor: Actor, auto: import("
     {
       title: "Create an automation",
       description:
-        "Have Ambient do something on its own: from a template (template: its id; change name, trigger, instructions or delivery if they asked), or from scratch (name, trigger, instructions). Only when the user asks for it. Time triggers take a schedule like a loop's; event triggers listen for: " +
+        "Have Ambient do something on its own: from a template (template: its id; change name, trigger, instructions or delivery if they asked), or from scratch (name, trigger, instructions). Only when the user asks for it. Time triggers take a schedule like a bot's; event triggers listen for: " +
         EVENT_KINDS.join(", ") +
         '. Delivery: "chat" (a message and a push), "chat_silent" (a message, no push), "thread" (for bot events: a note in the bot\'s thread).',
       inputSchema: AutomationInput.shape,
@@ -1401,7 +1401,7 @@ function registerTeamsTools(
     {
       title: "Post as Ambient in Teams",
       description:
-        "Post a message as Ambient in the team's Teams channel (the one in connect_teams' status, chosen with ambient_channel): a report or a notice people should see, in Markdown. For a team's admins, and for the team's own loops on a token for the team. Long text is split into a post and replies under it.",
+        "Post a message as Ambient in the team's Teams channel (the one in connect_teams' status, chosen with ambient_channel): a report or a notice people should see, in Markdown. For a team's admins, and for the team's own pipelines on a token for the team. Long text is split into a post and replies under it.",
       inputSchema: { ...teamArg, text: z.string().trim().min(1).max(12_000) },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
@@ -1418,7 +1418,7 @@ function registerTeamsTools(
     {
       title: "Ask a page's owner about a correction in Teams",
       description:
-        "A correction waits for a page's owner (the page's open question: \"<Name> says … (correction of <date>) … <Owner> to decide.\"): Ambient sends that owner a card in a direct chat in Teams, with your message and two answers (the correction is right / the document is right). Their click is filed as their own correction, which the next sync applies. The question is read from the page itself: pass the page (ref), who corrected and the date as they stand there. For a team's admins, and for the team's own loops on a token for the team.",
+        "A correction waits for a page's owner (the page's open question: \"<Name> says … (correction of <date>) … <Owner> to decide.\"): Ambient sends that owner a card in a direct chat in Teams, with your message and two answers (the correction is right / the document is right). Their click is filed as their own correction, which the next sync applies. The question is read from the page itself: pass the page (ref), who corrected and the date as they stand there. For a team's admins, and for the team's own pipelines on a token for the team.",
       inputSchema: {
         ...teamArg,
         ref: z.string().trim().min(1).max(300).describe("The page's ref (its path without .md), as fetch and search give it."),
@@ -1531,7 +1531,7 @@ function registerLearningTools(
     async (input) =>
       guard(async () => {
         const out = await createFromTemplate({ routines, folder: folders.folder, github: folders.github, learning: folders.learning, githubApp: folders.githubApp }, actor, FromTemplate.parse(input), { source, enabled: amb, by });
-        const needs = [out.needs.secrets.length ? `store ${out.needs.secrets.join(", ")} in the Ambient app (Settings → Loops → Secrets)` : "", out.needs.webhook ? "add the webhook on each repo (github_webhook)" : "", amb ? "" : "turn it on in the app"].filter(Boolean);
+        const needs = [out.needs.secrets.length ? `store ${out.needs.secrets.join(", ")} in the Ambient app (Connections, then Keys)` : "", out.needs.webhook ? "add the webhook on each repo (github_webhook)" : "", amb ? "" : "turn it on in the app"].filter(Boolean);
         return result(`Set up "${out.routine.name}" (id ${out.routine.id}), ${amb ? "on" : "paused"}.${needs.length ? ` Still to do: ${needs.join("; ")}.` : ""}`, { routine: out.routine, needs: out.needs });
       }),
   );

@@ -1,8 +1,9 @@
 import { ConvexError, v } from "convex/values";
-import type { Id } from "./_generated/dataModel.js";
-import { mutation, query, type MutationCtx } from "./_generated/server.js";
+import type { Doc, Id } from "./_generated/dataModel.js";
+import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server.js";
 import { assertService, secretArg } from "./lib/service.js";
-import { reserveSlug } from "./teams.js";
+import { computerUrl, giveHostToTeam, rehome, releaseHost, teamComputer } from "./routines.js";
+import { noteServer, reserveSlug } from "./teams.js";
 
 /**
  * Who may make a new account on a server whose sign-ups aren't open (a self-hosted one): exact
@@ -321,38 +322,118 @@ export const checkAppConnected = mutation({
 // deletes its data a slice at a time until the user row itself goes. Signing in with the same
 // Apple account afterwards starts a new, empty account.
 
-/** Teams the user owns pass to their longest-standing admin, or member; a team with nobody else is canceled. */
+// A team nobody else is in goes with the account, in the same two steps. `closeOwnTeams` comes
+// before both: from then on nobody can join it, so ending its access elsewhere and erasing its
+// server (gateway account-goodbye.ts) can't hit a team that just got a second member.
+
+/** Closes the teams only this person is in, and says which. Safe to repeat. */
+export const closeOwnTeams = mutation({
+  args: { ...secretArg, uid: v.id("users") },
+  handler: async (ctx, { secret, uid }) => {
+    assertService(secret);
+    const out: { id: Id<"teams">; slug: string; serverUrl: string | null }[] = [];
+    for (const m of await ctx.db.query("members").withIndex("by_user", (q) => q.eq("userId", uid)).collect()) {
+      const team = await ctx.db.get(m.teamId);
+      if (!team || (await othersIn(ctx, m)).length) continue;
+      await ctx.db.patch(team._id, { status: "canceled" });
+      await noteServer(ctx, team);
+      out.push({ id: team._id, slug: team.slug, serverUrl: team.serverUrl ?? null });
+    }
+    return out;
+  },
+});
+
+const othersIn = async (ctx: { db: QueryCtx["db"] }, m: Doc<"members">) =>
+  (await ctx.db.query("members").withIndex("by_team", (q) => q.eq("teamId", m.teamId)).collect()).filter((o) => o.userId !== m.userId).sort((a, b) => a.joinedAt - b.joinedAt);
+
+/** Who owns the team once `m` is gone: a co-owner keeps it, else its longest-standing admin, or member. */
+const heirOf = (others: Doc<"members">[]) => others.find((o) => o.role === "owner") ?? others.find((o) => o.role === "admin") ?? others[0];
+
+/** The person's computer that `team` runs on (its brain or its bots), if one does. */
+async function servingHost(ctx: { db: QueryCtx["db"] }, uid: Id<"users">, team: Doc<"teams">): Promise<Doc<"routineHosts"> | null> {
+  const bots = await teamComputer(ctx, team._id);
+  for (const h of await ctx.db.query("routineHosts").withIndex("by_user", (q) => q.eq("userId", uid)).collect())
+    if (h.teamId === team._id && h.tokenHash && (bots?._id === h._id || team.serverUrl === computerUrl(h._id))) return h;
+  return null;
+}
+
+/**
+ * What deleting the account does to each of the person's teams, for the app to say before: deleted
+ * with it, or staying (and whose it is then), and whether it runs on the person's own computer.
+ */
+export const deletionPlan = query({
+  args: { ...secretArg, uid: v.id("users") },
+  handler: async (ctx, { secret, uid }) => {
+    assertService(secret);
+    const out = [];
+    for (const m of await ctx.db.query("members").withIndex("by_user", (q) => q.eq("userId", uid)).collect()) {
+      const team = await ctx.db.get(m.teamId);
+      if (!team || team.status !== "active") continue;
+      const others = await othersIn(ctx, m);
+      const heir = heirOf(others);
+      const h = heir ? await servingHost(ctx, uid, team) : null;
+      out.push({
+        slug: team.slug,
+        name: team.name,
+        deleted: !heir,
+        newOwner: m.role === "owner" && heir && heir.role !== "owner" ? ((await ctx.db.get(heir.userId))?.name ?? null) : null,
+        computer: h ? { id: h._id, name: h.name, wiki: team.serverUrl === computerUrl(h._id) } : null,
+      });
+    }
+    return out;
+  },
+});
+
+/** Teams the user owns pass to their longest-standing admin, or member; a team with nobody else is canceled, and deleted by `purgeBatch`. */
 export const beginDeletion = mutation({
-  args: { ...secretArg, uid: v.id("users"), now: v.number() },
-  handler: async (ctx, { secret, uid, now }) => {
+  args: {
+    ...secretArg,
+    uid: v.id("users"),
+    now: v.number(),
+    /** Their computers that stay, as the own computer of the team they serve. Any other goes with the account. */
+    keepComputers: v.optional(v.array(v.string())),
+  },
+  handler: async (ctx, { secret, uid, now, keepComputers = [] }) => {
     assertService(secret);
     const user = await ctx.db.get(uid);
     if (!user) return { ok: false as const, error: "not_found" };
     if (!user.deletingAt) await ctx.db.patch(uid, { deletingAt: now });
     const teams: { slug: string; outcome: "left" | "handed_over" | "canceled" }[] = [];
+    // What the owners of the teams that stay are told.
+    const tell: { uids: Id<"users">[]; team: string; newOwner: boolean; computer: { kept: boolean; wiki: boolean } | null }[] = [];
     const memberships = await ctx.db.query("members").withIndex("by_user", (q) => q.eq("userId", uid)).collect();
     for (const m of memberships) {
       const team = await ctx.db.get(m.teamId);
+      const others = await othersIn(ctx, m);
+      if (team && !others.length) {
+        // Their membership stays until the team's rows are gone: it's how purgeBatch finds them.
+        await ctx.db.patch(team._id, { status: "canceled", deletingAt: now });
+        await noteServer(ctx, team);
+        teams.push({ slug: team.slug, outcome: "canceled" });
+        continue;
+      }
       let outcome: "left" | "handed_over" | "canceled" = "left";
-      if (m.role === "owner") {
-        const others = (await ctx.db.query("members").withIndex("by_team", (q) => q.eq("teamId", m.teamId)).collect())
-          .filter((o) => o.userId !== uid)
-          .sort((a, b) => a.joinedAt - b.joinedAt);
-        const heir = others.find((o) => o.role === "admin") ?? others[0];
-        if (heir) {
-          // A co-owner already keeps the team; otherwise the heir becomes its owner.
-          if (!others.some((o) => o.role === "owner")) await ctx.db.patch(heir._id, { role: "owner" });
-          outcome = "handed_over";
-        } else if (team) {
-          await ctx.db.patch(team._id, { status: "canceled" });
-          outcome = "canceled";
-        }
+      const heir = heirOf(others);
+      const newOwner = m.role === "owner" && !!heir && heir.role !== "owner";
+      if (m.role === "owner" && heir) {
+        if (newOwner) await ctx.db.patch(heir._id, { role: "owner" });
+        outcome = "handed_over";
+      }
+      const h = team && (await servingHost(ctx, uid, team));
+      const kept = !!h && keepComputers.includes(h._id);
+      if (kept) await giveHostToTeam(ctx, h);
+      if (team?.status === "active" && (newOwner || h)) {
+        const owners = others.filter((o) => o.role === "owner" || (newOwner && o._id === heir!._id));
+        tell.push({ uids: owners.map((o) => o.userId), team: team.name, newOwner, computer: h ? { kept, wiki: team.serverUrl === computerUrl(h._id) } : null });
       }
       await ctx.db.delete(m._id);
       await reserveSlug(ctx, m.teamId, uid, m.peopleSlug);
       if (team) teams.push({ slug: team.slug, outcome });
     }
-    return { ok: true as const, teams };
+    // A computer that served a team that stays goes now rather than with the rest, so the team can take another.
+    for (const h of await ctx.db.query("routineHosts").withIndex("by_user", (q) => q.eq("userId", uid)).collect())
+      if (h.teamId && !(await ctx.db.get(h.teamId))?.deletingAt) await releaseHost(ctx, h, now);
+    return { ok: true as const, teams, tell };
   },
 });
 
@@ -367,6 +448,12 @@ export const purgeBatch = mutation({
     const user = await ctx.db.get(uid);
     if (!user) return { done: true };
     if (!user.deletingAt) throw new Error("purgeBatch before beginDeletion");
+    // The memberships still there are of teams nobody else is in (beginDeletion): those go first.
+    const own = await ctx.db.query("members").withIndex("by_user", (q) => q.eq("userId", uid)).first();
+    if (own) {
+      await purgeTeam(ctx, own);
+      return { done: false };
+    }
     let left = PURGE_BATCH;
     const drop = async (ids: Id<any>[]) => {
       for (const id of ids) await ctx.db.delete(id);
@@ -396,17 +483,7 @@ export const purgeBatch = mutation({
 
     // What's kept by owner: folders, memory and connections (records), sessions' backups with their
     // stored bytes, and turns in flight. Bigger rows, so fewer at a time.
-    const mine = { ownerKind: "user" as const, ownerId: String(uid) };
-    const records = await ctx.db.query("records").withIndex("by_key", (q) => q.eq("ownerKind", mine.ownerKind).eq("ownerId", mine.ownerId)).take(BIG_BATCH);
-    await drop(records.map((r) => r._id));
-    if (records.length === BIG_BATCH) return { done: false };
-    const backups = await ctx.db.query("sessionBackups").withIndex("by_lane", (q) => q.eq("ownerKind", mine.ownerKind).eq("ownerId", mine.ownerId)).take(BIG_BATCH);
-    for (const b of backups) await ctx.storage.delete(b.storageId);
-    await drop(backups.map((r) => r._id));
-    if (backups.length === BIG_BATCH) return { done: false };
-    const turns = await ctx.db.query("turns").withIndex("by_owner", (q) => q.eq("ownerKind", mine.ownerKind).eq("ownerId", mine.ownerId)).take(BIG_BATCH);
-    await drop(turns.map((r) => r._id));
-    if (turns.length === BIG_BATCH) return { done: false };
+    if (!(await purgeOwned(ctx, "user", String(uid)))) return { done: false };
 
     // Nothing of theirs is left: the user row goes too.
     await ctx.db.delete(uid);
@@ -414,28 +491,95 @@ export const purgeBatch = mutation({
   },
 });
 
-/** Their personal routines and bots with their runs, threads, wake-ups and own GitHub Apps, and their personal secrets. A team's routines stay the team's. */
+/** A slice of what's kept by owner; true once nothing is left. */
+async function purgeOwned(ctx: MutationCtx, ownerKind: "user" | "team", ownerId: string): Promise<boolean> {
+  const records = await ctx.db.query("records").withIndex("by_key", (q) => q.eq("ownerKind", ownerKind).eq("ownerId", ownerId)).take(BIG_BATCH);
+  for (const r of records) await ctx.db.delete(r._id);
+  if (records.length === BIG_BATCH) return false;
+  const backups = await ctx.db.query("sessionBackups").withIndex("by_lane", (q) => q.eq("ownerKind", ownerKind).eq("ownerId", ownerId)).take(BIG_BATCH);
+  for (const b of backups) {
+    await ctx.storage.delete(b.storageId);
+    await ctx.db.delete(b._id);
+  }
+  if (backups.length === BIG_BATCH) return false;
+  const turns = await ctx.db.query("turns").withIndex("by_owner", (q) => q.eq("ownerKind", ownerKind).eq("ownerId", ownerId)).take(BIG_BATCH);
+  for (const t of turns) await ctx.db.delete(t._id);
+  return turns.length < BIG_BATCH;
+}
+
+/**
+ * A slice of a team nobody else is in: its bots, files, folders, keys, computers and invites; the
+ * team and the membership last. Its server's row stays until that is taken down (teams.retiredServers).
+ */
+async function purgeTeam(ctx: MutationCtx, own: Doc<"members">): Promise<void> {
+  const teamId = own.teamId;
+  let left = PURGE_BATCH;
+  const spent = (n: number) => (left -= n);
+  for (const r of await ctx.db.query("routines").withIndex("by_team", (q) => q.eq("teamId", teamId)).take(PURGE_BATCH)) {
+    const files = await ctx.db.query("attachments").withIndex("by_routine", (q) => q.eq("routineId", r._id)).take(left);
+    for (const f of files) {
+      await ctx.storage.delete(f.storageId);
+      await ctx.db.delete(f._id);
+    }
+    spent(files.length);
+    if (left <= 0) return;
+    await purgeRoutine(ctx, r, spent, () => left);
+    if (left <= 0) return;
+  }
+  if (!(await purgeOwned(ctx, "team", String(teamId)))) return;
+  for (const h of await ctx.db.query("routineHosts").withIndex("by_team", (q) => q.eq("teamId", teamId)).collect()) {
+    if (h.userId) {
+      // A person's computer that served the team too: only theirs again.
+      await ctx.db.patch(h._id, { teamId: undefined });
+      continue;
+    }
+    const approvals = await ctx.db.query("approvals").withIndex("by_host", (q) => q.eq("hostId", h._id)).take(left);
+    for (const a of approvals) await ctx.db.delete(a._id);
+    spent(approvals.length);
+    if (left <= 0) return;
+    await rehome(ctx, h._id, Date.now());
+    await ctx.db.delete(h._id);
+  }
+  for (const page of [
+    () => ctx.db.query("routineSecrets").withIndex("by_team", (q) => q.eq("teamId", teamId)).take(left),
+    () => ctx.db.query("invites").withIndex("by_team", (q) => q.eq("teamId", teamId)).take(left),
+    () => ctx.db.query("removals").withIndex("by_team_user", (q) => q.eq("teamId", teamId)).take(left),
+    () => ctx.db.query("teamKeys").withIndex("by_team", (q) => q.eq("teamId", teamId)).take(left),
+    () => ctx.db.query("revisions").withIndex("by_key", (q) => q.eq("key", `team:${teamId}`)).take(left),
+  ]) {
+    const rows: { _id: Id<any> }[] = await page();
+    for (const row of rows) await ctx.db.delete(row._id);
+    spent(rows.length);
+    if (left <= 0) return;
+  }
+  if (await ctx.db.get(teamId)) await ctx.db.delete(teamId);
+  await ctx.db.delete(own._id);
+}
+
+/** One bot or routine with its runs, thread, wake-ups, read marks and own GitHub Apps; the routine itself last. */
+async function purgeRoutine(ctx: MutationCtx, r: Doc<"routines">, spent: (n: number) => void, left: () => number) {
+  for (const page of [
+    () => ctx.db.query("routineRuns").withIndex("by_routine", (q) => q.eq("routineId", r._id)).take(left()),
+    () => ctx.db.query("botMessages").withIndex("by_routine", (q) => q.eq("routineId", r._id)).take(left()),
+    () => ctx.db.query("botWakes").withIndex("by_routine", (q) => q.eq("routineId", r._id)).take(left()),
+    () => ctx.db.query("botReads").withIndex("by_routine_user", (q) => q.eq("routineId", r._id)).take(left()),
+    () => ctx.db.query("githubApps").withIndex("by_routine", (q) => q.eq("routineId", r._id)).take(left()),
+  ]) {
+    const rows: { _id: Id<any> }[] = await page();
+    for (const row of rows) await ctx.db.delete(row._id);
+    spent(rows.length);
+    if (left() <= 0) return;
+  }
+  await ctx.db.delete(r._id);
+  spent(1);
+}
+
+/** Their personal routines and bots, and their personal secrets. A team's routines stay the team's. */
 async function purgeRoutines(ctx: MutationCtx, uid: Id<"users">, spent: (n: number) => void, left: () => number) {
   const routines = await ctx.db.query("routines").withIndex("by_user", (q) => q.eq("userId", uid)).collect();
   for (const r of routines) {
     if (r.teamId) continue;
-    const runs = await ctx.db.query("routineRuns").withIndex("by_routine", (q) => q.eq("routineId", r._id)).take(left());
-    for (const run of runs) await ctx.db.delete(run._id);
-    spent(runs.length);
-    if (left() <= 0) return;
-    for (const page of [
-      () => ctx.db.query("botMessages").withIndex("by_routine", (q) => q.eq("routineId", r._id)).take(left()),
-      () => ctx.db.query("botWakes").withIndex("by_routine", (q) => q.eq("routineId", r._id)).take(left()),
-      () => ctx.db.query("botReads").withIndex("by_routine_user", (q) => q.eq("routineId", r._id)).take(left()),
-      () => ctx.db.query("githubApps").withIndex("by_routine", (q) => q.eq("routineId", r._id)).take(left()),
-    ]) {
-      const rows: { _id: Id<any> }[] = await page();
-      for (const row of rows) await ctx.db.delete(row._id);
-      spent(rows.length);
-      if (left() <= 0) return;
-    }
-    await ctx.db.delete(r._id);
-    spent(1);
+    await purgeRoutine(ctx, r, spent, left);
     if (left() <= 0) return;
   }
   const secrets = await ctx.db.query("routineSecrets").withIndex("by_user", (q) => q.eq("userId", uid)).collect();

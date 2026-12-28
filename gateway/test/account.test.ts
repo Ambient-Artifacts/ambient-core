@@ -52,7 +52,7 @@ describe("deleting an account", () => {
       maxInAcme: (await ctx.db.query("members").withIndex("by_user", (q) => q.eq("userId", memberId)).unique())?.role,
       solo: (await ctx.db.query("teams").withIndex("by_slug", (q) => q.eq("slug", "solo")).unique())?.status,
     }));
-    expect(left).toEqual({ user: null, pages: 0, keys: 0, sessions: 0, memberships: 0, grants: 0, maxInAcme: "owner", solo: "canceled" });
+    expect(left).toEqual({ user: null, pages: 0, keys: 0, sessions: 0, memberships: 0, grants: 0, maxInAcme: "owner", solo: undefined });
 
     // Max keeps Acme, now as its owner.
     const maxMe = await appCall(s, member.access_token, "GET", "/v1/app/me");

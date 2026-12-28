@@ -5,6 +5,7 @@ import { importJWK, SignJWT, type JWK } from "jose";
 import { RemoteReader, type QueryRequest, type WikiReader } from "@brain/wiki";
 import type { TeamNoteV1 } from "@brain/spec";
 import type { Team } from "./directory.ts";
+import { serverKind } from "./relay.ts";
 
 export const TEAM_TOKEN_TYP = "brain-team+jwt";
 
@@ -74,7 +75,7 @@ export class TeamLink {
     this.keyPromise = importJWK(signingKey, "ES256");
   }
 
-  async token(team: Pick<Team, "id" | "slug">, purpose: "query" | "inbox" | "repo" | "settings" | "graph" | "health" | "bots" | "personal", subject?: string, extra: Record<string, string> = {}): Promise<string> {
+  async token(team: Pick<Team, "id" | "slug">, purpose: "query" | "inbox" | "repo" | "settings" | "graph" | "health" | "bots" | "personal" | "erase", subject?: string, extra: Record<string, string> = {}): Promise<string> {
     return new SignJWT({ ...extra, purpose, team_slug: team.slug })
       .setProtectedHeader({ alg: "ES256", kid: this.kid, typ: TEAM_TOKEN_TYP })
       .setIssuer(this.issuer)
@@ -242,6 +243,22 @@ export class TeamLink {
     }
     if (res.status >= 500) throw new TeamServerError(503, `team server answered ${res.status}`);
     return { status: res.status, json: (await readJson(res)) as Record<string, unknown> };
+  }
+
+  /**
+   * Has a deleted team's hosted server erase what it keeps for the team (it restarts empty after).
+   * True once that's done, also when an earlier call did it and only its answer was lost.
+   */
+  async erase(team: Pick<Team, "id" | "slug" | "serverUrl">): Promise<boolean> {
+    if (serverKind(team.serverUrl) !== "hosted") return true;
+    const res = await this.fetchImpl(`${team.serverUrl}/v1/team`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${await this.token(team, "erase")}` },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (res.status === 204) return true;
+    const health = await this.fetchImpl(`${team.serverUrl}/health`, { signal: AbortSignal.timeout(5_000) });
+    return health.ok && ((await readJson(health, 64 * 1024)) as { claimed?: unknown }).claimed === false;
   }
 
   /** A token for Ambient's own Microsoft app, for the team's company (microsoft-connect.ts). */

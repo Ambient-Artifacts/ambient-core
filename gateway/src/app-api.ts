@@ -1,5 +1,6 @@
 // /v1/app/*: the iOS app's API. In the MVP the app talks only to the gateway;
 // Convex sits behind it.
+import { tellOwner } from "./team-handover.ts";
 import { CLAUDE_CODE_PLUGIN, claudeCodeInstall, clientKind, connectLinks, type AgentKind } from "./connect-agents.ts";
 import express, { type NextFunction, type Request, type RequestHandler, type Response, type Router } from "express";
 import { z } from "zod";
@@ -100,7 +101,11 @@ export interface AppApiDeps {
 const SessionRules = z.object({ rules: z.array(z.object({ match: z.string().trim().min(2).max(200), team: z.string().min(1).max(80) })).max(50) });
 const InviteBody = z.object({ role: z.enum(["admin", "member"]).optional(), uses: z.number().int().min(1).max(100).optional(), days: z.number().int().min(1).max(90).optional() });
 
-const DeleteAccount = z.object({ authorizationCode: z.string().min(10).max(4000).optional() });
+const DeleteAccount = z.object({
+  authorizationCode: z.string().min(10).max(4000).optional(),
+  /** The person's computers that stay with the team they serve (GET /v1/app/me/deletion lists them). */
+  keepComputers: z.array(z.string().min(1).max(80)).max(20).optional(),
+});
 
 /** An app install's APNs device token (hex; 32 bytes today, longer allowed). */
 /** Apple keeps the length open: a phone's is 64 characters, WidgetKit's in the simulator 256. */
@@ -286,8 +291,15 @@ export function appApiRouter(d: AppApiDeps): Router {
     });
   });
 
+  // What deleting the account does to the person's teams, for the app to show before (and to ask
+  // whether their computer stays with a team that runs on it).
+  r.get("/v1/app/me/deletion", auth, async (_req, res) => {
+    res.set("Cache-Control", "no-store").json({ teams: await d.control.q(api.users.deletionPlan, { uid: uidOf(res) as never }) });
+  });
+
   // Delete the account and everything of it: tokens stop working at once, owned teams pass to the
-  // longest-standing admin or member (a team with nobody else is canceled), personal pages,
+  // longest-standing admin or member (a team with nobody else is deleted too), a computer in
+  // `keepComputers` stays with the team it serves, personal pages,
   // keys, the voice fingerprint, repos, sessions, routines, secrets and AI-app connections are
   // deleted, and Apple's token is revoked when the app sent a fresh authorization code (App Store
   // 5.1.1(v)). Access to other services is ended first (account-goodbye.ts); `unfinished` names
@@ -299,8 +311,18 @@ export function appApiRouter(d: AppApiDeps): Router {
       return;
     }
     const uid = uidOf(res);
-    const [apple, unfinished] = await Promise.all([d.appleRevoke(body.data.authorizationCode), endOutsideAccess(d.folders, uid)]);
-    const begun = await d.control.m(api.users.beginDeletion, { uid: uid as never, now: Date.now() });
+    const own = await d.control.m(api.users.closeOwnTeams, { uid: uid as never });
+    const ownTeams = own.map((t) => ({
+      id: String(t.id),
+      slug: t.slug,
+      erase: async () => {
+        const erased = await d.teams.erase({ ...t, id: String(t.id) });
+        if (erased) await d.control.m(api.teams.serverErased, { teamId: t.id, now: Date.now() });
+        return erased;
+      },
+    }));
+    const [apple, unfinished] = await Promise.all([d.appleRevoke(body.data.authorizationCode), endOutsideAccess(d.folders, uid, ownTeams)]);
+    const begun = await d.control.m(api.users.beginDeletion, { uid: uid as never, now: Date.now(), ...(body.data.keepComputers ? { keepComputers: body.data.keepComputers } : {}) });
     d.directory.invalidate(uid);
     if (!begun.ok) {
       res.status(404).json({ error: begun.error });
@@ -309,6 +331,7 @@ export function appApiRouter(d: AppApiDeps): Router {
     let done = false;
     for (let i = 0; i < 5000 && !done; i++) done = (await d.control.m(api.users.purgeBatch, { uid: uid as never })).done;
     await d.control.m(api.oauth.destroyByAccount, { accountId: uid });
+    for (const t of begun.tell) for (const to of t.uids) void tellOwner(d, String(to), t);
     console.log(`[gateway] account deleted (${begun.teams.length} teams, apple ${apple}${unfinished.length ? `, not ended: ${unfinished.join(", ")}` : ""}${done ? "" : ", purge unfinished"})`);
     res.json({ deleted: done, apple, teams: begun.teams, unfinished });
   });

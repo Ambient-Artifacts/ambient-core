@@ -47,19 +47,19 @@ export class RoutineError extends Error {
 }
 
 const MESSAGES: Record<string, [string, number]> = {
-  no_such_routine: ["There's no such loop.", 404],
-  no_such_computer: ["There's no such computer. Connect one in the Ambient app under Loops.", 400],
-  no_computer: ["This loop has no computer to run on. Pick one first.", 400],
-  bots_only: ["With bots, every loop is a bot: it can't be turned back into a plain loop. Pause it instead, or delete it.", 400],
+  no_such_routine: ["There's no such bot.", 404],
+  no_such_computer: ["There's no such computer. Connect one in the Ambient app (Bots, then Computers).", 400],
+  no_computer: ["This bot has no computer to run on. Pick one first.", 400],
+  bots_only: ["Every routine is a bot, so its bot settings can't be removed. Pause it instead, or delete it.", 400],
   bot_needs_computer: ["A bot of your own runs on one of your computers or your team's, and none is picked. Connect a computer in the Ambient app (Bots, then Computers) or pick one, then try again.", 400],
   no_team_server: ["The team has no computer for its bots yet. An owner or admin connects one on the team's page in the Ambient app (Computers), with the same one-line command as a computer of your own.", 400],
   team_needs_computer: ["The team has no computer for its bots yet. An owner or admin connects one on the team's page in the Ambient app (Computers), with the same one-line command as a computer of your own. Then make the bot again, or make it one of your own.", 400],
-  team_routine_computer: ["A team's loops run on the team's server; leave the computer out.", 400],
+  team_routine_computer: ["A team's bots run on the team's server; leave the computer out.", 400],
   not_a_member: ["You're not in that team.", 403],
-  admins_only: ["Only the team's owners and admins can change its loops and secrets.", 403],
-  no_personal: ["This connection only reaches the team; personal loops need the personal connection.", 403],
-  read_only: ["This connection can't change loops. Reconnect Ambient in this app and allow saving.", 403],
-  too_many_routines: ["There are 50 loops already, the most there can be. Delete one first.", 400],
+  admins_only: ["Only the team's owners and admins can change its bots and secrets.", 403],
+  no_personal: ["This connection only reaches the team; personal bots need the personal connection.", 403],
+  read_only: ["This connection can't change bots. Reconnect Ambient in this app and allow saving.", 403],
+  too_many_routines: ["There are 50 bots already, the most there can be. Delete one first.", 400],
   too_many_computers: ["You have 10 computers, the most there can be. Remove one first.", 400],
   too_many_secrets: ["There are 30 secrets already, the most there can be. Delete one first.", 400],
   no_such_secret: ["There's no secret with that name.", 404],
@@ -244,6 +244,8 @@ interface HostRow {
   ownerUid: string | null;
   /** Who runs a team's own computer (docs/bots.md, "Every computer has a person"); absent from older Convex functions. */
   runByUid?: string | null;
+  /** Left to the team by someone who deleted their account. */
+  handedOver?: boolean;
   name: string;
   ready: boolean;
   codeExpiresAt: number | null;
@@ -307,6 +309,8 @@ export interface Computer {
   team: TeamRef | null;
   /** The user's own computer: also when it serves their team (`team` set) too. */
   yours: boolean;
+  /** Left to a team the user manages by someone who deleted their account: they may remove it. */
+  removable: boolean;
   /** False until `ambient-runner setup` ran with its code. */
   ready: boolean;
   online: boolean;
@@ -616,6 +620,7 @@ export class RoutineService {
       name: h.name,
       team: team ? { slug: team.slug, name: team.name } : null,
       yours: Boolean(actor && isYours(h, actor.uid)),
+      removable: Boolean(h.handedOver && actor?.canWriteTeams && team && isManager(team)),
       ready: h.ready,
       online: h.ready && h.lastSeenAt !== null && this.now() - h.lastSeenAt < OFFLINE_AFTER_MS,
       setupCodeExpiresAt: h.codeExpiresAt,
@@ -1278,7 +1283,8 @@ export class RoutineService {
     const team = (await this.d.control.q(api.teams.byId, { teamId: host.teamId as never })) as unknown as Team | null;
     if (!team || team.status !== "active") return null;
     const here = `computer://${host.id}`;
-    if (team.serverUrl && team.serverUrl !== here) return null;
+    // On another computer: there it stays, unless that one is gone (its person removed it, or their account).
+    if (team.serverUrl && team.serverUrl !== here && !(await this.d.control.q(api.teams.computerGone, { teamId: host.teamId as never }))) return null;
     const bundle = await this.d.teamBundle();
     if (info?.teamBrain?.ok && team.serverUrl !== here) {
       const set = await this.d.control.m(api.teams.setComputerServer, { teamId: host.teamId as never, hostId: host.id as never });
@@ -1550,7 +1556,7 @@ const LOST_SESSION = /No conversation found with session ID/i;
 /** The push when a routine's run failed. Tapping it opens the run in the app. */
 export function routineFailedPush(n: { routineId: string; runId: string; name: string; team: string | null }): PushMessage {
   return {
-    title: "Loop failed",
+    title: "Bot failed",
     body: `“${n.name}”${n.team ? ` (${n.team})` : ""} didn't finish. Open it to see what went wrong.`,
     url: `ambient://routine/${n.routineId}?run=${n.runId}`,
     thread: "routines",

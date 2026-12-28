@@ -187,7 +187,7 @@ export async function startStack(
   const makeGraph = (conn: MicrosoftConnection): MicrosoftGraph => graphFor(conn, graphTokens, opts.microsoftFetch ?? fetch);
   const deliverer = new Deliverer(new TranscriptOutbox(join(dataDir, "outbox")), settings, wiki, makeGraph);
   const teamServer = createServer(
-    createTeamApp(wiki, { teamId: String(teamId), gatewayIssuer: origin, gatewayJwks: publicJwks([signingKey]), rawDir: join(dataDir, "raw"), version: "test", settings, deliverer, graphTokens, graphFor: makeGraph }),
+    createTeamApp(wiki, { teamId: String(teamId), gatewayIssuer: origin, gatewayJwks: publicJwks([signingKey]), rawDir: join(dataDir, "raw"), version: "test", settings, deliverer, graphTokens, graphFor: makeGraph, erase: { dataDir, onErased: () => undefined } }),
   );
   const teamUrl = await listen(teamServer);
   await t.mutation(internal.teams.setServerUrl, { slug: "acme", serverUrl: teamUrl });

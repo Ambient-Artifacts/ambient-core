@@ -73,6 +73,8 @@ cd control && npx convex run teams:registerServer '{"serverId":"pool-1","url":"h
 ```
 `/srv/brain/wiki` must be empty (a fresh server): the claimed team starts its wiki there.
 
+**A deleted team's server.** When the last person in a team deletes their account, the team goes too: its server erases `/srv/brain` (the gateway asks; the health check asks again until it worked) and restarts empty. It never goes back to the pool: its daily backups and the bots' folders in `/home/routines` still hold the team's data. The health check names it until you delete the machine with its backups at Hetzner, remove its DNS record, and run `npx convex run teams:removeServer '{"serverId":"pool-1"}'`. Team servers need this version (`ops/deploy.sh team`) to erase.
+
 A team set up by hand instead (no pool): `npx convex run teams:create '{"slug":"acme","name":"Acme GmbH"}'`,
 then the same steps with `BRAIN_TEAM_ID=<team id>` and `BRAIN_TEAM_NAME=Acme GmbH` in place of
 `BRAIN_SERVER_ID`, then `teams:setServerUrl`, and `node ops/new-invite.mjs acme` for an invite code.

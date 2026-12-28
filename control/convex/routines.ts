@@ -7,6 +7,7 @@
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server.js";
+import { assertOwner } from "./lib/account.js";
 import { assertService, secretArg } from "./lib/service.js";
 import { botSettings, modelChoice, routineSchedule, runStatus } from "./schema.js";
 import { emailVouched } from "./admin.js";
@@ -63,6 +64,7 @@ function hostShape(h: Doc<"routineHosts">) {
      * checks that). Their personal space runs there as on a computer of their own.
      */
     runByUid: h.userId ? null : ((h.runBy as string | undefined) ?? null),
+    handedOver: h.handedOver ?? false,
     name: h.name,
     ready: Boolean(h.tokenHash),
     codeExpiresAt: h.tokenHash ? null : (h.codeExpiresAt ?? null),
@@ -238,7 +240,7 @@ export async function runByOf(ctx: { db: QueryCtx["db"] }, h: Doc<"routineHosts"
  */
 export async function teamComputer(ctx: { db: QueryCtx["db"] }, teamId: Id<"teams">): Promise<Doc<"routineHosts"> | null> {
   const ready = (await ctx.db.query("routineHosts").withIndex("by_team", (q) => q.eq("teamId", teamId)).take(MAX_HOSTS * 2)).filter((h) => h.tokenHash);
-  return ready.find((h) => !h.userId) ?? ready[0] ?? null;
+  return ready.find((h) => !h.userId && !h.handedOver) ?? ready.find((h) => !h.userId) ?? ready[0] ?? null;
 }
 
 export const create = mutation({
@@ -448,16 +450,18 @@ export const removeHost = mutation({
   args: { ...secretArg, uid: v.id("users"), id: v.string(), now: v.number() },
   handler: async (ctx, { secret, uid, id, now }) => {
     assertService(secret);
-    const h = await ownHost(ctx, uid, id);
+    const hostId = ctx.db.normalizeId("routineHosts", id);
+    const left = hostId ? await ctx.db.get(hostId) : null;
+    // Theirs, or one somebody left to a team they manage (`handedOver`).
+    const h = left?.handedOver && left.teamId && (await manages(ctx, uid, left.teamId)) ? left : await ownHost(ctx, uid, id);
     if (!h) return { ok: false as const, error: "no_such_computer" };
-    await rehome(ctx, h._id, now);
-    await ctx.db.delete(h._id);
+    await releaseHost(ctx, h, now);
     return { ok: true as const };
   },
 });
 
 /** The personal bots on a computer that is going away, each to its owner's next computer (or none). */
-async function rehome(ctx: MutationCtx, hostId: Id<"routineHosts">, now: number) {
+export async function rehome(ctx: MutationCtx, hostId: Id<"routineHosts">, now: number) {
   const routines = await ctx.db.query("routines").withIndex("by_host", (q) => q.eq("hostId", hostId)).take(MAX_ROUTINES * 20);
   for (const r of routines) {
     if (r.teamId) continue;
@@ -471,6 +475,33 @@ async function rehome(ctx: MutationCtx, hostId: Id<"routineHosts">, now: number)
  * A team's computer was just set up: the bots of its people that have no computer (theirs was
  * removed) and no computer of their own go there, as a bot made now would.
  */
+/** The address of a team's brain on a computer of its own (gateway relay.ts). */
+export const computerUrl = (id: Id<"routineHosts">) => `computer://${id}`;
+
+/**
+ * A person's computer goes. A team it served loses it too: its people's bots move on, and an
+ * address that pointed here is cleared, so the next computer connected for it takes over.
+ */
+export async function releaseHost(ctx: MutationCtx, h: Doc<"routineHosts">, now: number) {
+  if (h.teamId) {
+    const team = await ctx.db.get(h.teamId);
+    if (team?.serverUrl === computerUrl(h._id)) await ctx.db.patch(team._id, { serverUrl: undefined });
+    await ctx.db.patch(h._id, { teamId: undefined });
+  }
+  await rehome(ctx, h._id, now);
+  await ctx.db.delete(h._id);
+}
+
+/**
+ * A person's computer that served their team becomes the team's own: it stays connected, with the
+ * team's brain and bots. What was the person's goes: the stored sign-ins (sealed with their key),
+ * and what they let Ambient do there. Nobody runs it from then on (`runByOf`): they may still have
+ * root, so nobody's personal space goes there without a yes.
+ */
+export async function giveHostToTeam(ctx: MutationCtx, h: Doc<"routineHosts">) {
+  await ctx.db.patch(h._id, { handedOver: true, userId: undefined, runBy: undefined, claude: undefined, claudeHeldUntil: undefined, openai: undefined, access: undefined, allowed: undefined });
+}
+
 async function adoptHomeless(ctx: MutationCtx, teamId: Id<"teams">, now: number) {
   const host = await teamComputer(ctx, teamId);
   if (!host) return;
@@ -636,6 +667,7 @@ export const putTeamKey = mutation({
     assertService(secret);
     const k = await ctx.db.query("teamKeys").withIndex("by_team", (q) => q.eq("teamId", teamId)).first();
     if (k) return { masterKeyId: k.masterKeyId, wrapped: k.wrapped };
+    await assertOwner(ctx, "team", teamId);
     await ctx.db.insert("teamKeys", { teamId, masterKeyId, wrapped, createdAt: now });
     return { masterKeyId, wrapped };
   },

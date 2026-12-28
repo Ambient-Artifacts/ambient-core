@@ -1,7 +1,7 @@
 // The team server's HTTP API. Only the gateway may call it: every request
 // carries a 60-second ES256 JWT (typ brain-team+jwt, aud team:<id>) that we
 // verify against the gateway's public keys.
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
 import { createLocalJWKSet, createRemoteJWKSet, jwtVerify, type JWK, type JWTPayload } from "jose";
@@ -38,9 +38,11 @@ export interface TeamAppConfig {
    * (`/v1/personal/*`, the apps' sync) answer from `brain`.
    */
   personal?: { owner: string; brain: PersonalBrain };
+  /** On a hosted server: deletes everything it keeps for the team when the team is deleted. Absent on a team's own computer: those files are its people's. */
+  erase?: { dataDir: string; onErased: () => void };
 }
 
-type Purpose = "query" | "inbox" | "repo" | "settings" | "graph" | "health" | "bots" | "personal";
+type Purpose = "query" | "inbox" | "repo" | "settings" | "graph" | "health" | "bots" | "personal" | "erase";
 
 const WriteRequest = z.object({ pages: z.array(z.object({ path: z.string().max(400), content: z.string().max(600_000) })).max(500), skipRefused: z.boolean().optional() });
 const PathsRequest = z.object({ paths: z.array(z.string().max(400)).max(500) });
@@ -286,6 +288,26 @@ export function createTeamApp(wiki: TeamWiki, cfg: TeamAppConfig): Express {
       throw err;
     }
   });
+
+  if (cfg.erase && !cfg.personal) {
+    const { dataDir, onErased } = cfg.erase;
+    // The team is deleted (its last member deleted their account): the wiki, transcripts, settings
+    // and the repo's token go. Then the process restarts, so nothing in memory writes them again.
+    app.delete("/v1/team", auth("erase"), async (_req, res) => {
+      await wiki
+        .exclusive(async () => {
+          for (const entry of await readdir(dataDir)) await rm(join(dataDir, entry), { recursive: true, force: true });
+          res.status(204).end();
+          onErased();
+          // Whatever waited its turn behind this must not write into the empty folder.
+          await new Promise(() => undefined);
+        })
+        .catch((err: Error) => {
+          console.error(`[team] erasing failed: ${err.message}`);
+          if (!res.headersSent) res.status(500).json({ error: "not_erased" });
+        });
+    });
+  }
 
   app.delete("/v1/repo", auth("repo"), async (_req, res) => {
     await wiki.exclusive(async () => wiki.remote?.disconnect());
