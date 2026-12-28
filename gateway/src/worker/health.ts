@@ -9,6 +9,7 @@ import { dirname } from "node:path";
 import { promisify } from "node:util";
 import { api, type Control } from "../control.ts";
 import { Revisions } from "../revisions.ts";
+import type { RepoCheck, RepoNotices } from "./repo-notices.ts";
 
 export interface Problem {
   key: string;
@@ -32,11 +33,12 @@ export interface HealthDeps {
 
 const HOUR = 3_600_000;
 
-export async function checkHealth(d: HealthDeps): Promise<{ problems: Problem[]; summary: string[] }> {
+export async function checkHealth(d: HealthDeps): Promise<{ problems: Problem[]; summary: string[]; repos: RepoCheck[] }> {
   const now = d.now ?? Date.now();
   const get = d.fetchImpl ?? fetch;
   const problems: Problem[] = [];
   const summary: string[] = [];
+  const teamRepos: RepoCheck[] = [];
 
   try {
     const r = await get(`${d.gatewayUrl}/health`, { signal: AbortSignal.timeout(10_000) });
@@ -64,6 +66,7 @@ export async function checkHealth(d: HealthDeps): Promise<{ problems: Problem[];
       // Changes made on the server itself (the nightly run, edits pulled from the team's repo)
       // move its head: tell the apps. Delivered notes already did.
       if (h.head && (await revisions.teamHead(team.id, h.head))) summary.push(`${team.slug}: wiki changed on the server`);
+      teamRepos.push({ teamId: String(team.id), slug: team.slug, name: team.name, failing: h.repo?.status === "error" });
       if (h.repo?.status === "error") problems.push({ key: `team:${team.slug}:repo`, text: `Team ${team.name}: repo sync failing: ${h.repo.lastError ?? "unknown error"}` });
       if (h.delivery?.failing) {
         problems.push({
@@ -159,7 +162,7 @@ export async function checkHealth(d: HealthDeps): Promise<{ problems: Problem[];
       problems.push({ key: "personal:stalled", text: `The personal worker hasn't run since ${unit.lastRunAt ? new Date(unit.lastRunAt).toISOString().slice(0, 16) : "it was installed"}.` });
     }
   }
-  return { problems, summary };
+  return { problems, summary, repos: teamRepos };
 }
 
 /**
@@ -204,6 +207,8 @@ export async function systemdUnit(name: string): Promise<{ result: string; lastR
 
 interface AlertState {
   open: Record<string, { since: number; lastAlert: number; text: string }>;
+  /** Team repos that stopped syncing, and when their admins were told (repo-notices.ts). */
+  repos?: RepoNotices;
 }
 
 /**
@@ -242,9 +247,11 @@ export async function saveState(file: string, state: AlertState): Promise<void> 
   await writeFile(file, JSON.stringify(state, null, 2));
 }
 
-/** Slack-compatible incoming webhook. Without one, messages only reach the journal. */
+/** Slack-compatible incoming webhook. Without one, messages only reach the journal. Throws when it refuses one. */
 export async function post(webhook: string | undefined, text: string, fetchImpl: typeof fetch = fetch): Promise<void> {
   console.log(text);
   if (!webhook) return;
-  await fetchImpl(webhook, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }), signal: AbortSignal.timeout(10_000) });
+  const r = await fetchImpl(webhook, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }), signal: AbortSignal.timeout(10_000) });
+  // A webhook that was removed answers 404 (Slack: "no_service"): said in the journal, not lost.
+  if (!r.ok) throw new Error(`the webhook answered HTTP ${r.status} ${firstLine(await r.text().catch(() => ""))}`.trim());
 }

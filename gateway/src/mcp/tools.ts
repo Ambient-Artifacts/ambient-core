@@ -21,6 +21,8 @@ import { TeamServerError } from "../teams.ts";
 import { registerRoutineTools } from "./routine-tools.ts";
 import { registerSettingsTools } from "./settings-tools.ts";
 import { BOT_TOOLS } from "./bot-principal.ts";
+import { channelsOfRun, channelsOfTurns, registerReadChannel } from "../channels/channel-read.ts";
+import { AMB } from "../channels/amb-doors.ts";
 import { describeAccount, registerAccountTools } from "./account-tools.ts";
 import type { PeopleService } from "../people.ts";
 import type { UpkeepState } from "../upkeep.ts";
@@ -395,6 +397,15 @@ export function buildMcpServer({ principal, readers, routines, bots, admin, deci
         }
       },
     );
+  }
+  // A bot, or a team's Amb, reads the channel it's being asked in (channels/channel-read.ts).
+  if (folders?.slack && principal.bot?.runTokenHash) {
+    const { routineId, teamId, runTokenHash } = principal.bot;
+    registerReadChannel(server, () => channelsOfRun(folders, teamId ? { kind: "team", teamId } : { kind: "user", uid: principal.uid }, routineId, runTokenHash));
+  } else if (folders?.slack && principal.channels && principal.teams[0]) {
+    const { channels } = principal;
+    const owner = { kind: "team" as const, teamId: principal.teams[0].id };
+    registerReadChannel(server, async () => channelsOfTurns(folders, owner, AMB, channels));
   }
   // A bot keeps its own files up to date when its owner tells it to (2026-11-26: told in its thread
   // that its job and goal changed, a bot could only write memory.md, and its GOAL.md stayed empty).

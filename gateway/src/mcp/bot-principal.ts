@@ -25,6 +25,7 @@ export const BOT_TOOLS = new Set([
   "log_work",
   "post_to_slack",
   "post_to_teams",
+  "read_channel",
   "read_my_files",
   "propose_my_change",
   "update_my_file",

@@ -166,6 +166,12 @@ export interface ThreadMessage {
   at: number;
 }
 
+/** What was said before a message, as a platform read it: the messages, or why they couldn't be read (a sentence). */
+export interface EarlierRead {
+  messages: ThreadMessage[];
+  failed?: string;
+}
+
 /** What a thread is about, in a few words (its first message). */
 export function snippet(text: string, max = 48): string {
   const t = text.replace(/\s+/g, " ").trim();
