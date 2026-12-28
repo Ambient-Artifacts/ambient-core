@@ -77,7 +77,7 @@ export async function checkHealth(d: HealthDeps): Promise<{ problems: Problem[];
       if (c && c.pendingNotes > 0 && now - lastRun > 26 * HOUR) {
         problems.push({ key: `team:${team.slug}:pending`, text: `Team ${team.name}: ${c.pendingNotes} notes waiting since ${c.oldestPending?.slice(0, 10)}; no run in 26h.` });
       }
-      summary.push(`${team.slug}: ${h.pages} pages, last run ${c?.lastStatus ?? "never"}${c?.lastRunAt ? ` ${c.lastRunAt.slice(0, 16)}` : ""}, ${c?.pendingNotes ?? 0} pending`);
+      summary.push(`${team.slug}: ${h.pages} pages, last run ${c?.lastStatus ?? "never"}${c?.lastRunAt ? ` ${c.lastRunAt.slice(0, 16)}` : ""}, ${c?.pendingNotes ?? 0} pending${h.repo ? `, repo ${h.repo.status === "error" ? "failing" : "ok"}` : ""}`);
     } catch (err) {
       // A team on its own computer (relay.ts): that computer being off is the team's to see in the
       // app, not an alert of ours.
@@ -120,6 +120,7 @@ export async function checkHealth(d: HealthDeps): Promise<{ problems: Problem[];
   if (waiting.length) problems.push({ key: "personal:backlog", text: `${waiting.length} user(s) have notes waiting more than 2h for upkeep.` });
   summary.push(`personal: ${runs.filter((r) => now - r.lastRunAt < 24 * HOUR).length} users kept up in 24h`);
 
+  // People's own wiki repos; a team's repo is on its team line above.
   const repos = await d.control.q(api.repos.connected, {});
   const broken = repos.filter((r) => r.status === "error");
   const stale = repos.filter((r) => r.status === "ok" && (r.lastSyncAt === null || now - r.lastSyncAt > 2 * HOUR));
@@ -128,7 +129,7 @@ export async function checkHealth(d: HealthDeps): Promise<{ problems: Problem[];
     problems.push({ key: "repos:error", text: `Repo sync failing for ${broken.length} user(s): ${listed(each)}` });
   }
   if (stale.length) problems.push({ key: "repos:stale", text: `${stale.length} connected repo(s) not synced for 2h.` });
-  if (repos.length) summary.push(`repos: ${repos.length} connected, ${broken.length} failing`);
+  if (repos.length) summary.push(`personal repos: ${repos.length} connected, ${broken.length} failing`);
 
   // Brains on people's computers: their backup in the encrypted store (personal-move.ts) a day old
   // means the computer has been off, or the backup fails.

@@ -44,7 +44,9 @@ describe("health check names who a failure is about", () => {
       await ctx.db.insert("repos", { userId: id, url: "https://example.com/w.git", branch: "main", tokenIv: "i", tokenCt: "c", status: "error", lastError: "Nested mappings are not allowed in compact mappings at line 9, column 10:\n\ncompany: Secret Labs (brand: Hidden)\n", createdAt: 1 });
       return id;
     });
-    const { problems } = await checkHealth({ control: s.control, gatewayUrl: s.origin });
+    const { problems, summary } = await checkHealth({ control: s.control, gatewayUrl: s.origin });
+    // People's own repos, named as such: a team's repo has its own line.
+    expect(summary).toContain("personal repos: 1 connected, 1 failing");
     const upkeep = problems.find((p) => p.key === "personal:failed")!;
     expect(upkeep.text).toBe(`Personal upkeep failed for 1 user(s) in the last 24h: Vera Fail (${uid}) (Claude Code couldn't write the page: Not logged in · Please run /login)`);
     const repo = problems.find((p) => p.key === "repos:error")!;
