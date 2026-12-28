@@ -24,7 +24,7 @@ export function handoverText(h: Handover): string {
   if (!h.computer) return first;
   return h.computer.kept
     ? `${first} It still runs on the computer they left to the team. They may still have access to that computer, so change the team's secrets if you no longer trust it, or remove it under Bots and computers. Connect a Claude account for it too, so the bots don't depend on the sign-in left there.`
-    : `${first} It ran on their computer, which is no longer connected. Connect a computer for the team so its bots run again.${h.computer.wiki ? " Its wiki is still on the old computer." : ""}`;
+    : `${first} It ran on their computer, which is no longer connected. Connect a computer for the team so its bots run again.${h.computer.wiki ? " Its brain is still on the old computer." : ""}`;
 }
 
 export async function tellOwner(d: { ambient?: AmbientChat; folders?: { reach?: AmbReach } }, uid: string, h: Handover): Promise<void> {
