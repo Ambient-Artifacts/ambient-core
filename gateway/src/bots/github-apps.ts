@@ -218,6 +218,12 @@ export class GitHubApps {
     return false;
   }
 
+  /** The owner's account goes: every App's installations of theirs are removed. */
+  async leave(owner: Owner): Promise<boolean> {
+    await this.load();
+    return (await Promise.all([...this.apps.values()].map((a) => a.leave(owner)))).every(Boolean);
+  }
+
   // ---- GitHub's side ----
 
   /** A delivery to the shared App's webhook (no hook id) or another App's. */

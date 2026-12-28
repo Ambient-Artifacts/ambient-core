@@ -700,20 +700,36 @@ export class TeamsApps {
 
   /** Takes the bot out of Teams: its app, its Azure Bot and its app registration are deleted. */
   async remove(owner: Owner, routineId: string): Promise<boolean> {
+    return (await this.takeOut(owner, routineId)) !== null;
+  }
+
+  /** The owner's account goes: every app of theirs is taken out, and the tenant forgotten. False when Microsoft kept something. */
+  async leave(owner: Owner): Promise<boolean> {
+    const rows = (await this.d.control.q(api.records.list, { ...ownerArgs(owner), kind: APP, prefix: "" })) as { key: string }[];
+    const out = await Promise.all(rows.map(({ key }) => this.takeOut(owner, key)));
+    if (await this.get<Tenant>(owner, TENANT, "tenant")) await this.disconnect(owner);
+    return out.every((ok) => ok !== false);
+  }
+
+  /** Whether all of it was deleted at Microsoft; null when the bot isn't in Teams. */
+  private async takeOut(owner: Owner, routineId: string): Promise<boolean | null> {
     const app = await this.get<AppRecord>(owner, APP, routineId);
-    if (!app) return false;
+    if (!app) return null;
+    let all = true;
     const steps: [string, () => Promise<{ status: number }>][] = [];
     if (app.catalogId) steps.push(["its Teams app", () => this.ms(owner, "graph", "DELETE", `/appCatalogs/teamsApps/${app.catalogId}`)]);
     if (app.botName && app.subscriptionId) steps.push(["its Azure Bot", () => this.ms(owner, "arm", "DELETE", `/subscriptions/${app.subscriptionId}/resourceGroups/${app.resourceGroup}/providers/Microsoft.BotService/botServices/${app.botName}?api-version=2022-09-15`)]);
     if (app.objectId) steps.push(["its app registration", () => this.ms(owner, "graph", "DELETE", `/applications/${app.objectId}`)]);
     for (const [what, run] of steps) {
       const r = await run().catch((err: Error) => ({ status: 0, err }));
-      if (r.status >= 300 && r.status !== 404) console.warn(`[teams] couldn't delete ${what} of ${app.name}: ${r.status}`);
+      if ((r.status >= 200 && r.status < 300) || r.status === 404) continue;
+      all = false;
+      console.warn(`[teams] couldn't delete ${what} of ${app.name}: ${r.status}`);
     }
     if (app.appId) this.clients.delete(app.appId);
     await this.put(owner, APP, routineId, {}, true);
     await this.put(owner, REPLY, routineId, {}, true);
-    return true;
+    return all;
   }
 
   // ---- its own news: one channel, chosen by its owner ----

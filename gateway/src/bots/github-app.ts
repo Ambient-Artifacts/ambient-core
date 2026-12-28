@@ -271,6 +271,23 @@ export class GitHubApp {
     return true;
   }
 
+  /** The owner's account goes: its installations are unlinked here and removed at GitHub. False when GitHub kept one. */
+  async leave(owner: Owner): Promise<boolean> {
+    let all = true;
+    for (const { id } of await this.installations(owner)) {
+      // Linked to someone else since: theirs now.
+      const theirs = JSON.stringify(await this.index(id)) === JSON.stringify(owner);
+      await this.unlink(owner, id);
+      if (!theirs) continue;
+      await this.gh(`/app/installations/${id}`, { method: "DELETE" }).catch((err: Error) => {
+        if (err.message.startsWith("GitHub answered 404")) return;
+        all = false;
+        console.warn(`[github-app] an installation stayed at GitHub: ${err.message}`);
+      });
+    }
+    return all;
+  }
+
   // ---- deliveries ----
 
   /**

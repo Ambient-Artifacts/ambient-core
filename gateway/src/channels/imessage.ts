@@ -356,8 +356,13 @@ export class IMessageChannel implements AmbChannel {
   }
 
   private async setIndex(kind: string, key: string, value: { u: string; exp?: number } | null): Promise<void> {
-    const ct = value ? b64url(JSON.stringify(value)) : "-";
-    await this.d.control.m(api.records.put, { ...INDEX_OWNER, kind, key, iv: "-", ct, size: ct.length, byKind: "user", ...(value ? {} : { deleted: true }), keep: 1, now: this.now() });
+    if (!value) {
+      // The whole row: its key is made from the number. Keys are all one length, so it's only this one.
+      await this.d.control.m(api.records.removeAll, { ...INDEX_OWNER, kind, prefix: key });
+      return;
+    }
+    const ct = b64url(JSON.stringify(value));
+    await this.d.control.m(api.records.put, { ...INDEX_OWNER, kind, key, iv: "-", ct, size: ct.length, byKind: "user", keep: 1, now: this.now() });
   }
 
   // ---- connecting ----
@@ -489,17 +494,21 @@ export class IMessageChannel implements AmbChannel {
     return gone;
   }
 
-  /** `uid`'s place for `phone` given back, unless the number is someone else's now. Best effort. */
-  private async release(phone: string, uid: string): Promise<void> {
-    if (!this.shared || phone.includes("@")) return;
+  /** `uid`'s place for `phone` given back, unless the number is someone else's now. False when Linq didn't take it off. */
+  private async release(phone: string, uid: string): Promise<boolean> {
+    if (!this.shared || phone.includes("@")) return true;
     const key = this.indexKey("contact", phone);
     const [held, linked] = await Promise.all([this.index(CONTACT, key), this.index(HANDLE, this.indexKey("handle", phone))]);
-    if ((held && held.u !== uid) || (linked && linked.u !== uid)) return;
+    if ((held && held.u !== uid) || (linked && linked.u !== uid)) return true;
     try {
       await this.contactsCall("POST", "/cli/contacts/remove", { orgId: this.d.config.orgId, contactPhone: phone });
       await this.setIndex(CONTACT, key, null);
+      return true;
     } catch (err) {
+      // Nobody's from now on: the next sweep of a full line tries again.
+      await this.setIndex(CONTACT, key, { u: "-", exp: 1 });
       console.warn(`[imessage] a contact wasn't taken off the line: ${(err as Error).message}`);
+      return false;
     }
   }
 
@@ -524,21 +533,24 @@ export class IMessageChannel implements AmbChannel {
     return json;
   }
 
-  async disconnect(uid: string): Promise<void> {
+  /** False when a number of theirs is still on the line's contacts at Linq. */
+  async disconnect(uid: string): Promise<boolean> {
+    let off = true;
     const link = await this.get<Link>(uid, LINK);
     if (link) {
       this.kept.delete(uid);
       await this.setIndex(HANDLE, this.indexKey("handle", link.handle), null);
       await this.put(uid, LINK, {}, true);
       // Their place on a Shared line goes back.
-      await this.release(link.handle, uid);
+      off = await this.release(link.handle, uid);
     }
     const pending = await this.get<Pending>(uid, CODE);
     if (pending) {
       await this.setIndex(CODE, this.indexKey("code", pending.code), null);
       await this.put(uid, CODE, {}, true);
-      if (pending.phone && pending.phone !== link?.handle) await this.release(pending.phone, uid);
+      if (pending.phone && pending.phone !== link?.handle) off = (await this.release(pending.phone, uid)) && off;
     }
+    return off;
   }
 
   // ---- Linq ----

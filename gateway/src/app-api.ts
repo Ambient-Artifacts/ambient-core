@@ -38,6 +38,7 @@ import { VoiceBody, Voices } from "./voices.ts";
 import { upkeepOf, type UpkeepComputers } from "./upkeep.ts";
 import { serverKind } from "./relay.ts";
 import { PeopleService } from "./people.ts";
+import { endOutsideAccess } from "./account-goodbye.ts";
 
 export interface AppApiDeps {
   /** An AI app's name, by its client id (oidc-provider's registered clients). */
@@ -289,7 +290,8 @@ export function appApiRouter(d: AppApiDeps): Router {
   // longest-standing admin or member (a team with nobody else is canceled), personal pages,
   // keys, the voice fingerprint, repos, sessions, routines, secrets and AI-app connections are
   // deleted, and Apple's token is revoked when the app sent a fresh authorization code (App Store
-  // 5.1.1(v)).
+  // 5.1.1(v)). Access to other services is ended first (account-goodbye.ts); `unfinished` names
+  // the ones where that didn't work.
   r.delete("/v1/app/me", auth, json, async (req, res) => {
     const body = DeleteAccount.safeParse(req.body ?? {});
     if (!body.success) {
@@ -297,7 +299,7 @@ export function appApiRouter(d: AppApiDeps): Router {
       return;
     }
     const uid = uidOf(res);
-    const apple = await d.appleRevoke(body.data.authorizationCode);
+    const [apple, unfinished] = await Promise.all([d.appleRevoke(body.data.authorizationCode), endOutsideAccess(d.folders, uid)]);
     const begun = await d.control.m(api.users.beginDeletion, { uid: uid as never, now: Date.now() });
     d.directory.invalidate(uid);
     if (!begun.ok) {
@@ -307,8 +309,8 @@ export function appApiRouter(d: AppApiDeps): Router {
     let done = false;
     for (let i = 0; i < 5000 && !done; i++) done = (await d.control.m(api.users.purgeBatch, { uid: uid as never })).done;
     await d.control.m(api.oauth.destroyByAccount, { accountId: uid });
-    console.log(`[gateway] account deleted (${begun.teams.length} teams, apple ${apple}${done ? "" : ", purge unfinished"})`);
-    res.json({ deleted: done, apple, teams: begun.teams });
+    console.log(`[gateway] account deleted (${begun.teams.length} teams, apple ${apple}${unfinished.length ? `, not ended: ${unfinished.join(", ")}` : ""}${done ? "" : ", purge unfinished"})`);
+    res.json({ deleted: done, apple, teams: begun.teams, unfinished });
   });
 
   r.post("/v1/app/me/prefs", auth, json, async (req, res) => {

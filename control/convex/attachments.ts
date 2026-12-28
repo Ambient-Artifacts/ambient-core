@@ -5,6 +5,7 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api.js";
 import { action, internalMutation, internalQuery, mutation, query } from "./_generated/server.js";
+import { assertAccount } from "./lib/account.js";
 import { assertService, secretArg } from "./lib/service.js";
 
 const owner = {
@@ -33,14 +34,22 @@ export const store = action({
     assertService(secret);
     if (!a.userId && !a.teamId) throw new Error("an attachment needs an owner");
     const storageId = await ctx.storage.store(new Blob([fromBase64(data) as BlobPart]));
-    const id: string = await ctx.runMutation(internal.attachments.record, { ...a, storageId });
-    return { id };
+    try {
+      const id: string = await ctx.runMutation(internal.attachments.record, { ...a, storageId });
+      return { id };
+    } catch (err) {
+      await ctx.storage.delete(storageId);
+      throw err;
+    }
   },
 });
 
 export const record = internalMutation({
   args: { ...owner, storageId: v.id("_storage"), iv: v.string(), metaIv: v.string(), metaCt: v.string(), size: v.number(), now: v.number() },
-  handler: async (ctx, { now, ...a }) => ctx.db.insert("attachments", { ...a, createdAt: now }),
+  handler: async (ctx, { now, ...a }) => {
+    if (a.userId) await assertAccount(ctx, a.userId);
+    return ctx.db.insert("attachments", { ...a, createdAt: now });
+  },
 });
 
 /** One file's record, without its bytes (for the gateway's check of who may read it). */

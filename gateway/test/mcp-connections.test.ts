@@ -61,6 +61,8 @@ let renewable = true;
 /** The sign-in server only takes clients with a secret (as Figma's or GitLab's does). */
 let secretOnly = false;
 const tokenRequests: URLSearchParams[] = [];
+/** Sign-ins ended at the service (RFC 7009). */
+const revoked: URLSearchParams[] = [];
 /** What the confirming service was answered. */
 const confirmations: { id: string; action: string; content?: Record<string, unknown> }[] = [];
 const mailSessions = new Map<string, StreamableHTTPServerTransport>();
@@ -76,13 +78,17 @@ async function signInService(req: import("node:http").IncomingMessage, res: impo
     return json(200, { resource: `${base}/oauth`, authorization_servers: [base] });
   }
   if (url.pathname === "/.well-known/oauth-authorization-server") {
-    return json(200, { issuer: base, authorization_endpoint: `${base}/authorize`, token_endpoint: `${base}/token`, registration_endpoint: `${base}/register`, response_types_supported: ["code"], grant_types_supported: ["authorization_code", "refresh_token"], code_challenge_methods_supported: ["S256"], token_endpoint_auth_methods_supported: secretOnly ? ["client_secret_post", "client_secret_basic"] : ["none", "client_secret_post"] });
+    return json(200, { issuer: base, authorization_endpoint: `${base}/authorize`, token_endpoint: `${base}/token`, registration_endpoint: `${base}/register`, revocation_endpoint: `${base}/revoke`, response_types_supported: ["code"], grant_types_supported: ["authorization_code", "refresh_token"], code_challenge_methods_supported: ["S256"], token_endpoint_auth_methods_supported: secretOnly ? ["client_secret_post", "client_secret_basic"] : ["none", "client_secret_post"] });
   }
   if (url.pathname.startsWith("/.well-known/")) return json(404, { error: "not_found" });
   if (url.pathname === "/register" && req.method === "POST") {
     const body = JSON.parse(raw) as Record<string, unknown>;
     registered.push(body);
     return json(201, { ...body, client_id: `client-${registered.length}`, ...(body.token_endpoint_auth_method === "none" ? {} : { client_secret: "s3cret-from-service" }) });
+  }
+  if (url.pathname === "/revoke" && req.method === "POST") {
+    revoked.push(new URLSearchParams(raw));
+    return json(200, {});
   }
   if (url.pathname === "/token" && req.method === "POST") {
     const form = new URLSearchParams(raw);
@@ -853,6 +859,41 @@ describe("checking that a connection works (the nightly check and its maintainer
     const out = text(await mcp.callTool({ name: "mcp_connections", arguments: { check: pagesId } }));
     expect(out).toMatch(/^works: Pages check \(2 tools, tried find_page, \d+ ms\)$/);
     await mcp.close();
+  });
+});
+
+describe("deleting the account", () => {
+  const base = () => serviceUrl.replace("/mcp", "");
+  const back = (state: string) => fetch(`${s.origin}/v1/mcp/connected?code=good-code&state=${encodeURIComponent(state)}`);
+
+  it("ends its sign-ins at the services: registered on the fly with their client, Ambient's own app's with the token alone", async () => {
+    const nora = await signIn(s, "apple-nora-mcp", "Nora Ost");
+    const as = (method: string, path: string, body?: unknown) => appCall(s, nora.access_token, method, path, body);
+    const d = (s.folders.mcp as unknown as { d: { catalog: Record<string, unknown>[]; apps?: unknown } }).d;
+    d.catalog = [
+      { id: "issues", name: "Issues", url: `${base()}/oauth?for=issues`, about: "Issues", category: "work", signIn: "oauth" },
+      { id: "designs", name: "Designs", url: `${base()}/oauth?for=designs`, about: "Designs", category: "work", signIn: "oauth" },
+    ];
+    d.catalog.push({ id: "post", name: "Post", url: `${base()}/oauth?for=post`, about: "Email", category: "work", signIn: "oauth", app: "google", scope: "mail.read" });
+    d.apps = { google: { clientId: "ambient-web", clientSecret: "app-s3cret", tokenEndpoint: `${base()}/token`, revokeEndpoint: `${base()}/revoke` } };
+    const connect = async (id: string) => {
+      const out = await as("POST", "/v1/app/mcp-connections", { catalog: id });
+      expect(out.status, JSON.stringify(out.json)).toBe(200);
+      return new URL(String((out.json.signIn as { url: string }).url)).searchParams.get("state")!;
+    };
+    expect((await back(await connect("issues"))).status).toBe(200);
+    expect((await back(await connect("post"))).status).toBe(200);
+    // One still waiting for the service's page.
+    const waiting = await connect("designs");
+    revoked.length = 0;
+
+    expect((await as("DELETE", "/v1/app/me", {})).json).toMatchObject({ deleted: true, unfinished: [] });
+    const own = revoked.filter((f) => !f.get("client_id"));
+    const registeredOnes = revoked.filter((f) => f.get("client_id"));
+    expect(own.map((f) => f.get("token_type_hint"))).toEqual(["refresh_token"]);
+    expect(registeredOnes.map((f) => f.get("token_type_hint"))).toEqual(["refresh_token", "access_token"]);
+    expect(revoked.map((f) => f.toString()).join()).not.toContain("app-s3cret");
+    expect((await back(waiting)).status).toBe(400);
   });
 });
 

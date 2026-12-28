@@ -20,6 +20,8 @@ const CHAT = "5d1e6a51-1f0e-4c11-9b55-2f7a0c1e9a01";
 const calls: { method: string; path: string; query: string; auth: string; body: Record<string, unknown> }[] = [];
 /** The line's contacts, as Linq keeps them. */
 let contacts: string[] = [];
+/** Linq refuses to take a number off. */
+let stuck = false;
 let linq: Server;
 let s: Stack;
 let lena: AppSession;
@@ -67,6 +69,7 @@ beforeAll(async () => {
         return json(201, { contactPhone: body.contactPhone });
       }
       if (req.method === "POST" && path === "/cli/contacts/remove") {
+        if (stuck) return json(500, { message: "try later" });
         contacts = contacts.filter((c) => c !== body.contactPhone);
         return json(200, { removed: true });
       }
@@ -183,5 +186,35 @@ describe("connecting on a Shared line", () => {
     expect(text(first)).toContain("mobile number");
     const full = await ai.callTool({ name: "connect_imessage", arguments: { phone: "+43 699 1112223" } });
     expect(text(full)).toContain("full");
+  });
+
+  it("deleting the account takes the number off the line, and no row about it is left", async () => {
+    await as(max)("DELETE", "/v1/app/imessage");
+    const rows = async () => (await s.t.run(async (ctx) => (await ctx.db.query("records").collect()).filter((r) => r.ownerId === "_imessage" && r.ct !== "-" && Buffer.from(r.ct, "base64url").toString("utf8").includes(max.user.uid)))).length;
+    const st = await as(max)("POST", "/v1/app/imessage", { phone: MAX });
+    expect(await inbound(MAX, `Hello ${String(st.json.code)}`)).toBe(200);
+    expect((await as(max)("GET", "/v1/app/imessage")).json).toMatchObject({ connected: true });
+    expect(contacts).toContain(MAX);
+    expect(await rows()).toBeGreaterThan(0);
+    expect((await as(max)("DELETE", "/v1/app/me", {})).json).toMatchObject({ deleted: true, unfinished: [] });
+    expect(contacts).not.toContain(MAX);
+    expect(await rows()).toBe(0);
+  });
+
+  it("when Linq doesn't take it off, that's said, the account goes anyway, and a full line gives the place back later", async () => {
+    contacts = [];
+    const tom = await signIn(s, "apple-tom-shared", "Tom Stuck");
+    const TOM = "+491709999999";
+    expect((await as(tom)("POST", "/v1/app/imessage", { phone: TOM })).status).toBe(200);
+    stuck = true;
+    try {
+      expect((await as(tom)("DELETE", "/v1/app/me", {})).json).toMatchObject({ deleted: true, unfinished: ["imessage"] });
+    } finally {
+      stuck = false;
+    }
+    expect(contacts).toEqual([TOM]);
+    fill(500);
+    expect((await as(lena)("POST", "/v1/app/imessage", { phone: LENA })).status).toBe(200);
+    expect(contacts).toEqual([LENA]);
   });
 });

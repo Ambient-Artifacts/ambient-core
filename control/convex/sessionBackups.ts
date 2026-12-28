@@ -5,6 +5,7 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api.js";
 import { action, internalMutation, internalQuery, mutation } from "./_generated/server.js";
+import { assertAccount } from "./lib/account.js";
 import { assertService, secretArg } from "./lib/service.js";
 
 const lane = { ownerKind: v.union(v.literal("user"), v.literal("team")), ownerId: v.string(), lane: v.string() };
@@ -28,7 +29,13 @@ export const put = action({
   handler: async (ctx, { secret, data, ...a }): Promise<{ ok: true }> => {
     assertService(secret);
     const storageId = await ctx.storage.store(new Blob([fromBase64(data) as BlobPart]));
-    const old: string | null = await ctx.runMutation(internal.sessionBackups.record, { ...a, storageId });
+    let old: string | null;
+    try {
+      old = await ctx.runMutation(internal.sessionBackups.record, { ...a, storageId });
+    } catch (err) {
+      await ctx.storage.delete(storageId);
+      throw err;
+    }
     if (old) await ctx.storage.delete(old as never);
     return { ok: true };
   },
@@ -37,6 +44,7 @@ export const put = action({
 export const record = internalMutation({
   args: { ...lane, session: v.string(), storageId: v.id("_storage"), iv: v.string(), size: v.number(), now: v.number() },
   handler: async (ctx, { now, ...a }): Promise<string | null> => {
+    if (a.ownerKind === "user") await assertAccount(ctx, a.ownerId);
     const row = await ctx.db
       .query("sessionBackups")
       .withIndex("by_lane", (q) => q.eq("ownerKind", a.ownerKind).eq("ownerId", a.ownerId).eq("lane", a.lane))

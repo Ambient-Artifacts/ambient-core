@@ -4,6 +4,7 @@
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server.js";
+import { assertAccount } from "./lib/account.js";
 import { assertService, secretArg } from "./lib/service.js";
 import { routineFor, teamComputer } from "./routines.js";
 
@@ -431,6 +432,7 @@ export const addChat = mutation({
   args: { ...secretArg, uid: v.id("users"), role: v.union(v.literal("user"), v.literal("ambient")), iv: v.string(), ct: v.string(), decisionId: v.optional(v.string()), now: v.number() },
   handler: async (ctx, { secret, uid, role, iv, ct, decisionId, now }) => {
     assertService(secret);
+    await assertAccount(ctx, uid);
     const did = decisionId ? ctx.db.normalizeId("decisions", decisionId) : null;
     const id = await ctx.db.insert("ambientChat", { userId: uid, role, iv, ct, ...(did ? { decisionId: did } : {}), createdAt: now });
     return { id, createdAt: now };
@@ -504,6 +506,7 @@ export const memoryDay = mutation({
   args: { ...secretArg, uid: v.id("users"), day: v.string() },
   handler: async (ctx, { secret, uid, day }) => {
     assertService(secret);
+    await assertAccount(ctx, uid);
     const state = await ctx.db.query("ambientState").withIndex("by_user", (q) => q.eq("userId", uid)).unique();
     if (state?.memoryDay === day) return { first: false };
     if (state) await ctx.db.patch(state._id, { memoryDay: day });
@@ -536,6 +539,7 @@ export const createDecision = mutation({
   args: { ...secretArg, uid: v.id("users"), routineId: v.optional(v.string()), questionId: v.optional(v.string()), iv: v.string(), ct: v.string(), urgent: v.boolean(), now: v.number() },
   handler: async (ctx, { secret, uid, routineId, questionId, iv, ct, urgent, now }) => {
     assertService(secret);
+    await assertAccount(ctx, uid);
     const rid = routineId ? ctx.db.normalizeId("routines", routineId) : null;
     const qid = questionId ? ctx.db.normalizeId("botMessages", questionId) : null;
     const id = await ctx.db.insert("decisions", { userId: uid, ...(rid ? { routineId: rid } : {}), ...(qid ? { questionId: qid } : {}), iv, ct, status: "open", urgent, createdAt: now });
@@ -685,6 +689,7 @@ export const recordBeat = mutation({
   args: { ...secretArg, uid: v.id("users"), at: v.number(), day: v.string(), sent: v.boolean(), seen: v.array(v.string()) },
   handler: async (ctx, { secret, uid, at, day, sent, seen }) => {
     assertService(secret);
+    await assertAccount(ctx, uid);
     const state = await ctx.db.query("ambientState").withIndex("by_user", (q) => q.eq("userId", uid)).unique();
     const sentToday = (state && state.day === day ? state.sentToday : 0) + (sent ? 1 : 0);
     const keep = [...new Set([...(state?.seen ?? []), ...seen])].slice(-300);
