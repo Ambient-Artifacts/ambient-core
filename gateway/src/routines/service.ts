@@ -244,6 +244,8 @@ interface HostRow {
   ownerUid: string | null;
   /** Who runs a team's own computer (docs/bots.md, "Every computer has a person"); absent from older Convex functions. */
   runByUid?: string | null;
+  /** Left to the team by someone who deleted their account. */
+  handedOver?: boolean;
   name: string;
   ready: boolean;
   codeExpiresAt: number | null;
@@ -307,6 +309,8 @@ export interface Computer {
   team: TeamRef | null;
   /** The user's own computer: also when it serves their team (`team` set) too. */
   yours: boolean;
+  /** Left to a team the user manages by someone who deleted their account: they may remove it. */
+  removable: boolean;
   /** False until `ambient-runner setup` ran with its code. */
   ready: boolean;
   online: boolean;
@@ -616,6 +620,7 @@ export class RoutineService {
       name: h.name,
       team: team ? { slug: team.slug, name: team.name } : null,
       yours: Boolean(actor && isYours(h, actor.uid)),
+      removable: Boolean(h.handedOver && actor?.canWriteTeams && team && isManager(team)),
       ready: h.ready,
       online: h.ready && h.lastSeenAt !== null && this.now() - h.lastSeenAt < OFFLINE_AFTER_MS,
       setupCodeExpiresAt: h.codeExpiresAt,

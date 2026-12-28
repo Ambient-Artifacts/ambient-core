@@ -64,6 +64,7 @@ function hostShape(h: Doc<"routineHosts">) {
      * checks that). Their personal space runs there as on a computer of their own.
      */
     runByUid: h.userId ? null : ((h.runBy as string | undefined) ?? null),
+    handedOver: h.handedOver ?? false,
     name: h.name,
     ready: Boolean(h.tokenHash),
     codeExpiresAt: h.tokenHash ? null : (h.codeExpiresAt ?? null),
@@ -239,7 +240,7 @@ export async function runByOf(ctx: { db: QueryCtx["db"] }, h: Doc<"routineHosts"
  */
 export async function teamComputer(ctx: { db: QueryCtx["db"] }, teamId: Id<"teams">): Promise<Doc<"routineHosts"> | null> {
   const ready = (await ctx.db.query("routineHosts").withIndex("by_team", (q) => q.eq("teamId", teamId)).take(MAX_HOSTS * 2)).filter((h) => h.tokenHash);
-  return ready.find((h) => !h.userId) ?? ready[0] ?? null;
+  return ready.find((h) => !h.userId && !h.handedOver) ?? ready.find((h) => !h.userId) ?? ready[0] ?? null;
 }
 
 export const create = mutation({
@@ -449,7 +450,10 @@ export const removeHost = mutation({
   args: { ...secretArg, uid: v.id("users"), id: v.string(), now: v.number() },
   handler: async (ctx, { secret, uid, id, now }) => {
     assertService(secret);
-    const h = await ownHost(ctx, uid, id);
+    const hostId = ctx.db.normalizeId("routineHosts", id);
+    const left = hostId ? await ctx.db.get(hostId) : null;
+    // Theirs, or one somebody left to a team they manage (`handedOver`).
+    const h = left?.handedOver && left.teamId && (await manages(ctx, uid, left.teamId)) ? left : await ownHost(ctx, uid, id);
     if (!h) return { ok: false as const, error: "no_such_computer" };
     await releaseHost(ctx, h, now);
     return { ok: true as const };
@@ -495,7 +499,7 @@ export async function releaseHost(ctx: MutationCtx, h: Doc<"routineHosts">, now:
  * root, so nobody's personal space goes there without a yes.
  */
 export async function giveHostToTeam(ctx: MutationCtx, h: Doc<"routineHosts">) {
-  await ctx.db.patch(h._id, { userId: undefined, runBy: undefined, claude: undefined, claudeHeldUntil: undefined, openai: undefined, access: undefined, allowed: undefined });
+  await ctx.db.patch(h._id, { handedOver: true, userId: undefined, runBy: undefined, claude: undefined, claudeHeldUntil: undefined, openai: undefined, access: undefined, allowed: undefined });
 }
 
 async function adoptHomeless(ctx: MutationCtx, teamId: Id<"teams">, now: number) {

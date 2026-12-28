@@ -400,7 +400,7 @@ export const beginDeletion = mutation({
     if (!user.deletingAt) await ctx.db.patch(uid, { deletingAt: now });
     const teams: { slug: string; outcome: "left" | "handed_over" | "canceled" }[] = [];
     // What the owners of the teams that stay are told.
-    const tell: { uids: Id<"users">[]; team: string; newOwner: boolean; computer: { name: string; kept: boolean; wiki: boolean } | null }[] = [];
+    const tell: { uids: Id<"users">[]; team: string; newOwner: boolean; computer: { kept: boolean; wiki: boolean } | null }[] = [];
     const memberships = await ctx.db.query("members").withIndex("by_user", (q) => q.eq("userId", uid)).collect();
     for (const m of memberships) {
       const team = await ctx.db.get(m.teamId);
@@ -424,7 +424,7 @@ export const beginDeletion = mutation({
       if (kept) await giveHostToTeam(ctx, h);
       if (team?.status === "active" && (newOwner || h)) {
         const owners = others.filter((o) => o.role === "owner" || (newOwner && o._id === heir!._id));
-        tell.push({ uids: owners.map((o) => o.userId), team: team.name, newOwner, computer: h ? { name: h.name, kept, wiki: team.serverUrl === computerUrl(h._id) } : null });
+        tell.push({ uids: owners.map((o) => o.userId), team: team.name, newOwner, computer: h ? { kept, wiki: team.serverUrl === computerUrl(h._id) } : null });
       }
       await ctx.db.delete(m._id);
       await reserveSlug(ctx, m.teamId, uid, m.peopleSlug);

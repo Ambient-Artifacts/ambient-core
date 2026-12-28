@@ -377,7 +377,9 @@ what runs there.
   teams run on their computer; `DELETE /v1/app/me { "keepComputers": ["<id>"] }`). Kept, it becomes
   the team's own with nobody running it: the wiki and the team's bots stay as they are, the stored
   sign-ins and what they let Ambient do there go (`giveHostToTeam`). Claude Code's own login on the
-  computer is outside Ambient's reach, so the owner is asked to connect the team's. Otherwise it's
+  computer is outside Ambient's reach, and they may still have root, so the owner is told both. The
+  team's owner and admins may remove it (`handedOver`), and a computer connected for the team takes
+  the bots before it. Otherwise it's
   disconnected, the team's address is cleared (`releaseHost`, also when someone removes their
   computer), and the next computer connected for the team takes over with an empty wiki; the old
   one's files stay on it. The team's owner hears of it (`gateway/src/team-handover.ts`).

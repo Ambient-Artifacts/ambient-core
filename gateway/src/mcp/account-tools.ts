@@ -142,7 +142,7 @@ export function registerAccountTools(server: McpServer, principal: Principal, d:
       {
         title: "Remove a computer",
         description:
-          `Disconnect one of the user's own computers from Ambient: Ambient's chat, their bots and upkeep stop running there, and the bots on it have no computer until they're given another. Destructive: only when the user explicitly asked to remove this computer. ${ASKED} ` +
+          `Disconnect one of the user's own computers from Ambient, or one that a former member left to a team they own or administer (then the team's bots stop too, and its wiki on it can't be reached any more): Ambient's chat, their bots and upkeep stop running there, and the bots on it have no computer until they're given another. Destructive: only when the user explicitly asked to remove this computer. ${ASKED} ` +
           "On the computer itself, `sudo node /opt/ambient-runner/ambient-runner.mjs uninstall` removes what the setup installed.",
         inputSchema: { computer: z.string().min(1).max(80).describe("The computer's id or name, as get_settings lists it.") },
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
@@ -151,9 +151,9 @@ export function registerAccountTools(server: McpServer, principal: Principal, d:
         guard(async () => {
           if (!canChangeOwn) return readOnly();
           const ref = (args as { computer: string }).computer;
-          const mine = (await routines.list(actor)).computers.filter((c) => c.team === null);
+          const mine = (await routines.list(actor)).computers.filter((c) => c.team === null || c.removable);
           const c = mine.find((x) => x.id === ref) ?? mine.find((x) => x.name.toLowerCase() === ref.toLowerCase());
-          if (!c) return result(`No computer "${ref}" of the user's own. Theirs: ${mine.map((x) => x.name).join(", ") || "none"}.`, undefined, true);
+          if (!c) return result(`No computer "${ref}" of the user's own to remove. Theirs: ${mine.map((x) => x.name).join(", ") || "none"}.`, undefined, true);
           await routines.removeComputer(actor, c.id);
           return result(`Removed ${c.name}. Its bots have no computer now until they get another; on the computer, \`sudo node /opt/ambient-runner/ambient-runner.mjs uninstall\` removes the runner.`, { removed: c.id });
         }),

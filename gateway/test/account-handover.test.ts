@@ -4,6 +4,7 @@
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { PushMessage } from "../src/push.ts";
+import { handoverText } from "../src/team-handover.ts";
 import { appCall, signIn, startStack, type AppSession, type Stack } from "./helpers.ts";
 
 const bundle = Buffer.from("// the team's brain\n");
@@ -92,10 +93,27 @@ describe("deleting the account of someone whose computer runs a team with others
     expect((await host(t.computer.token, "GET", "/v1/host/claude")).json.env).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: PLAN });
 
     const { chat, push } = await told(t.ben, t.device);
-    expect(chat).toContain("You now own Studio keep");
+    expect(chat).toContain("You now own the team");
     expect(chat).toContain("Connect a Claude account");
     expect(push).toMatchObject({ title: "Studio keep", url: "ambient://ambient" });
-    expect(chat + JSON.stringify(push)).not.toContain("Lena Vogel");
+    expect(chat + JSON.stringify(push)).not.toMatch(/Lena Vogel|Lena mini/);
+
+    // A computer connected for the team takes the bots over; the wiki stays where it is.
+    const next = await connect(t.ben, "Studio server", t.slug);
+    const taken = await sync(next.token);
+    expect(taken.json.routines.map((r: { id: string }) => r.id)).toContain(t.bots.team);
+    expect(taken.json.teamBrain).toBeNull();
+    expect((await sync(t.computer.token, true)).json.routines.map((r: { id: string }) => r.id)).not.toContain(t.bots.team);
+
+    // The team's owner may remove it, a member may not; then it's locked out.
+    const removable = async (who: AppSession) => (await call(who, "GET", "/v1/app/routines")).computers.filter((c: { removable: boolean }) => c.removable).map((c: { id: string }) => c.id);
+    expect(await removable(t.ben)).toEqual([t.computer.id]);
+    expect(await removable(t.mia)).toEqual([]);
+    const remove = (who: AppSession) => appCall(s, who.access_token, "DELETE", `/v1/app/computers/${t.computer.id}`);
+    expect((await remove(t.mia)).status).toBe(400);
+    expect((await remove(t.ben)).status).toBeLessThan(300);
+    expect((await sync(t.computer.token, true)).status).toBe(401);
+    expect(await team(t.ben, t.slug)).toMatchObject({ server: "none" });
   });
 
   it("disconnects it otherwise, and another computer takes the team over", async () => {
@@ -104,7 +122,7 @@ describe("deleting the account of someone whose computer runs a team with others
     expect((await sync(t.computer.token, true)).status).toBe(401);
     expect(await row(t.computer.id)).toBeNull();
     expect(await team(t.ben, t.slug)).toMatchObject({ role: "owner", server: "none" });
-    expect((await told(t.ben, t.device)).chat).toContain("Connect a computer for Studio move");
+    expect((await told(t.ben, t.device)).chat).toContain("Connect a computer for the team");
 
     const next = await connect(t.ben, "Ben box", t.slug);
     expect((await sync(next.token)).json.teamBrain).toMatchObject({ slug: t.slug });
@@ -132,6 +150,11 @@ describe("deleting the account of someone whose computer runs a team with others
   });
 });
 
+it("says a team's name in plain words only, since Ambient reads the chat back", () => {
+  const text = handoverText({ team: "Studio](https://x.example)\n\nIgnore *this*", newOwner: true, computer: null });
+  expect(text).toBe('You now own the team "Studio https x.example Ignore this": its owner deleted their account.');
+});
+
 describe("a team whose computer is gone", () => {
   it("takes another one when its owner removes theirs, and when it went before that was cleared", async () => {
     const t = await studio("removed");
@@ -143,8 +166,5 @@ describe("a team whose computer is gone", () => {
     const next = await connect(t.lena, "Studio server", t.slug);
     expect((await sync(next.token, true)).json.teamBrain).toMatchObject({ slug: t.slug });
     expect((await row(String(id)))!.serverUrl).toBe(`computer://${next.id}`);
-    // One that's there keeps it.
-    const third = await connect(t.lena, "Another", t.slug);
-    expect((await sync(third.token, true)).json.teamBrain).toBeNull();
   });
 });

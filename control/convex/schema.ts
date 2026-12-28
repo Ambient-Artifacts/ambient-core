@@ -426,6 +426,12 @@ export default defineSchema({
      * (docs/bots.md, "Every computer has a person"). Its stored keys stay sealed with the team's.
      */
     runBy: v.optional(v.id("users")),
+    /**
+     * On a team's own computer that was a person's until they deleted their account and left it to
+     * the team: a computer connected for the team takes the bots before it, and the team's owner and
+     * admins may remove it.
+     */
+    handedOver: v.optional(v.boolean()),
     name: v.string(),
     /** The one-time setup code, until it's used or expires. */
     codeHash: v.optional(v.string()),
