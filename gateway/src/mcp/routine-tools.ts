@@ -168,7 +168,7 @@ const BotArg = z
     model: ModelArg.nullable().optional().describe("Its own model; null: the computer's default."),
     delegate: z.enum(["never", "brain", "most"]).optional().describe('What Ambient may answer for the user when this bot asks: "never", "brain" (default: when the brain makes it clear), "most" (all but spending, publishing, deleting).'),
     browser: z.boolean().optional().describe("A headless browser (Chromium) in its runs, to open sites, click through them, fill forms and take screenshots: testing a web app, checking a page. Only in its own container (Claude Code or Codex). Default: on for a new bot in its own container."),
-    colleagues: z.boolean().nullable().optional().describe("Whether it can ask the same owner's other bots a question when it's stuck (ask_bot), and they can ask it. An answer comes from a run that only reads. null (default): yes, except that a bot only picked people may ask isn't asked by other bots; true: yes, that one too; false: neither."),
+    colleagues: z.boolean().nullable().optional().describe("Whether it can ask the same owner's other bots a question when it's stuck (ask_bot), and they can ask it. An answer comes from a run that only reads. null (default): yes, except that a bot only picked people may ask isn't asked by a bot that more people may ask; true: by that one too; false: neither."),
   })
   .describe("The bot's settings. Every routine is a bot: it has a face and a thread, and can ask the user while it runs.");
 

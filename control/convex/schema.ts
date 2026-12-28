@@ -34,7 +34,7 @@ export const botSettings = v.object({
   delegate: v.optional(v.union(v.literal("never"), v.literal("brain"), v.literal("most"))),
   /** A headless browser in its runs (in its own container); absent: none. */
   browser: v.optional(v.boolean()),
-  /** Whether it asks its owner's other bots and they ask it (docs/bots.md, "Bots ask each other"); absent: yes, unless only picked people may ask it. */
+  /** Whether it asks its owner's other bots and they ask it (docs/bots.md, "Bots ask each other"); absent: yes, but not by one that more people may ask. */
   colleagues: v.optional(v.boolean()),
 });
 /** A model choice: the model, its effort, and a model to fall back to (docs/bots.md). */

@@ -1,8 +1,9 @@
 // Bots ask each other (docs/bots.md, "Bots ask each other"): one question, one answer, one hop.
 // What keeps them from going round in circles is checked here as code, not as wording.
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { answerSystem, colleagueLines, jobLine } from "../src/bots/asks.ts";
+import { answerSystem, colleagueLines, jobLine, noWider } from "../src/bots/asks.ts";
+import type { AskersRecord } from "../src/bots/askers.ts";
 import { sha256Hex as hashOf } from "../src/crypto.ts";
 import { ANSWER_TOOLS } from "../src/mcp/bot-principal.ts";
 import { appCall, INVITE, mcpClient, signIn, startStack, text, type AppSession, type Stack } from "./helpers.ts";
@@ -392,18 +393,39 @@ describe("who may ask whom", () => {
     expect(await askBot(c, "Builder", "Hi?")).toContain("Builder is on it");
   });
 
-  it("a bot only picked people may ask isn't reached through another bot, unless its owner says so", async () => {
+  it("a bot only picked people may ask isn't reached through one that more may ask, unless its owner says so", async () => {
     waits(20);
-    const uid = await s.t.run(async (ctx) => String((await ctx.db.get(ctx.db.normalizeId("routines", keeper)!))!.userId));
-    const owner = { kind: "user" as const, uid };
-    await s.folders.askers!.set(owner, keeper, "selected", []);
-    const run = await start(scout);
-    expect((run.json.workspace as { system: string }).system).not.toContain('"Keeper"');
-    const c = await brain(run);
-    expect(await askBot(c, "Keeper", "Hi?")).toContain("doesn't take questions from other bots");
-    await app("PATCH", `/v1/app/routines/${keeper}`, { bot: { colleagues: true } });
-    expect(await askBot(c, "Keeper", "Hi?")).toContain("Keeper is on it");
-    await s.folders.askers!.set(owner, keeper, "everyone");
+    // (Whose bots have which people is askers.ts's; here: what follows from it.)
+    const lists: Record<string, AskersRecord> = { [keeper]: { mode: "selected", people: [] } };
+    const get = vi.spyOn(s.folders.askers!, "get").mockImplementation(async (_, id) => lists[id] ?? { mode: "everyone", people: [] });
+    try {
+      const run = await start(scout);
+      expect((run.json.workspace as { system: string }).system).not.toContain('"Keeper"');
+      const c = await brain(run);
+      expect(await askBot(c, "Keeper", "Hi?")).toContain("doesn't take questions from other bots");
+      await app("PATCH", `/v1/app/routines/${keeper}`, { bot: { colleagues: true } });
+      expect(await askBot(c, "Keeper", "Hi?")).toContain("Keeper is on it");
+      // Two bots only their owner may ask (a person's own) do ask each other.
+      await app("PATCH", `/v1/app/routines/${keeper}`, { bot: { colleagues: null } });
+      lists[scout] = { mode: "selected", people: [] };
+      expect(await askBot(c, "Keeper", "And now?")).toContain("Keeper is on it");
+    } finally {
+      get.mockRestore();
+    }
+  });
+
+  it("compares who may ask the two", () => {
+    const ann = { via: "slack" as const, id: "U1", name: "Ann" };
+    const ben = { via: "slack" as const, id: "U2", name: "Ben" };
+    const all: AskersRecord = { mode: "everyone", people: [] };
+    const only = (...people: AskersRecord["people"]): AskersRecord => ({ mode: "selected", people });
+    expect(noWider(all, all)).toBe(true);
+    expect(noWider(only(ann), all)).toBe(true);
+    expect(noWider(all, only(ann))).toBe(false);
+    expect(noWider(only(), only())).toBe(true);
+    expect(noWider(only(ann), only(ann, ben))).toBe(true);
+    expect(noWider(only(ann, ben), only(ann))).toBe(false);
+    expect(noWider(only({ ...ann, via: "teams" }), only(ann))).toBe(false);
   });
 
   it("not a paused bot, nor one whose computer is off", async () => {

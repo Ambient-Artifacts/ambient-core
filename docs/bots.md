@@ -22,7 +22,7 @@ events in Ambient's own shape, and a channel interface with the app as its first
 | `secrets` | names, or `null` | The secrets its runs get. `null` (loops from before): all of its owner's. |
 | `report` | `news`, `every_run` | `news`: the thread gets a run's result only when it failed, asked something or said something new; `every_run`: every result. |
 | `browser` | `true`, `false` | A headless Chromium in its runs, to open sites, click through them, fill forms and take screenshots (see "A browser"). In its own container only, Claude Code or Codex. Default: `true` for a new bot in its own container, `false` otherwise. |
-| `colleagues` | `true`, `false`, `null` | Whether it asks its owner's other bots and they ask it (see "Bots ask each other"). `null` (default): yes, but a bot only picked people may ask isn't asked by bots; `true`: that one too; `false`: neither. |
+| `colleagues` | `true`, `false`, `null` | Whether it asks its owner's other bots and they ask it (see "Bots ask each other"). `null` (default): yes, but a bot only picked people may ask isn't asked by a bot that more people may ask; `true`: by that one too; `false`: neither. |
 
 State, worked out by the gateway (never stored). It shows only in the face and how it moves; the
 colour never changes:
@@ -1143,8 +1143,10 @@ It reads; the question may carry words from strangers the asking bot has read.
 - Its instructions say the question isn't its owner speaking, to leave secrets out, and, when the
   other bot works in a Slack or Teams thread, that people there may read the answer.
 
-**What to know:** who may ask A can learn through A what B knows. That's why a bot only picked
-people may ask isn't asked by other bots until its owner sets `colleagues: true`.
+**What to know:** who may ask A can learn through A what B knows. So by default B is asked by A only
+when everyone who may ask A in Slack and Teams ("Who can ask it") may ask B too: a bot for two
+picked people isn't reached through one the whole company can write to, until its owner sets
+`colleagues: true` on it.
 
 The owner reads each exchange in the asked bot's thread as a conversation of its own ("Scout
 asked"), and its cost with the run in the bot's history. The setting: `bot.colleagues` in the app's

@@ -394,7 +394,7 @@ export interface BotView {
   delegate: "never" | "brain" | "most";
   /** A headless browser in its runs (in its own container). */
   browser: boolean;
-  /** Whether it asks its owner's other bots and they ask it; null: the default (yes, unless only picked people may ask it). */
+  /** Whether it asks its owner's other bots and they ask it; null: the default (yes, but not by one that more people may ask). */
   colleagues: boolean | null;
   state: BotState;
   openQuestion: { id: string; text: string; choices: string[] | null; askedAt: number } | null;

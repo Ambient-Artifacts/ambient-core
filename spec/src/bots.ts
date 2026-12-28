@@ -125,7 +125,7 @@ export const BotSettings = z.object({
   delegate: z.enum(["never", "brain", "most"]).optional(),
   /** A headless browser in its runs (docs/bots.md, "A browser"); only stored when on. */
   browser: z.boolean().optional(),
-  /** It asks its owner's other bots and they ask it (docs/bots.md, "Bots ask each other"); absent: yes, unless only picked people may ask it. */
+  /** It asks its owner's other bots and they ask it (docs/bots.md, "Bots ask each other"); absent: yes, but not by one that more people may ask. */
   colleagues: z.boolean().optional(),
 });
 export type BotSettings = z.infer<typeof BotSettings>;

@@ -14,7 +14,7 @@ import { api } from "../control.ts";
 import { openMessage, resultHash, sealMessage, type MessageBody } from "./messages.ts";
 import { OFFLINE_AFTER_MS, RoutineError, type RoutineService } from "../routines/service.ts";
 import type { Owner } from "../routines/keys.ts";
-import type { BotAskers } from "./askers.ts";
+import type { AskersRecord, BotAskers } from "./askers.ts";
 
 export const QUESTION_MAX = 4_000;
 export const ANSWER_MAX = 8_000;
@@ -77,6 +77,15 @@ const oneLine = (text: string, max: number) => {
   return l.length > max ? `${l.slice(0, max - 1)}…` : l;
 };
 
+/**
+ * Whether everyone who may ask `from` in Slack or Teams may ask `to` too. If not, a question put
+ * through `from` would tell them what `to` keeps to the people its owner picked.
+ */
+export function noWider(from: AskersRecord, to: AskersRecord): boolean {
+  if (to.mode !== "selected") return true;
+  return from.mode === "selected" && from.people.every((p) => to.people.some((q) => q.via === p.via && q.id === p.id));
+}
+
 export class BotAsks {
   private timer: NodeJS.Timeout | undefined;
   private busy = false;
@@ -84,7 +93,7 @@ export class BotAsks {
   constructor(
     private d: {
       routines: RoutineService;
-      /** Who may ask a bot in Slack and Teams: one only picked people may ask isn't asked by bots either, unless its owner says so. */
+      /** Who may ask a bot in Slack and Teams: what it knows doesn't get to more people through another bot, unless its owner says so. */
       askers?: () => BotAskers | undefined;
       startNow?: (hostId: string, routineId: string) => boolean;
       now?: () => number;
@@ -108,22 +117,17 @@ export class BotAsks {
   /** The owner's other bots, by name, with what each is for. */
   async colleagues(owner: Owner, routineId: string): Promise<Colleague[]> {
     const rows = await this.control.q(api.asks.colleagues, { id: routineId });
+    const askers = this.d.askers?.();
+    const mine = askers && rows.length ? await askers.get(owner, routineId) : null;
     const out = await Promise.all(
       rows.map(async (r): Promise<Colleague> => {
         const id = String(r.id);
         const prompt = await this.keys.open(owner, "routine:prompt", r.promptIv, r.promptCt).catch(() => "");
         const offline = r.lastSeenAt === null || this.now() - r.lastSeenAt > OFFLINE_AFTER_MS;
-        return { id, name: r.name, job: jobLine(prompt), not: !(await this.answersBots(owner, id, r.colleagues)) ? "off" : !r.enabled ? "paused" : offline ? "offline" : null };
+        return { id, name: r.name, job: jobLine(prompt), not: !(r.colleagues ?? (!askers || !mine || noWider(mine, await askers.get(owner, id)))) ? "off" : !r.enabled ? "paused" : offline ? "offline" : null };
       }),
     );
     return out.sort((a, b) => a.name.localeCompare(b.name));
-  }
-
-  /** Whether other bots may ask it: its setting, or, when it has none, whether everyone may ask it. */
-  async answersBots(owner: Owner, routineId: string, setting: boolean | null): Promise<boolean> {
-    if (setting !== null) return setting;
-    const askers = this.d.askers?.();
-    return !askers || (await askers.get(owner, routineId)).mode !== "selected";
   }
 
   /** For a run's instructions: the bots it can ask. Not whether they're on right now, so the instructions stay the same from run to run. */
