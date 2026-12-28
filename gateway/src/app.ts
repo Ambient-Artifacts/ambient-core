@@ -27,7 +27,8 @@ import { interactionRouter } from "./oauth/interactions.ts";
 import { createProvider } from "./oauth/provider.ts";
 import { PersonalStore } from "./personal.ts";
 import { PersonalWikis, StoreWiki } from "./personal-wiki.ts";
-import { apnsSender, Notifier, type PushSender } from "./push.ts";
+import { apnsSenders, Notifier, type PushSender, type WidgetSender } from "./push.ts";
+import { WidgetPushes, type WidgetSource } from "./widget-pushes.ts";
 import { PersonalRepos } from "./repos/personal.ts";
 import { LiveText } from "./bots/live.ts";
 import { EventHub, PollingRevisionSource, Revisions, type RevisionSource } from "./revisions.ts";
@@ -100,6 +101,10 @@ export interface AppDeps {
   appleRevoke?: AppleRevoker;
   /** Tests only: stands in for Apple's push service. */
   push?: PushSender;
+  /** Tests only: the same, for the Bots widget's reloads, and how they're spaced. */
+  widgetPush?: { send: WidgetSender; settleMs?: number; burst?: number; newsEveryMs?: number; retryMs?: number[] };
+  /** Live: who has the Bots widget and what it shows (production: Convex subscriptions). Without it no widget is pushed. */
+  widgetSource?: WidgetSource | ((control: Control) => WidgetSource);
   /** Tests: checks Microsoft ID tokens against local keys. */
   microsoft?: MicrosoftVerifier;
   /** Tests: checks Google ID tokens against local keys. */
@@ -178,7 +183,13 @@ export function createApp(deps: AppDeps) {
   const provider: Provider = createProvider(config, directory, control);
   const verify = createBearerVerifier({ issuer: config.origin, signingKeys: config.signingKeys, directory, pats });
   const sessions = new SessionService({ control, personal, wiki, directory, teams });
-  const notifier = new Notifier({ control, send: deps.push ?? apnsSender(config.apns) });
+  const apns = apnsSenders(config.apns);
+  const notifier = new Notifier({ control, send: deps.push ?? apns?.alert });
+  // The iPhone's Bots widget, told when what it shows changes.
+  const widgetSend = deps.widgetPush?.send ?? apns?.widget;
+  const widgetSource = typeof deps.widgetSource === "function" ? deps.widgetSource(control) : deps.widgetSource;
+  const widgetPushes = widgetSend && widgetSource ? new WidgetPushes({ control, ...deps.widgetPush, send: widgetSend, source: widgetSource }) : undefined;
+  widgetPushes?.start();
   const runnerDir = deps.runnerDir ?? fileURLToPath(new URL("../../runner/", import.meta.url));
   // The team's brain for teams on their own computer (team-bundle.ts), built when first asked for.
   const teamBundle = deps.teamBundle ?? teamBundler(fileURLToPath(new URL("../../", import.meta.url)), VERSION);
@@ -317,7 +328,7 @@ export function createApp(deps: AppDeps) {
   if (config.opsToken) {
     const errors = new RecentErrors();
     errors.watch();
-    app.use(opsStatusRouter({ token: config.opsToken, errors, stateFile: process.env.BRAIN_HEALTH_STATE ?? "/var/lib/brain-health/state.json", version: VERSION, startedAt: Date.now() }));
+    app.use(opsStatusRouter({ token: config.opsToken, errors, stateFile: process.env.BRAIN_HEALTH_STATE ?? "/var/lib/brain-health/state.json", version: VERSION, startedAt: Date.now(), widgets: () => widgetPushes?.counts() ?? null }));
   }
 
   app.use(protectedResourceRouter(config.origin));
@@ -683,6 +694,7 @@ export function createApp(deps: AppDeps) {
       appConfig: { minimumVersion: config.minAppVersion, updateUrl: config.appUpdateUrl },
       revisions,
       events,
+      widgetPushes: widgetPushes !== undefined,
       live,
       streamMaxMs: deps.streamMaxMs,
     }),
@@ -713,5 +725,5 @@ export function createApp(deps: AppDeps) {
     if (!res.headersSent) res.status(500).json({ error: "server_error" });
   });
 
-  return { app, provider, control, directory, pairing, personal, wiki, pats, repos, sessions, routines, bots, ambient, decisions, heartbeat, folders, automations, revisions, events, live, notifier, teams, microsoftConnect, msteamsBots, turns: turnQueue };
+  return { app, provider, control, directory, pairing, personal, wiki, pats, repos, sessions, routines, bots, ambient, decisions, heartbeat, folders, automations, revisions, events, live, notifier, widgetPushes, teams, microsoftConnect, msteamsBots, turns: turnQueue };
 }

@@ -52,7 +52,8 @@ describe("GET /v1/ops/status", () => {
     await utimes(stateFile, 60, 60);
     const errors = new RecentErrors();
     errors.add("error", "boom", 0);
-    const server = express().use(opsStatusRouter({ token: "right-token", errors, stateFile, version: "1", startedAt: 0 })).listen(0, "127.0.0.1");
+    const widgetPushes = { people: 1, days: [{ day: "2026-12-28", urgent: 2, news: 3, failed: 0, gone: 0, held: 1, busiest: 5 }] };
+    const server = express().use(opsStatusRouter({ token: "right-token", errors, stateFile, version: "1", startedAt: 0, widgets: () => widgetPushes })).listen(0, "127.0.0.1");
     await new Promise((r) => server.once("listening", r));
     const get = (authorization?: string) => fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/ops/status`, { headers: authorization ? { authorization } : {} });
     try {
@@ -63,6 +64,7 @@ describe("GET /v1/ops/status", () => {
       expect(await ok.json()).toEqual({
         version: "1",
         startedAt: "1970-01-01T00:00:00.000Z",
+        widgetPushes,
         checkedAt: "1970-01-01T00:01:00.000Z",
         problems: [{ key: "team:acme:repo", text: "Team Acme: repo sync failing", since: "1970-01-01T00:00:00.000Z" }],
         errors: [{ text: "boom", level: "error", first: "1970-01-01T00:00:00.000Z", last: "1970-01-01T00:00:00.000Z", count: 1 }],
