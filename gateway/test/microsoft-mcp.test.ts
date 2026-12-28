@@ -28,6 +28,11 @@ let forbid = false;
 /** An attachment whose bytes aren't text, and what was saved to a drive. */
 const PDF = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x00, 0xff, 0xfe, 0x80, 0x0a]);
 const uploads: Buffer[] = [];
+/** Parts of a big attachment, a file of 5 MB, and how often Graph says it's busy before it answers. */
+const attachParts: { bytes: Buffer; range?: string; auth?: string }[] = [];
+const BIG = Buffer.alloc(5_000_000, 7);
+let busy = 0;
+let busyFor = "0";
 const linkUploads: { bytes: Buffer; range?: string; auth?: string }[] = [];
 
 const call = (method: string, path: string, body?: unknown) => appCall(s, lena.access_token, method, path, body);
@@ -61,6 +66,10 @@ beforeAll(async () => {
         linkUploads.push({ bytes, range: req.headers["content-range"], auth: req.headers.authorization });
         return json(201, { id: "f9", name: "Angebot.pdf", size: bytes.length });
       }
+      if (url.pathname === "/attach-session" && req.method === "PUT") {
+        attachParts.push({ bytes, range: req.headers["content-range"], auth: req.headers.authorization });
+        return json(attachParts.length > 1 ? 201 : 200, {});
+      }
       // Graph.
       if (url.pathname.startsWith("/v1.0/")) {
         const path = url.pathname.slice(5) + url.search;
@@ -73,6 +82,28 @@ beforeAll(async () => {
         }
         graphSeen.push({ method: req.method ?? "GET", path, auth, ...(body !== undefined ? { body } : {}) });
         if (!valid.has(auth?.slice(7) ?? "")) return json(401, { error: { code: "InvalidAuthenticationToken", message: "Access token has expired." } });
+        if (busy > 0) {
+          busy--;
+          return res.writeHead(429, { "content-type": "application/json", "retry-after": busyFor }).end(JSON.stringify({ error: { message: "Too many requests." } }));
+        }
+        // A long list in two pages, a long mail, a thread out of order, a draft and a sent mail.
+        if (url.pathname === "/v1.0/me/drive/root:/Long:/children") {
+          const start = Number(url.searchParams.get("$skiptoken") ?? "0");
+          const value = Array.from({ length: 200 }, (_, i) => ({ id: `n${start + i}`, name: `File ${start + i}.pdf`, size: 1, file: { mimeType: "application/pdf" }, parentReference: { driveId: "d-me", path: "/drive/root:/Long" }, webUrl: "https://od/long" }));
+          return json(200, { value, ...(start === 0 ? { "@odata.nextLink": `${base}/v1.0/drives/d-me/items/long/children?$top=200&$skiptoken=200` } : {}) });
+        }
+        if (url.pathname === "/v1.0/drives/d-me/items/long/children") return json(200, { value: [{ id: "n200", name: "File 200.pdf", size: 1, file: {} }] });
+        if (url.pathname === "/v1.0/me/messages/long") return json(200, { id: "long", subject: "Long", body: { content: `${"a".repeat(15_000)}THE END` } });
+        if (url.pathname === "/v1.0/me/messages" && url.searchParams.has("$filter")) {
+          const second = url.searchParams.has("$skiptoken");
+          return json(200, second ? { value: [{ id: "t1", receivedDateTime: "2026-12-01T09:00:00Z", body: { content: "first" } }] } : { value: [{ id: "t2", receivedDateTime: "2026-12-02T09:00:00Z", body: { content: "b".repeat(7000) } }], "@odata.nextLink": `${base}/v1.0/me/messages?$filter=x&$skiptoken=1` });
+        }
+        if (url.pathname === "/v1.0/me/messages/m1/createForward") return json(201, { id: "d2", hasAttachments: true, webLink: "https://outlook/d2" });
+        if (/^\/v1\.0\/me\/messages\/(d1|m1)$/.test(url.pathname) && req.method === "GET" && url.searchParams.get("$select") === "id,isDraft") return json(200, { id: "x", isDraft: url.pathname.endsWith("d1") });
+        if (url.pathname === "/v1.0/me/messages/d1/attachments" && req.method === "POST") return json(201, { id: "a9" });
+        if (url.pathname === "/v1.0/me/messages/d1/attachments/createUploadSession") return json(201, { uploadUrl: `${base}/attach-session?authtoken=x` });
+        if (url.pathname === "/v1.0/me/drive/items/big") return json(200, { id: "big", name: "Big.pdf", size: BIG.length, file: { mimeType: "application/pdf" } });
+        if (url.pathname === "/v1.0/me/drive/items/big/content") return res.writeHead(200, { "content-type": "application/pdf" }).end(BIG);
         if (forbid) return json(403, { error: { code: "ErrorAccessDenied", message: "Access is denied." } });
         if (url.pathname === "/v1.0/me") return json(200, { id: "u1", displayName: "Lena Vogel", mail: "lena@example.com", jobTitle: "COO" });
         if (url.pathname === "/v1.0/me/messages" && req.method === "GET") {
@@ -150,7 +181,7 @@ describe("Ambient's Microsoft 365 server", () => {
     valid.add("t-direct");
     const client = await direct("t-direct");
     const tools = (await client.listTools()).tools.map((t) => t.name);
-    expect(tools).toEqual(["get_me", "search_mail", "get_message", "get_thread", "create_draft", "reply_draft", "send_draft", "list_folders", "create_folder", "move_messages", "update_message", "list_events", "free_busy", "create_event", "update_event", "cancel_event", "search_files", "list_files", "get_file", "upload_file", "create_upload_link", "list_attachments", "save_attachment", "create_drive_folder"]);
+    expect(tools).toEqual(["get_me", "search_mail", "get_message", "get_thread", "create_draft", "reply_draft", "forward_draft", "update_draft", "send_draft", "list_folders", "create_folder", "move_messages", "update_message", "list_events", "free_busy", "create_event", "update_event", "cancel_event", "search_files", "list_files", "get_file", "upload_file", "create_upload_link", "list_attachments", "save_attachment", "attach_file", "create_drive_folder"]);
     const found = JSON.parse(text(await client.callTool({ name: "search_mail", arguments: { query: "offer", top: 5 } }))) as Record<string, unknown>[];
     expect(found[0]).toMatchObject({ id: "m1", subject: "Offer", from: "Max <max@example.com>", unread: true, preview: "Here's the offer" });
     const search = graphSeen.findLast((g) => g.path.startsWith("/me/messages?"))!;
@@ -219,6 +250,76 @@ describe("Ambient's Microsoft 365 server", () => {
     expect(text(refused)).toContain("signs in again under Connections");
     await client.close();
   });
+
+  const tool = async (client: Client, name: string, args: Record<string, unknown>) => (await client.callTool({ name, arguments: args })) as { content: { text: string }[]; isError?: boolean };
+  const nextOf = (out: { content: { text: string }[] }) => (out.content[1] ? (JSON.parse(out.content[1].text.replace(/^.*?next: /, "")) as string) : undefined);
+
+  it("forwards, changes a draft and attaches files to it, small ones at once and big ones in parts", async () => {
+    valid.add("t-drafts");
+    const client = await direct("t-drafts");
+    expect(JSON.parse(text(await tool(client, "forward_draft", { id: "m1", to: ["eva@example.com"], body: "FYI" })))).toEqual({ draft: "d2", attachments: true, link: "https://outlook/d2" });
+    expect(graphSeen.at(-1)).toMatchObject({ body: { comment: "FYI", toRecipients: [{ emailAddress: { address: "eva@example.com" } }] } });
+    await tool(client, "update_draft", { id: "d1", body: "Shorter.", bcc: ["eva@example.com"] });
+    expect(graphSeen.at(-1)).toMatchObject({ method: "PATCH", path: "/me/messages/d1", body: { body: { contentType: "Text", content: "Shorter." }, bccRecipients: [{ emailAddress: { address: "eva@example.com" } }] } });
+    expect(Object.keys(graphSeen.at(-1)!.body as object)).toEqual(["bccRecipients", "body"]);
+    // A message that was sent or received stays as it is.
+    expect((await tool(client, "update_draft", { id: "m1", subject: "x" })).isError).toBe(true);
+    expect((await tool(client, "attach_file", { draftId: "m1", fileId: "f1" })).isError).toBe(true);
+    expect(graphSeen.at(-1)).toMatchObject({ method: "GET", path: "/me/messages/m1?$select=id,isDraft" });
+
+    expect(JSON.parse(text(await tool(client, "attach_file", { draftId: "d1", fileId: "f1" })))).toEqual({ attached: "notes.md", size: 12 });
+    expect(graphSeen.at(-1)).toMatchObject({ path: "/me/messages/d1/attachments", body: { "@odata.type": "#microsoft.graph.fileAttachment", name: "notes.md", contentBytes: Buffer.from("# Notes\nHi!\n").toString("base64") } });
+    expect(JSON.parse(text(await tool(client, "attach_file", { draftId: "d1", fileId: "big", name: "Offer.pdf" })))).toEqual({ attached: "Offer.pdf", size: BIG.length });
+    expect(graphSeen.at(-1)).toMatchObject({ body: { AttachmentItem: { attachmentType: "file", name: "Offer.pdf", size: BIG.length } } });
+    expect(attachParts.map((x) => [x.range, x.auth])).toEqual([["bytes 0-3932159/5000000", undefined], ["bytes 3932160-4999999/5000000", undefined]]);
+    expect(Buffer.concat(attachParts.map((x) => x.bytes)).equals(BIG)).toBe(true);
+    await client.close();
+  });
+
+  it("gives a long list, mail or thread in parts that lose nothing", async () => {
+    valid.add("t-long");
+    const client = await direct("t-long");
+    const names: string[] = [];
+    let next: string | undefined;
+    let calls = 0;
+    do {
+      const out = await tool(client, "list_files", { path: "Long", ...(next ? { next } : {}) });
+      expect(out.isError, text(out)).toBeFalsy();
+      names.push(...(JSON.parse(text(out)) as { name: string }[]).map((f) => f.name));
+      next = nextOf(out);
+    } while (next && ++calls < 20);
+    expect(names).toEqual(Array.from({ length: 201 }, (_, i) => `File ${i}.pdf`));
+    // Another list's token, or a made-up one, isn't followed.
+    for (const bad of ["0~/me/messages?$top=5", "0~/me/drive/../children?x=1", "https://evil.example/children?x"]) expect((await tool(client, "list_files", { next: bad })).isError).toBe(true);
+
+    const first = JSON.parse(text(await tool(client, "get_message", { id: "long" }))) as { body: string; more: string };
+    expect(first.more).toContain("from: 15000");
+    const rest = JSON.parse(text(await tool(client, "get_message", { id: "long", from: 15_000 }))) as { body: string; more?: string };
+    expect(rest).toMatchObject({ body: "THE END" });
+    expect(rest.more).toBeUndefined();
+
+    // Oldest first over all of Graph's pages; a very long message says where the rest is.
+    const thread = JSON.parse(text(await tool(client, "get_thread", { conversationId: "c1" }))) as { id: string; body: string }[];
+    expect(thread.map((m) => m.id)).toEqual(["t1", "t2"]);
+    expect(thread[1]!.body).toContain("get_message reads all of it");
+    await client.close();
+  });
+
+  it("waits and asks again when Microsoft is busy, but not for long", async () => {
+    valid.add("t-busy");
+    const client = await direct("t-busy");
+    // The first request of a call that isn't a JWT asks whether the token works; it isn't sent again.
+    busy = 3;
+    expect(JSON.parse(text(await tool(client, "get_me", {})))).toMatchObject({ name: "Lena Vogel" });
+    expect(busy).toBe(0);
+    busy = 2;
+    busyFor = "120";
+    const out = await tool(client, "get_me", {});
+    busy = 0;
+    busyFor = "0";
+    expect(out.isError).toBe(true);
+    await client.close();
+  });
 });
 
 describe("the Outlook connection", () => {
@@ -252,7 +353,7 @@ describe("the Outlook connection", () => {
     const id = (await services()).find((x) => x.id === "outlook")!.connection!.id;
 
     const [checked] = (await call("POST", "/v1/app/mcp-connections/check", { id })).json.checks as { ok: boolean; probe: string; tools: number }[];
-    expect(checked).toMatchObject({ ok: true, probe: "get_me", tools: 24 });
+    expect(checked).toMatchObject({ ok: true, probe: "get_me", tools: 27 });
     expect(graphSeen.at(-1)).toMatchObject({ path: "/me?$select=displayName,mail,userPrincipalName,jobTitle", auth: `Bearer graph-${issued}` });
 
     // The token ran out: Ambient's server answers 401, the gateway renews the sign-in with the app, and the check passes.
@@ -272,12 +373,12 @@ describe("the Outlook connection", () => {
     // As kept before the deploy: without the folder tools.
     const kept = await mcp.read(owner, id);
     await mcp.write(owner, { ...kept, tools: kept.tools.filter((t) => !["list_folders", "create_folder", "move_messages", "update_message"].includes(t.name)) });
-    expect((await mcp.granted(owner, id, { amb: true }))!.tools).toHaveLength(20);
+    expect((await mcp.granted(owner, id, { amb: true }))!.tools).toHaveLength(23);
     // The gateway restarted after that: the next use asks the server again, and keeps what it said.
     mcp.startedAt = Date.now() + 1000;
     try {
       expect((await mcp.granted(owner, id, { amb: true }))!.tools.map((t) => t.name)).toContain("move_messages");
-      expect((await mcp.read(owner, id)).tools).toHaveLength(24);
+      expect((await mcp.read(owner, id)).tools).toHaveLength(27);
     } finally {
       mcp.startedAt = 0;
     }

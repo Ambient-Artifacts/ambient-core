@@ -29,7 +29,19 @@ const ATTACHMENT_MAX = 50 * 1024 * 1024;
 /** A file written into a tool call, at most: a model writes every byte of it. Others go through create_upload_link. */
 const UPLOAD_MAX = 1024 * 1024;
 const TEXT_TYPES = /^(text\/|application\/(json|xml|csv|x-yaml|yaml|javascript))/;
-const TEXT_MAX = 20_000;
+/** One answer, at most. Lists stop well before it, at LIST_MAX, and say how to go on; long texts come in parts of PART_MAX. */
+const TEXT_MAX = 60_000;
+const LIST_MAX = 20_000;
+const PART_MAX = 15_000;
+/** One message's text inside a thread; get_message reads the rest. */
+const THREAD_BODY_MAX = 6_000;
+const THREAD_MESSAGES_MAX = 200;
+/** Graph takes a mail attachment in one request under 3 MB; bigger ones in parts under 4 MB (multiples of 320 KB). */
+const ATTACH_AT_ONCE = 3_000_000;
+const ATTACH_PART = 12 * 327_680;
+/** How often a request Microsoft turned away as too many is sent again, and the longest it waits to. */
+const RETRIES = 2;
+const RETRY_WAIT_MAX_S = 15;
 const SELECT_MAIL = "id,subject,from,toRecipients,ccRecipients,receivedDateTime,bodyPreview,conversationId,isRead,hasAttachments,webLink,parentFolderId,categories";
 const SELECT_EVENT = "id,subject,start,end,location,attendees,organizer,isOnlineMeeting,onlineMeeting,bodyPreview,isCancelled,webLink";
 
@@ -58,13 +70,26 @@ class Graph {
     private o: { base: string; fetchImpl: typeof fetch; timeZone?: string },
   ) {}
 
+  /** Sends a request; one Microsoft turned away as too many (429) waits as long as it says and goes again, and a read also when Graph was briefly away. */
+  private async send(url: string, init: RequestInit, ms: number): Promise<globalThis.Response> {
+    for (let tries = 0; ; tries++) {
+      const res = await this.o.fetchImpl(url, { ...init, signal: AbortSignal.timeout(ms) });
+      const again = res.status === 429 || ((res.status === 503 || res.status === 504) && (init.method ?? "GET") === "GET");
+      if (!again || tries >= RETRIES) return res;
+      const said = res.headers.get("retry-after");
+      const wait = said !== null && Number.isFinite(Number(said)) ? Number(said) : 2 ** tries;
+      if (wait > RETRY_WAIT_MAX_S) return res;
+      await res.body?.cancel();
+      await new Promise((r) => setTimeout(r, wait * 1000));
+    }
+  }
+
   async call<T = Record<string, unknown>>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
-    const res = await this.o.fetchImpl(`${this.o.base}${path}`, {
+    const res = await this.send(`${this.o.base}${path}`, {
       method,
       headers: { authorization: `Bearer ${this.token}`, ...(body !== undefined ? { "content-type": "application/json" } : {}), ...headers },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-      signal: AbortSignal.timeout(60_000),
-    });
+    }, 60_000);
     const text = await res.text();
     if (!res.ok) {
       let message = text.slice(0, 300);
@@ -78,9 +103,16 @@ class Graph {
     return (text ? JSON.parse(text) : {}) as T;
   }
 
+  /** One page of a list as Graph gives it, and the path of the next. */
+  async raw(path: string, headers: Record<string, string> = {}): Promise<{ value: Record<string, unknown>[]; next?: string }> {
+    const out = await this.call<{ value?: Record<string, unknown>[]; "@odata.nextLink"?: string }>("GET", path, undefined, headers);
+    const link = out["@odata.nextLink"];
+    return { value: out.value ?? [], ...(link?.startsWith(`${this.o.base}/`) ? { next: link.slice(this.o.base.length) } : {}) };
+  }
+
   /** A file's bytes (Graph answers with a redirect to the storage, which carries no token). */
   async bytes(path: string, max: number): Promise<{ type: string; data: Buffer } | null> {
-    const res = await this.o.fetchImpl(`${this.o.base}${path}`, { headers: { authorization: `Bearer ${this.token}` }, signal: AbortSignal.timeout(60_000) });
+    const res = await this.send(`${this.o.base}${path}`, { headers: { authorization: `Bearer ${this.token}` } }, 60_000);
     if (!res.ok) throw new GraphFailure(res.status, `Microsoft answered ${res.status} for the file's content.`);
     const length = Number(res.headers.get("content-length") ?? "0");
     if (length > max) return null;
@@ -90,7 +122,7 @@ class Graph {
 
   /** Uploads a file in a single request (Graph takes up to 250 MB this way). */
   async put(path: string, body: Buffer, type: string): Promise<Record<string, unknown>> {
-    const res = await this.o.fetchImpl(`${this.o.base}${path}`, { method: "PUT", headers: { authorization: `Bearer ${this.token}`, "content-type": type }, body: new Uint8Array(body), signal: AbortSignal.timeout(120_000) });
+    const res = await this.send(`${this.o.base}${path}`, { method: "PUT", headers: { authorization: `Bearer ${this.token}`, "content-type": type }, body: new Uint8Array(body) }, 120_000);
     const text = await res.text();
     if (!res.ok) {
       let message = text.slice(0, 300);
@@ -103,14 +135,66 @@ class Graph {
     }
     return text ? (JSON.parse(text) as Record<string, unknown>) : {};
   }
+
+  /** Sends bytes to an upload session's own address, part by part, without the token (Microsoft refuses it there). */
+  async parts(uploadUrl: string, data: Buffer): Promise<void> {
+    for (let start = 0; start < data.length; start += ATTACH_PART) {
+      const part = data.subarray(start, start + ATTACH_PART);
+      const res = await this.send(uploadUrl, { method: "PUT", headers: { "content-type": "application/octet-stream", "content-range": `bytes ${start}-${start + part.length - 1}/${data.length}` }, body: new Uint8Array(part) }, 60_000);
+      await res.body?.cancel();
+      if (!res.ok) throw new GraphFailure(res.status, `Microsoft answered ${res.status} while taking the file.`);
+    }
+  }
+
+  /**
+   * One page of a list, cut between entries so it fits into an answer. `next` (from the page
+   * before) is how many entries of a Graph page were already given, and that page's path; it's
+   * only followed to the same kind of list (`kind`: the path's last part).
+   */
+  async page<T>(kind: string, first: string, next: string | undefined, map: (x: never) => T, headers: Record<string, string> = {}): Promise<Page<T>> {
+    const m = next === undefined ? null : /^(\d{1,4})~(\/[^?#]*\?.*)$/s.exec(next);
+    if (next !== undefined && (!m || !m[2]!.split("?")[0]!.endsWith(`/${kind}`) || m[2]!.includes(".."))) throw new GraphFailure(400, "next isn't one this list gave.");
+    const [skip, path] = m ? [Number(m[1]), m[2]!] : [0, first];
+    const out = await this.raw(path, headers);
+    const rest = out.value.slice(skip).map((x) => map(x as never));
+    const given = fitting(rest);
+    return new Page(given, given.length < rest.length ? `${skip + given.length}~${path}` : out.next ? `0~${out.next}` : undefined);
+  }
+}
+
+/** Entries of a list, and what the next call passes to go on. */
+class Page<T> {
+  constructor(
+    public entries: T[],
+    public next?: string,
+  ) {}
+}
+
+/** The first entries that fit into one answer (always at least one). */
+function fitting<T>(entries: T[]): T[] {
+  let size = 0;
+  const end = entries.findIndex((e, i) => (size += JSON.stringify(e, null, 1).length) > LIST_MAX && i > 0);
+  return end < 0 ? entries : entries.slice(0, end);
+}
+
+/** A part of a long text, from a position; `more` says where the next part starts. */
+function part(text: string, from = 0): { text: string; more?: string } {
+  const end = from + PART_MAX;
+  return { text: text.slice(from, end), ...(end < text.length ? { more: `The text goes on (${text.length} characters in all): call again with from: ${end}.` } : {}) };
 }
 
 type Recipient = { emailAddress?: { name?: string; address?: string } };
 const who = (r?: Recipient) => (r?.emailAddress ? (r.emailAddress.name && r.emailAddress.name !== r.emailAddress.address ? `${r.emailAddress.name} <${r.emailAddress.address}>` : (r.emailAddress.address ?? "")) : "");
 const recipients = (list: string[] | undefined) => (list ?? []).map((address) => ({ emailAddress: { address } }));
 const ok = (data: unknown) => {
-  const text = typeof data === "string" ? data : JSON.stringify(data, null, 1);
-  return { content: [{ type: "text" as const, text: text.length > TEXT_MAX ? `${text.slice(0, TEXT_MAX)}\n…(cut)` : text }] };
+  const value = data instanceof Page ? data.entries : data;
+  const text = typeof value === "string" ? value : JSON.stringify(value, null, 1);
+  return {
+    content: [
+      { type: "text" as const, text: text.length > TEXT_MAX ? `${text.slice(0, TEXT_MAX)}\n…(cut)` : text },
+      ...(data instanceof Page && data.next !== undefined ? [{ type: "text" as const, text: `There's more: the same call with next: ${JSON.stringify(data.next)}` }] : []),
+    ],
+  };
 };
 
 function mail(m: Record<string, unknown>) {
@@ -161,6 +245,7 @@ function attachmentName(a: Attachment, data: Buffer): string {
   return name.toLowerCase().endsWith(ext) ? name : `${name}${ext}`;
 }
 
+const nextPage = z.string().max(8000).optional().describe("From the answer before, to go on in the list; the other arguments stay the same");
 const when = z.object({ dateTime: z.string().describe("Local time, e.g. 2026-12-22T09:30:00"), timeZone: z.string().describe("IANA or Windows time zone, e.g. Europe/Vienna") });
 
 /** The tools, for one person's token. */
@@ -177,7 +262,7 @@ function server(graph: Graph): McpServer {
   const read = { readOnlyHint: true, destructiveHint: false, openWorldHint: true };
   const write = { readOnlyHint: false, destructiveHint: false, openWorldHint: true };
 
-  s.registerTool("get_me", { title: "Who is signed in", description: "The signed-in Microsoft 365 user: name, email, and time zone settings.", inputSchema: {}, annotations: read }, () =>
+  s.registerTool("get_me", { title: "Who is signed in", description: "The signed-in Microsoft 365 user: name, email and job title.", inputSchema: {}, annotations: read }, () =>
     run(async () => {
       const me = await graph.call("GET", "/me?$select=displayName,mail,userPrincipalName,jobTitle");
       return { name: me.displayName, email: me.mail ?? me.userPrincipalName, jobTitle: me.jobTitle };
@@ -189,38 +274,60 @@ function server(graph: Graph): McpServer {
     {
       title: "Search mail",
       description: "Finds Outlook messages: with query, Microsoft's search (words, from:, subject:, received>=2026-12-01); without it, the newest first. Gives previews; get_message reads one in full.",
-      inputSchema: { query: z.string().max(500).optional(), folder: z.string().max(100).optional().describe("inbox, sentitems, drafts, archive, or a folder id; all mail when left out"), top: z.number().int().min(1).max(50).optional() },
+      inputSchema: { query: z.string().max(500).optional(), folder: z.string().max(100).optional().describe("inbox, sentitems, drafts, archive, or a folder id; all mail when left out"), top: z.number().int().min(1).max(50).optional(), next: nextPage },
       annotations: read,
     },
-    ({ query, folder, top }) =>
+    ({ query, folder, top, next }) =>
       run(async () => {
         const base = folder ? `/me/mailFolders/${encodeURIComponent(folder)}/messages` : "/me/messages";
         const q = new URLSearchParams({ $select: SELECT_MAIL, $top: String(top ?? 15) });
         if (query) q.set("$search", `"${query.replace(/"/g, "")}"`);
         else q.set("$orderby", "receivedDateTime desc");
-        const out = await graph.call<{ value: Record<string, unknown>[] }>("GET", `${base}?${q.toString()}`);
-        return out.value.map(mail);
+        return graph.page("messages", `${base}?${q.toString()}`, next, mail);
       })(),
   );
 
-  s.registerTool("get_message", { title: "Read a message", description: "One Outlook message in full, as plain text. Its conversationId finds the rest of the thread with get_thread; attachments: true means list_attachments shows its files.", inputSchema: { id: z.string().min(1).max(500) }, annotations: read }, ({ id }) =>
-    run(async () => mail(await graph.call("GET", `/me/messages/${encodeURIComponent(id)}?$select=${SELECT_MAIL},body`, undefined, { prefer: 'outlook.body-content-type="text"' })))(),
+  s.registerTool("get_message", { title: "Read a message", description: "One Outlook message in full, as plain text. Its conversationId finds the rest of the thread with get_thread; attachments: true means list_attachments shows its files. A long text comes in parts.", inputSchema: { id: z.string().min(1).max(500), from: z.number().int().min(0).optional().describe("Where the text goes on, from the answer before") }, annotations: read }, ({ id, from }) =>
+    run(async () => {
+      const m = mail(await graph.call("GET", `/me/messages/${encodeURIComponent(id)}?$select=${SELECT_MAIL},body`, undefined, { prefer: 'outlook.body-content-type="text"' }));
+      const body = part("body" in m ? String(m.body ?? "") : "", from);
+      return { ...m, body: body.text, ...(body.more ? { more: body.more } : {}) };
+    })(),
   );
 
-  s.registerTool("get_thread", { title: "Read a thread", description: "Every message of one conversation (its conversationId), oldest first, as plain text.", inputSchema: { conversationId: z.string().min(1).max(500) }, annotations: read }, ({ conversationId }) =>
+  s.registerTool("get_thread", { title: "Read a thread", description: "Every message of one conversation (its conversationId), oldest first, as plain text. A very long message is cut; get_message reads all of it.", inputSchema: { conversationId: z.string().min(1).max(500), next: nextPage }, annotations: read }, ({ conversationId, next }) =>
     run(async () => {
       const q = new URLSearchParams({ $filter: `conversationId eq '${conversationId.replace(/'/g, "''")}'`, $select: `${SELECT_MAIL},body`, $top: "50" });
-      const out = await graph.call<{ value: Record<string, unknown>[] }>("GET", `/me/messages?${q.toString()}`, undefined, { prefer: 'outlook.body-content-type="text"' });
-      return out.value.map(mail).sort((a, b) => String(a.received).localeCompare(String(b.received)));
+      // All of it first: Graph can't sort this list, so its pages don't come in order.
+      const all: Record<string, unknown>[] = [];
+      let at: string | undefined;
+      do {
+        const got = await graph.raw(at ?? `/me/messages?${q.toString()}`, { prefer: 'outlook.body-content-type="text"' });
+        all.push(...got.value);
+        at = got.next;
+      } while (at && all.length < THREAD_MESSAGES_MAX);
+      const messages = all
+        .map((x) => {
+          const m = mail(x);
+          const body = "body" in m ? String(m.body ?? "") : "";
+          return body.length > THREAD_BODY_MAX ? { ...m, body: `${body.slice(0, THREAD_BODY_MAX)}\n…(cut: get_message reads all of it)` } : m;
+        })
+        .sort((a, b) => String(a.received).localeCompare(String(b.received)));
+      const start = next === undefined ? 0 : Number(next);
+      if (!Number.isInteger(start) || start < 0) throw new GraphFailure(400, "next isn't one this list gave.");
+      const given = fitting(messages.slice(start));
+      const end = start + given.length;
+      const missing = at ? [{ note: `A very long thread: only ${messages.length} of its messages are here. search_mail finds others.` }] : [];
+      return end < messages.length ? new Page(given, String(end)) : new Page([...given, ...missing]);
     })(),
   );
 
   s.registerTool(
     "create_draft",
-    { title: "Draft a message", description: "A new message in Drafts, not sent. send_draft sends it.", inputSchema: { to: z.array(z.string().email()).min(1).max(50), cc: z.array(z.string().email()).max(50).optional(), subject: z.string().max(500), body: z.string().max(100_000) }, annotations: write },
-    ({ to, cc, subject, body }) =>
+    { title: "Draft a message", description: "A new message in Drafts, not sent. attach_file adds files, update_draft changes it, send_draft sends it.", inputSchema: { to: z.array(z.string().email()).min(1).max(50), cc: z.array(z.string().email()).max(50).optional(), bcc: z.array(z.string().email()).max(50).optional(), subject: z.string().max(500), body: z.string().max(100_000) }, annotations: write },
+    ({ to, cc, bcc, subject, body }) =>
       run(async () => {
-        const d = await graph.call("POST", "/me/messages", { subject, body: { contentType: "Text", content: body }, toRecipients: recipients(to), ccRecipients: recipients(cc) });
+        const d = await graph.call("POST", "/me/messages", { subject, body: { contentType: "Text", content: body }, toRecipients: recipients(to), ccRecipients: recipients(cc), ...(bcc ? { bccRecipients: recipients(bcc) } : {}) });
         return { draft: d.id, link: d.webLink };
       })(),
   );
@@ -235,7 +342,42 @@ function server(graph: Graph): McpServer {
       })(),
   );
 
-  s.registerTool("send_draft", { title: "Send a draft", description: "Sends a message from Drafts (create_draft or reply_draft).", inputSchema: { id: z.string().min(1).max(500) }, annotations: { ...write, destructiveHint: true } }, ({ id }) =>
+  s.registerTool(
+    "forward_draft",
+    { title: "Draft a forward", description: "Forwards a message to others, in Drafts, not sent; body goes above the forwarded text. attachments: true in the answer means the message's files are in it. send_draft sends it.", inputSchema: { id: z.string().min(1).max(500), to: z.array(z.string().email()).min(1).max(50), body: z.string().max(100_000).optional() }, annotations: write },
+    ({ id, to, body }) =>
+      run(async () => {
+        const d = await graph.call("POST", `/me/messages/${encodeURIComponent(id)}/createForward`, { comment: body ?? "", toRecipients: recipients(to) });
+        return { draft: d.id, ...(d.hasAttachments ? { attachments: true } : {}), link: d.webLink };
+      })(),
+  );
+
+  /** Refuses a message that isn't in Drafts any more, before anything is changed on it. */
+  const mustBeDraft = async (id: string) => {
+    const m = await graph.call<{ isDraft?: boolean }>("GET", `/me/messages/${encodeURIComponent(id)}?$select=id,isDraft`);
+    if (!m.isDraft) throw new GraphFailure(400, "This message isn't a draft, so it can't be changed.");
+  };
+
+  s.registerTool(
+    "update_draft",
+    { title: "Change a draft", description: "Changes a message in Drafts: only the fields given. Recipients given replace that list. body replaces the whole text, in a reply or forward also the quoted message below it.", inputSchema: { id: z.string().min(1).max(500), to: z.array(z.string().email()).max(50).optional(), cc: z.array(z.string().email()).max(50).optional(), bcc: z.array(z.string().email()).max(50).optional(), subject: z.string().max(500).optional(), body: z.string().max(100_000).optional() }, annotations: write },
+    ({ id, to, cc, bcc, subject, body }) =>
+      run(async () => {
+        const change = {
+          ...(to ? { toRecipients: recipients(to) } : {}),
+          ...(cc ? { ccRecipients: recipients(cc) } : {}),
+          ...(bcc ? { bccRecipients: recipients(bcc) } : {}),
+          ...(subject !== undefined ? { subject } : {}),
+          ...(body !== undefined ? { body: { contentType: "Text", content: body } } : {}),
+        };
+        if (!Object.keys(change).length) return "Nothing to change.";
+        await mustBeDraft(id);
+        const d = await graph.call("PATCH", `/me/messages/${encodeURIComponent(id)}`, change);
+        return { draft: d.id ?? id, link: d.webLink };
+      })(),
+  );
+
+  s.registerTool("send_draft", { title: "Send a draft", description: "Sends a message from Drafts (create_draft, reply_draft or forward_draft).", inputSchema: { id: z.string().min(1).max(500) }, annotations: { ...write, destructiveHint: true } }, ({ id }) =>
     run(async () => {
       await graph.call("POST", `/me/messages/${encodeURIComponent(id)}/send`);
       return "Sent.";
@@ -309,12 +451,11 @@ function server(graph: Graph): McpServer {
 
   s.registerTool(
     "list_events",
-    { title: "Calendar events", description: "Events on the signed-in user's calendar between two times (recurring ones as their single occurrences).", inputSchema: { start: z.string().describe("ISO time, e.g. 2026-12-22T00:00:00Z"), end: z.string(), timeZone: z.string().max(64).optional().describe("Times in this zone (IANA), else UTC") }, annotations: read },
-    ({ start, end, timeZone }) =>
+    { title: "Calendar events", description: "Events on the signed-in user's calendar between two times (recurring ones as their single occurrences).", inputSchema: { start: z.string().describe("ISO time, e.g. 2026-12-22T00:00:00Z"), end: z.string(), timeZone: z.string().max(64).optional().describe("Times in this zone (IANA), else UTC"), next: nextPage }, annotations: read },
+    ({ start, end, timeZone, next }) =>
       run(async () => {
         const q = new URLSearchParams({ startDateTime: start, endDateTime: end, $select: SELECT_EVENT, $orderby: "start/dateTime", $top: "100" });
-        const out = await graph.call<{ value: Record<string, unknown>[] }>("GET", `/me/calendarView?${q.toString()}`, undefined, timeZone ? { prefer: `outlook.timezone="${timeZone.replace(/"/g, "")}"` } : {});
-        return out.value.map(event);
+        return graph.page("calendarView", `/me/calendarView?${q.toString()}`, next, event, timeZone ? { prefer: `outlook.timezone="${timeZone.replace(/"/g, "")}"` } : {});
       })(),
   );
 
@@ -395,29 +536,33 @@ function server(graph: Graph): McpServer {
 
   s.registerTool(
     "search_files",
-    { title: "Search files", description: "Finds files and folders by name and content across the user's OneDrive, files shared with them, and SharePoint sites they can open. Gives ids (with driveId) for get_file and list_files.", inputSchema: { query: z.string().min(1).max(500), top: z.number().int().min(1).max(50).optional() }, annotations: read },
-    ({ query, top }) =>
+    { title: "Search files", description: "Finds files and folders by name and content across the user's OneDrive, files shared with them, and SharePoint sites they can open. Gives ids (with driveId) for get_file and list_files.", inputSchema: { query: z.string().min(1).max(500), top: z.number().int().min(1).max(50).optional(), next: nextPage }, annotations: read },
+    ({ query, top, next }) =>
       run(async () => {
-        const out = await graph.call<{ value?: { hitsContainers?: { hits?: { summary?: string; resource: DriveItem }[] }[] }[] }>("POST", "/search/query", { requests: [{ entityTypes: ["driveItem"], query: { queryString: query }, from: 0, size: top ?? 15 }] });
-        return (out.value?.[0]?.hitsContainers?.[0]?.hits ?? []).map((h) => ({ ...item(h.resource), ...(h.summary ? { match: h.summary.replace(/<[^>]+>/g, "") } : {}) }));
+        const from = next === undefined ? 0 : Number(next);
+        if (!Number.isInteger(from) || from < 0) throw new GraphFailure(400, "next isn't one this list gave.");
+        const out = await graph.call<{ value?: { hitsContainers?: { moreResultsAvailable?: boolean; hits?: { summary?: string; resource: DriveItem }[] }[] }[] }>("POST", "/search/query", { requests: [{ entityTypes: ["driveItem"], query: { queryString: query }, from, size: top ?? 15 }] });
+        const found = out.value?.[0]?.hitsContainers?.[0];
+        const hits = (found?.hits ?? []).map((h) => ({ ...item(h.resource), ...(h.summary ? { match: h.summary.replace(/<[^>]+>/g, "") } : {}) }));
+        const given = fitting(hits);
+        return new Page(given, given.length < hits.length || (found?.moreResultsAvailable && hits.length) ? String(from + given.length) : undefined);
       })(),
   );
 
   s.registerTool(
     "list_files",
-    { title: "List a folder", description: "What's in a folder: the user's OneDrive root when nothing is given, a path in their OneDrive (Documents/Offers), or a folder's id (with driveId for a SharePoint library or shared folder).", inputSchema: { path: z.string().max(1000).optional(), id: z.string().max(500).optional(), driveId: z.string().max(500).optional() }, annotations: read },
-    ({ path, id, driveId }) =>
+    { title: "List a folder", description: "What's in a folder: the user's OneDrive root when nothing is given, a path in their OneDrive (Documents/Offers), or a folder's id (with driveId for a SharePoint library or shared folder).", inputSchema: { path: z.string().max(1000).optional(), id: z.string().max(500).optional(), driveId: z.string().max(500).optional(), next: nextPage }, annotations: read },
+    ({ path, id, driveId, next }) =>
       run(async () => {
         const base = id ? `${at(id, driveId)}/children` : path && drivePath(path) ? `/me/drive/root:/${drivePath(path)}:/children` : "/me/drive/root/children";
-        const out = await graph.call<{ value: DriveItem[] }>("GET", `${base}?$top=200`);
-        return out.value.map(item);
+        return graph.page("children", `${base}?$top=200`, next, item);
       })(),
   );
 
   s.registerTool(
     "get_file",
-    { title: "Read a file", description: "A file's details, and its text when it's a text file (txt, md, csv, json…) up to 200 KB. Other files (Word, Excel, PDF, images) come with a download link good for about an hour, to fetch and open with your own tools.", inputSchema: { id: z.string().min(1).max(500), driveId: z.string().max(500).optional() }, annotations: read },
-    ({ id, driveId }) =>
+    { title: "Read a file", description: "A file's details, and its text when it's a text file (txt, md, csv, json…) up to 200 KB; a long text comes in parts. Every file comes with a download link good for about an hour: Word, Excel, PDF and images are fetched with it and opened with your own tools.", inputSchema: { id: z.string().min(1).max(500), driveId: z.string().max(500).optional(), from: z.number().int().min(0).optional().describe("Where the text goes on, from the answer before") }, annotations: read },
+    ({ id, driveId, from }) =>
       run(async () => {
         const i = await graph.call<DriveItem>("GET", at(id, driveId));
         if (i.folder) return { ...item(i), note: "A folder: list_files shows what's in it." };
@@ -425,7 +570,7 @@ function server(graph: Graph): McpServer {
         const textish = TEXT_TYPES.test(type) || /\.(txt|md|csv|tsv|json|xml|ya?ml|log|html?)$/i.test(i.name);
         if (textish && (i.size ?? 0) <= FILE_TEXT_MAX) {
           const got = await graph.bytes(`${at(id, driveId)}/content`, FILE_TEXT_MAX);
-          if (got) return { ...item(i), text: got.data.toString("utf8") };
+          if (got) return { ...item(i), download: i["@microsoft.graph.downloadUrl"], ...part(got.data.toString("utf8"), from) };
         }
         return { ...item(i), download: i["@microsoft.graph.downloadUrl"] };
       })(),
@@ -518,6 +663,28 @@ function server(graph: Graph): McpServer {
         if (!got) throw new GraphFailure(400, "Attachments over 50 MB can't be saved this way.");
         const saved = await graph.put(uploadTo(name ?? attachmentName(a, got.data), to), got.data, "application/octet-stream");
         return item(saved as unknown as DriveItem);
+      })(),
+  );
+
+  s.registerTool(
+    "attach_file",
+    { title: "Attach a file to a draft", description: "Attaches a copy of a file from OneDrive or SharePoint (its id from search_files, list_files or an upload) to a message in Drafts, up to 50 MB; many mailboxes send less, often 25 MB in all. A file on your computer is uploaded with create_upload_link first.", inputSchema: { draftId: z.string().min(1).max(500), fileId: z.string().min(1).max(500), driveId: z.string().max(500).optional(), name: z.string().min(1).max(255).optional().describe("Another name in the mail, with its extension") }, annotations: write },
+    ({ draftId, fileId, driveId, name }) =>
+      run(async () => {
+        await mustBeDraft(draftId);
+        const i = await graph.call<DriveItem>("GET", at(fileId, driveId));
+        if (i.folder) throw new GraphFailure(400, "That's a folder: only files can be attached.");
+        const got = await graph.bytes(`${at(fileId, driveId)}/content`, ATTACHMENT_MAX);
+        if (!got) throw new GraphFailure(400, "Files over 50 MB can't be attached: send a link to the file instead.");
+        const to = `/me/messages/${encodeURIComponent(draftId)}/attachments`;
+        const as = name ?? i.name;
+        if (got.data.length < ATTACH_AT_ONCE) {
+          await graph.call("POST", to, { "@odata.type": "#microsoft.graph.fileAttachment", name: as, contentType: i.file?.mimeType ?? "application/octet-stream", contentBytes: got.data.toString("base64") });
+        } else {
+          const session = await graph.call<{ uploadUrl: string }>("POST", `${to}/createUploadSession`, { AttachmentItem: { attachmentType: "file", name: as, size: got.data.length } });
+          await graph.parts(session.uploadUrl, got.data);
+        }
+        return { attached: as, size: got.data.length };
       })(),
   );
 

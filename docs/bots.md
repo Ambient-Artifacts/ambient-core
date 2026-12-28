@@ -1633,13 +1633,15 @@ a bot's run ──▶ POST /v1/bot/mcp/:id (its run token) ──▶ the gateway
   ran out gets HTTP 401 so the gateway renews the sign-in, and its protected-resource document
   names Microsoft's sign-in, which is asked without the `resource` parameter (Microsoft's v2
   sign-in refuses it). Its tools: get_me, search_mail, get_message, get_thread, create_draft,
-  reply_draft, send_draft, list_folders, create_folder, move_messages, update_message, list_events,
+  reply_draft, forward_draft, update_draft, send_draft, list_folders, create_folder, move_messages, update_message, list_events,
   free_busy, create_event, update_event, cancel_event, and for files (OneDrive, and SharePoint files
   the person can open) search_files, list_files, get_file (text inline, other files as a download
   link), upload_file (written into the call, up to 1 MB), create_upload_link (a file on the bot's computer, any size:
   a Microsoft upload session the bot sends the bytes to itself, so they pass through neither the model nor Ambient),
   both keeping an existing file and saving under a new name unless asked to replace, list_attachments and
-  save_attachment (copies a mail's attachment, up to 50 MB, to OneDrive or SharePoint without its bytes passing through the bot) and create_drive_folder; the catalogue calls it "Microsoft 365",
+  save_attachment (copies a mail's attachment, up to 50 MB, to OneDrive or SharePoint without its bytes passing through the bot), attach_file (a OneDrive or SharePoint file into a draft)
+  and create_drive_folder; a list or text too long for one answer says how to ask for the rest, and a request Microsoft
+  turns away as too many is sent again after the wait it names (15 seconds at most); the catalogue calls it "Microsoft 365",
   its id stays `outlook`. A connection's tools are kept with it and
   asked for again on its first use after the gateway starts (a deploy can bring new ones) and
   once a day; when the service doesn't answer, the kept ones are used and it's asked again after
