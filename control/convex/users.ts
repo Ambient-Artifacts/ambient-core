@@ -1,8 +1,8 @@
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel.js";
-import { mutation, query, type MutationCtx } from "./_generated/server.js";
+import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server.js";
 import { assertService, secretArg } from "./lib/service.js";
-import { rehome } from "./routines.js";
+import { computerUrl, giveHostToTeam, rehome, releaseHost, teamComputer } from "./routines.js";
 import { noteServer, reserveSlug } from "./teams.js";
 
 /**
@@ -343,18 +343,64 @@ export const closeOwnTeams = mutation({
   },
 });
 
-const othersIn = async (ctx: MutationCtx, m: Doc<"members">) =>
+const othersIn = async (ctx: { db: QueryCtx["db"] }, m: Doc<"members">) =>
   (await ctx.db.query("members").withIndex("by_team", (q) => q.eq("teamId", m.teamId)).collect()).filter((o) => o.userId !== m.userId).sort((a, b) => a.joinedAt - b.joinedAt);
+
+/** Who owns the team once `m` is gone: a co-owner keeps it, else its longest-standing admin, or member. */
+const heirOf = (others: Doc<"members">[]) => others.find((o) => o.role === "owner") ?? others.find((o) => o.role === "admin") ?? others[0];
+
+/** The person's computer that `team` runs on (its brain or its bots), if one does. */
+async function servingHost(ctx: { db: QueryCtx["db"] }, uid: Id<"users">, team: Doc<"teams">): Promise<Doc<"routineHosts"> | null> {
+  const bots = await teamComputer(ctx, team._id);
+  for (const h of await ctx.db.query("routineHosts").withIndex("by_user", (q) => q.eq("userId", uid)).collect())
+    if (h.teamId === team._id && h.tokenHash && (bots?._id === h._id || team.serverUrl === computerUrl(h._id))) return h;
+  return null;
+}
+
+/**
+ * What deleting the account does to each of the person's teams, for the app to say before: deleted
+ * with it, or staying (and whose it is then), and whether it runs on the person's own computer.
+ */
+export const deletionPlan = query({
+  args: { ...secretArg, uid: v.id("users") },
+  handler: async (ctx, { secret, uid }) => {
+    assertService(secret);
+    const out = [];
+    for (const m of await ctx.db.query("members").withIndex("by_user", (q) => q.eq("userId", uid)).collect()) {
+      const team = await ctx.db.get(m.teamId);
+      if (!team || team.status !== "active") continue;
+      const others = await othersIn(ctx, m);
+      const heir = heirOf(others);
+      const h = heir ? await servingHost(ctx, uid, team) : null;
+      out.push({
+        slug: team.slug,
+        name: team.name,
+        deleted: !heir,
+        newOwner: m.role === "owner" && heir && heir.role !== "owner" ? ((await ctx.db.get(heir.userId))?.name ?? null) : null,
+        computer: h ? { id: h._id, name: h.name, wiki: team.serverUrl === computerUrl(h._id) } : null,
+      });
+    }
+    return out;
+  },
+});
 
 /** Teams the user owns pass to their longest-standing admin, or member; a team with nobody else is canceled, and deleted by `purgeBatch`. */
 export const beginDeletion = mutation({
-  args: { ...secretArg, uid: v.id("users"), now: v.number() },
-  handler: async (ctx, { secret, uid, now }) => {
+  args: {
+    ...secretArg,
+    uid: v.id("users"),
+    now: v.number(),
+    /** Their computers that stay, as the own computer of the team they serve. Any other goes with the account. */
+    keepComputers: v.optional(v.array(v.string())),
+  },
+  handler: async (ctx, { secret, uid, now, keepComputers = [] }) => {
     assertService(secret);
     const user = await ctx.db.get(uid);
     if (!user) return { ok: false as const, error: "not_found" };
     if (!user.deletingAt) await ctx.db.patch(uid, { deletingAt: now });
     const teams: { slug: string; outcome: "left" | "handed_over" | "canceled" }[] = [];
+    // What the owners of the teams that stay are told.
+    const tell: { uids: Id<"users">[]; team: string; newOwner: boolean; computer: { name: string; kept: boolean; wiki: boolean } | null }[] = [];
     const memberships = await ctx.db.query("members").withIndex("by_user", (q) => q.eq("userId", uid)).collect();
     for (const m of memberships) {
       const team = await ctx.db.get(m.teamId);
@@ -367,17 +413,27 @@ export const beginDeletion = mutation({
         continue;
       }
       let outcome: "left" | "handed_over" | "canceled" = "left";
-      const heir = others.find((o) => o.role === "admin") ?? others[0];
+      const heir = heirOf(others);
+      const newOwner = m.role === "owner" && !!heir && heir.role !== "owner";
       if (m.role === "owner" && heir) {
-        // A co-owner already keeps the team; otherwise the heir becomes its owner.
-        if (!others.some((o) => o.role === "owner")) await ctx.db.patch(heir._id, { role: "owner" });
+        if (newOwner) await ctx.db.patch(heir._id, { role: "owner" });
         outcome = "handed_over";
+      }
+      const h = team && (await servingHost(ctx, uid, team));
+      const kept = !!h && keepComputers.includes(h._id);
+      if (kept) await giveHostToTeam(ctx, h);
+      if (team?.status === "active" && (newOwner || h)) {
+        const owners = others.filter((o) => o.role === "owner" || (newOwner && o._id === heir!._id));
+        tell.push({ uids: owners.map((o) => o.userId), team: team.name, newOwner, computer: h ? { name: h.name, kept, wiki: team.serverUrl === computerUrl(h._id) } : null });
       }
       await ctx.db.delete(m._id);
       await reserveSlug(ctx, m.teamId, uid, m.peopleSlug);
       if (team) teams.push({ slug: team.slug, outcome });
     }
-    return { ok: true as const, teams };
+    // A computer that served a team that stays goes now rather than with the rest, so the team can take another.
+    for (const h of await ctx.db.query("routineHosts").withIndex("by_user", (q) => q.eq("userId", uid)).collect())
+      if (h.teamId && !(await ctx.db.get(h.teamId))?.deletingAt) await releaseHost(ctx, h, now);
+    return { ok: true as const, teams, tell };
   },
 });
 

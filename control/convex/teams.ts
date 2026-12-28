@@ -496,6 +496,18 @@ export const freeServers = query({
   },
 });
 
+/** Whether the computer a team's brain was on is gone from Ambient: another may take its place. */
+export const computerGone = query({
+  args: { ...secretArg, teamId: v.id("teams") },
+  handler: async (ctx, { secret, teamId }) => {
+    assertService(secret);
+    const url = (await ctx.db.get(teamId))?.serverUrl;
+    if (!url?.startsWith("computer://")) return false;
+    const id = ctx.db.normalizeId("routineHosts", url.slice("computer://".length));
+    return !id || !(await ctx.db.get(id));
+  },
+});
+
 /**
  * Where a team's brain is (docs/architecture.md, "A team on its own computer"): set once the team's
  * computer runs it (`computer://<hostId>`). Only a team without a server, or one already on that

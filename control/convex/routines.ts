@@ -451,8 +451,7 @@ export const removeHost = mutation({
     assertService(secret);
     const h = await ownHost(ctx, uid, id);
     if (!h) return { ok: false as const, error: "no_such_computer" };
-    await rehome(ctx, h._id, now);
-    await ctx.db.delete(h._id);
+    await releaseHost(ctx, h, now);
     return { ok: true as const };
   },
 });
@@ -472,6 +471,33 @@ export async function rehome(ctx: MutationCtx, hostId: Id<"routineHosts">, now: 
  * A team's computer was just set up: the bots of its people that have no computer (theirs was
  * removed) and no computer of their own go there, as a bot made now would.
  */
+/** The address of a team's brain on a computer of its own (gateway relay.ts). */
+export const computerUrl = (id: Id<"routineHosts">) => `computer://${id}`;
+
+/**
+ * A person's computer goes. A team it served loses it too: its people's bots move on, and an
+ * address that pointed here is cleared, so the next computer connected for it takes over.
+ */
+export async function releaseHost(ctx: MutationCtx, h: Doc<"routineHosts">, now: number) {
+  if (h.teamId) {
+    const team = await ctx.db.get(h.teamId);
+    if (team?.serverUrl === computerUrl(h._id)) await ctx.db.patch(team._id, { serverUrl: undefined });
+    await ctx.db.patch(h._id, { teamId: undefined });
+  }
+  await rehome(ctx, h._id, now);
+  await ctx.db.delete(h._id);
+}
+
+/**
+ * A person's computer that served their team becomes the team's own: it stays connected, with the
+ * team's brain and bots. What was the person's goes: the stored sign-ins (sealed with their key),
+ * and what they let Ambient do there. Nobody runs it from then on (`runByOf`): they may still have
+ * root, so nobody's personal space goes there without a yes.
+ */
+export async function giveHostToTeam(ctx: MutationCtx, h: Doc<"routineHosts">) {
+  await ctx.db.patch(h._id, { userId: undefined, runBy: undefined, claude: undefined, claudeHeldUntil: undefined, openai: undefined, access: undefined, allowed: undefined });
+}
+
 async function adoptHomeless(ctx: MutationCtx, teamId: Id<"teams">, now: number) {
   const host = await teamComputer(ctx, teamId);
   if (!host) return;

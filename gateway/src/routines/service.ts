@@ -1278,7 +1278,8 @@ export class RoutineService {
     const team = (await this.d.control.q(api.teams.byId, { teamId: host.teamId as never })) as unknown as Team | null;
     if (!team || team.status !== "active") return null;
     const here = `computer://${host.id}`;
-    if (team.serverUrl && team.serverUrl !== here) return null;
+    // On another computer: there it stays, unless that one is gone (its person removed it, or their account).
+    if (team.serverUrl && team.serverUrl !== here && !(await this.d.control.q(api.teams.computerGone, { teamId: host.teamId as never }))) return null;
     const bundle = await this.d.teamBundle();
     if (info?.teamBrain?.ok && team.serverUrl !== here) {
       const set = await this.d.control.m(api.teams.setComputerServer, { teamId: host.teamId as never, hostId: host.id as never });
