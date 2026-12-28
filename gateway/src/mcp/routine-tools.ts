@@ -1641,25 +1641,29 @@ function registerLearningTools(
       {
         title: "Give a connection to a bot or to Ambient",
         description:
-          "Gives a connected MCP server (mcp_connections lists them) to one bot, by its id, or to Ambient itself (amb: true; the user's own connections only), or takes it away (on: false). A bot gets it with its next run and loses it with its next tool call; Ambient gets it with the user's next message. A person's connection goes to their own bots, a team's to the team's. Only when the user asked.",
-        inputSchema: { connection: z.string().max(32).describe("The connection's id."), bot: z.string().max(64).optional().describe("The bot (its id)."), amb: z.boolean().optional(), on: z.boolean(), ...teamArg },
+          "Gives a connected MCP server (mcp_connections lists them) to one bot, by its id, or to Ambient itself (amb: true; the user's own connections only), or takes it away (on: false). A bot gets it with its next run and loses it with its next tool call; Ambient gets it with the user's next message. A person's connection goes to their own bots, a team's to the team's. act: true lets a bot also act as the user with a service that has tools for that (Teams chats: send messages in their name; each one is still confirmed by them first), act: false takes only that away. Give a bot their private chats, or act, only when the user asked for exactly that.",
+        inputSchema: { connection: z.string().max(32).describe("The connection's id."), bot: z.string().max(64).optional().describe("The bot (its id)."), amb: z.boolean().optional(), on: z.boolean(), act: z.boolean().optional().describe("Whether the bot may also act as the user with it (send as them); as it was when left out."), ...teamArg },
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       },
       async (args) =>
         guard(async () => {
           const { connection, bot, amb, on } = args;
+          const act = (args as { act?: boolean }).act;
           const owner = ownerOf((args as { team?: string }).team);
           if (amb && bot) return error("Give it to one at a time: a bot, or Ambient.");
           if (amb) {
             if (owner.kind === "team") return error("Ambient uses the user's own connections, not a team's.");
-            const c = await mcp.grant(owner, connection as string, { amb: true }, on as boolean);
+            const c = await mcp.grant(owner, connection as string, { amb: true }, on as boolean, act);
             return result(on ? `Ambient has ${c.name} from their next message.` : `Ambient doesn't have ${c.name} anymore.`, { connection: c });
           }
           if (!bot) return error("Say who: bot (its id), or amb: true.");
           const f = await routines.folderOf(actor, bot as string, true);
           if ((f.teamId ?? null) !== (owner.kind === "team" ? owner.teamId : null)) return error(owner.kind === "team" ? "That bot isn't the team's." : "That's a team's bot: give it one of the team's connections (pass team).");
-          const c = await mcp.grant(owner, connection as string, { routineId: f.routineId }, on as boolean);
-          return result(on ? `${f.name} has ${c.name} from its next run.` : `${f.name} doesn't have ${c.name} anymore.`, { connection: c });
+          const c = await mcp.grant(owner, connection as string, { routineId: f.routineId }, on as boolean, act);
+          const acting = !c.acts ? "" : c.acts.includes(f.routineId) ? " It may send as the user, and asks them before each message." : " It can read, not send as the user (act: true allows that).";
+          // What it can read here is the user's alone, and in Slack and Teams everyone can ask a bot unless its owner said otherwise.
+          const open = on && c.personal && folders.askers && (await folders.askers.get(f.owner, f.routineId)).mode === "everyone" ? ` Tell the user: if ${f.name} is in Slack or Teams, everyone in the company can ask it, so also about what it reads here. who_can_ask_bot with mode selected and no people limits it to them; offer that.` : "";
+          return result(on ? `${f.name} has ${c.name} from its next run.${acting}${open}` : `${f.name} doesn't have ${c.name} anymore.`, { connection: c });
         }),
     );
   }

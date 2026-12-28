@@ -980,26 +980,26 @@ export function botAppRoutes(
     }
   });
 
-  // Who has it: a bot (`bot`: its id) or Amb (`amb: true`), `on` or off.
+  // Who has it: a bot (`bot`: its id) or Amb (`amb: true`), `on` or off; `act`: whether the bot may also act as the person with it.
   r.put("/v1/app/mcp-connections/:id/grants", d.auth, d.json, async (req, res) => {
     const mcp = d.mcp?.();
     if (!mcp) return notEnabled(res);
-    const body = z.object({ bot: z.string().max(64).optional(), amb: z.literal(true).optional(), on: z.boolean() }).safeParse(req.body);
-    if (!body.success || (!body.data.bot && !body.data.amb) || (body.data.bot && body.data.amb)) return res.status(400).json({ error: "bad_request", message: "Send bot (its id) or amb: true, and on." });
+    const body = z.object({ bot: z.string().max(64).optional(), amb: z.literal(true).optional(), on: z.boolean(), act: z.boolean().optional() }).safeParse(req.body);
+    if (!body.success || (!body.data.bot && !body.data.amb) || (body.data.bot && body.data.amb)) return res.status(400).json({ error: "bad_request", message: "Send bot (its id) or amb: true, and on (and act: whether the bot may also act as you with it)." });
     try {
       const a = await actor(res);
       const team = teamOf(req);
       const owner = d.routines.botOwner(a, team);
       if (body.data.amb) {
         if (team) return res.status(400).json({ error: "bad_request", message: "Ambient uses your own connections, not a team's." });
-        return res.json({ connection: await mcp.grant(owner, String(req.params.id), { amb: true }, body.data.on) });
+        return res.json({ connection: await mcp.grant(owner, String(req.params.id), { amb: true }, body.data.on, body.data.act) });
       }
       // The bot must be one of this owner's: a person's connection never goes to a team's bot, or the other way.
       const f = await d.routines.folderOf(a, body.data.bot!, true);
       if ((f.teamId ?? null) !== (owner.kind === "team" ? owner.teamId : null)) {
         return res.status(400).json({ error: "wrong_owner", message: owner.kind === "team" ? "That bot isn't the team's." : "That's a team's bot: give it one of the team's connections." });
       }
-      res.json({ connection: await mcp.grant(owner, String(req.params.id), { routineId: f.routineId }, body.data.on) });
+      res.json({ connection: await mcp.grant(owner, String(req.params.id), { routineId: f.routineId }, body.data.on, body.data.act) });
     } catch (err) {
       mcpFail(res, err);
     }

@@ -1642,7 +1642,7 @@ a bot's run ──▶ POST /v1/bot/mcp/:id (its run token) ──▶ the gateway
   save_attachment (copies a mail's attachment, up to 50 MB, to OneDrive or SharePoint without its bytes passing through the bot), attach_file (a OneDrive or SharePoint file into a draft)
   and create_drive_folder; a list or text too long for one answer says how to ask for the rest, and a request Microsoft
   turns away as too many is sent again after the wait it names (15 seconds at most); the catalogue calls it "Microsoft 365",
-  its id stays `outlook`. A connection's tools are kept with it and
+  its id stays `outlook`. **Teams chats** (`teams`) is the other one, below. A connection's tools are kept with it and
   asked for again on its first use after the gateway starts (a deploy can bring new ones) and
   once a day; when the service doesn't answer, the kept ones are used and it's asked again after
   10 minutes. Other services that want
@@ -1654,6 +1654,26 @@ a bot's run ──▶ POST /v1/bot/mcp/:id (its run token) ──▶ the gateway
   fails when an offered one fails or a paused one works again. A connection remembers its entry (`catalog`),
   which is how the app finds its logo; the app holds the logos, by id. Asking for a service that's
   connected gives that connection back, never a second one.
+- **Teams chats: a person's own Teams.** The entry `teams` lets a bot see the person's Microsoft
+  Teams as they see it. It isn't the bot's own Teams app ("Microsoft Teams"): that one is a way to
+  talk **to** the bot, which reads only the conversations it's in and answers as itself. Either works
+  without the other. It's a second server of Ambient's over Microsoft Graph with the same Microsoft
+  app (`<origin>/v1/microsoft/teams/mcp`, bots/microsoft-teams-mcp.ts) and a connection of its own,
+  so nobody has to allow it to use mail and files. It keeps nothing. Its tools: list_chats (`with`
+  finds a chat by a person or its name), read_chat, list_channels, read_channel, read_thread,
+  search_messages, send_chat_message and post_channel_message. It writes in chats that exist; it
+  starts no new ones. Work and school accounts only: Microsoft has no such API for personal ones.
+  - **Reading and sending are two grants.** `{ bot, on: true }` lets a bot read. It gets the tools
+    that send only with `act: true` (`acts` in the Connection), and taking the connection away takes
+    that away too. Amb can read with it and never send.
+  - **Each message is confirmed by the person.** The gateway holds the bot's call, asks the service
+    itself who the message would go to (`preview_send`, a tool no bot sees), and asks in the bot's
+    thread with those names and the whole text: Send / Don't send. Only a plain yes sends it;
+    "yes, but shorter" doesn't, and the bot is told what was said. There's no "for this run". No answer in 10 minutes, or the
+    permission taken away meanwhile: nothing is sent.
+  - **A person's only** (`personal: true`): a team can't add it. Whoever can ask such a bot could
+    learn what's in the person's chats, so giving it to a bot that everyone can ask says so and
+    offers to limit who can ("Who can ask a bot").
 - **Clients with a secret.** Most services take Ambient as a client without a secret. Where the
   sign-in server only takes clients with one (Figma, GitLab, Supabase), Ambient registers as such,
   and the secret the service gives stays sealed with the sign-in.
@@ -1663,7 +1683,8 @@ a bot's run ──▶ POST /v1/bot/mcp/:id (its run token) ──▶ the gateway
 The app's API (with `?team=<slug>` for a team's):
 
 - `GET /v1/app/mcp-connections` → `{ "connections": [Connection] }`. A Connection is
-  `{ id, name, slug, host, hasKey, signIn: "key" | "oauth" | "none", needsSignIn, catalog, tools: [{ name, description }], bots: [routine id], amb, addedAt }`;
+  `{ id, name, slug, host, hasKey, signIn: "key" | "oauth" | "none", needsSignIn, catalog, tools: [{ name, description }], bots: [routine id], acts: [routine id] | null, personal, amb, addedAt }`;
+  `acts` are the bots that may also act as the person with it (null: this service makes no such difference);
   never its key, its sign-in or its whole address.
 - `GET /v1/app/mcp-catalog` → `{ "categories": [{ id, name }], "services": [{ id, name, url, host,
   about, category, signIn: "oauth" | "none" | "key", key?: { url, help }, connection: { id, needsSignIn } | null }] }`.
@@ -1681,14 +1702,15 @@ The app's API (with `?team=<slug>` for a team's):
   name, catalog, ok, failed?: "sign-in" | "tools" | "probe" | "call", error?, tools, added, removed,
   probe, ms }] }`: whether each works without changing anything at the service: its sign-in
   (renewed when it ran out), its tools (and which came or went; they're kept, as refresh does) and,
-  where Ambient knows one (`PROBES`: Gmail, Microsoft 365, Google Analytics, Notion, Linear, GitHub, Context7, DeepWiki), one
+  where Ambient knows one (`PROBES`: Gmail, Microsoft 365, Teams chats, Google Analytics, Notion, Linear, GitHub, Context7, DeepWiki), one
   call that only reads, made the way a run makes it.
 - `DELETE /v1/app/mcp-connections/:id` → 204.
-- `PUT /v1/app/mcp-connections/:id/grants` with `{ bot, on }` or `{ amb: true, on }` → `{ "connection" }`.
+- `PUT /v1/app/mcp-connections/:id/grants` with `{ bot, on, act? }` or `{ amb: true, on }` → `{ "connection" }`.
+  `act` (only where `acts` isn't null, only for a bot): whether it may also act as the person; left out, that stays as it is.
 
 MCP tools: `mcp_connections` (the list; `services`, `add` by `service` or by address, `remove`,
 `refresh`, `check` (an id or `all`), `sign_in`) and `grant_mcp_connection`
-(`connection`, `bot` or `amb`, `on`), for the person's AI and for Amb, only when they ask.
+(`connection`, `bot` or `amb`, `on`, `act`), for the person's AI and for Amb, only when they ask.
 
 ## Automations
 

@@ -54,7 +54,7 @@ export interface MicrosoftMcpOptions {
   now?: () => number;
 }
 
-class GraphFailure extends Error {
+export class GraphFailure extends Error {
   constructor(
     public status: number,
     message: string,
@@ -64,7 +64,7 @@ class GraphFailure extends Error {
 }
 
 /** Graph as one person: their token, and nothing else. */
-class Graph {
+export class Graph {
   constructor(
     private token: string,
     private o: { base: string; fetchImpl: typeof fetch; timeZone?: string },
@@ -163,7 +163,7 @@ class Graph {
 }
 
 /** Entries of a list, and what the next call passes to go on. */
-class Page<T> {
+export class Page<T> {
   constructor(
     public entries: T[],
     public next?: string,
@@ -171,7 +171,7 @@ class Page<T> {
 }
 
 /** The first entries that fit into one answer (always at least one). */
-function fitting<T>(entries: T[]): T[] {
+export function fitting<T>(entries: T[]): T[] {
   let size = 0;
   const end = entries.findIndex((e, i) => (size += JSON.stringify(e, null, 1).length) > LIST_MAX && i > 0);
   return end < 0 ? entries : entries.slice(0, end);
@@ -245,22 +245,24 @@ function attachmentName(a: Attachment, data: Buffer): string {
   return name.toLowerCase().endsWith(ext) ? name : `${name}${ext}`;
 }
 
-const nextPage = z.string().max(8000).optional().describe("From the answer before, to go on in the list; the other arguments stay the same");
+export const nextPage = z.string().max(8000).optional().describe("From the answer before, to go on in the list; the other arguments stay the same");
 const when = z.object({ dateTime: z.string().describe("Local time, e.g. 2026-12-22T09:30:00"), timeZone: z.string().describe("IANA or Windows time zone, e.g. Europe/Vienna") });
+
+/** A tool's work as its answer, a refusal in Microsoft's words. */
+export const run = (fn: () => Promise<unknown>) => async () => {
+  try {
+    return ok(await fn());
+  } catch (err) {
+    const e = err as GraphFailure;
+    return { content: [{ type: "text" as const, text: e.status === 403 ? `Microsoft refused it: ${e.message} (a connection made before Ambient asked for this permission signs in again under Connections; in a company, its admin may need to allow it first).` : `Microsoft: ${e.message}` }], isError: true };
+  }
+};
+export const read = { readOnlyHint: true, destructiveHint: false, openWorldHint: true };
+export const write = { readOnlyHint: false, destructiveHint: false, openWorldHint: true };
 
 /** The tools, for one person's token. */
 function server(graph: Graph): McpServer {
   const s = new McpServer({ name: "ambient-microsoft", version: "1.0.0" });
-  const run = (fn: () => Promise<unknown>) => async () => {
-    try {
-      return ok(await fn());
-    } catch (err) {
-      const e = err as GraphFailure;
-      return { content: [{ type: "text" as const, text: e.status === 403 ? `Microsoft refused it: ${e.message} (a connection made before Ambient asked for this permission signs in again under Connections; in a company, its admin may need to allow it first).` : `Microsoft: ${e.message}` }], isError: true };
-    }
-  };
-  const read = { readOnlyHint: true, destructiveHint: false, openWorldHint: true };
-  const write = { readOnlyHint: false, destructiveHint: false, openWorldHint: true };
 
   s.registerTool("get_me", { title: "Who is signed in", description: "The signed-in Microsoft 365 user: name, email and job title.", inputSchema: {}, annotations: read }, () =>
     run(async () => {
@@ -718,29 +720,34 @@ async function live(token: string, o: { base: string; fetchImpl: typeof fetch; n
 }
 
 export function microsoftMcpRouter(o: MicrosoftMcpOptions): Router {
+  return graphMcpRouter(o, { path: MICROSOFT_MCP_PATH, name: "Microsoft 365 (Ambient)", scopes: MICROSOFT_SCOPES, server });
+}
+
+/** One of Ambient's MCP servers over Graph: where it is, what its sign-in asks for, and its tools for one person's token. */
+export function graphMcpRouter(o: MicrosoftMcpOptions, what: { path: string; name: string; scopes: string[]; server: (graph: Graph) => McpServer }): Router {
   const r = express.Router();
   const base = o.graph ?? GRAPH;
   const fetchImpl = o.fetchImpl ?? fetch;
   const now = o.now ?? Date.now;
-  const resource = `${o.origin}${MICROSOFT_MCP_PATH}`;
-  const metadata = `${o.origin}/.well-known/oauth-protected-resource${MICROSOFT_MCP_PATH}`;
+  const resource = `${o.origin}${what.path}`;
+  const metadata = `${o.origin}/.well-known/oauth-protected-resource${what.path}`;
   const refuse = (res: Response, error?: string) =>
     res
       .status(401)
-      .set("www-authenticate", `Bearer ${error ? `error="${error}", ` : ""}resource_metadata="${metadata}", scope="${MICROSOFT_SCOPES.join(" ")}"`)
+      .set("www-authenticate", `Bearer ${error ? `error="${error}", ` : ""}resource_metadata="${metadata}", scope="${what.scopes.join(" ")}"`)
       .json({ error: error ?? "unauthorized" });
 
   // Where to sign in: Microsoft's own sign-in, with Ambient's Microsoft app (the gateway's).
-  r.get(`/.well-known/oauth-protected-resource${MICROSOFT_MCP_PATH}`, (_req, res) => {
-    res.json({ resource, authorization_servers: [o.authority ?? AUTHORITY], scopes_supported: MICROSOFT_SCOPES, bearer_methods_supported: ["header"], resource_name: "Microsoft 365 (Ambient)" });
+  r.get(`/.well-known/oauth-protected-resource${what.path}`, (_req, res) => {
+    res.json({ resource, authorization_servers: [o.authority ?? AUTHORITY], scopes_supported: what.scopes, bearer_methods_supported: ["header"], resource_name: what.name });
   });
 
-  r.post(MICROSOFT_MCP_PATH, express.json({ limit: "2mb" }), async (req: Request, res: Response) => {
+  r.post(what.path, express.json({ limit: "2mb" }), async (req: Request, res: Response) => {
     const header = req.headers.authorization ?? "";
     const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
     if (!token) return refuse(res);
     if (!(await live(token, { base, fetchImpl, now }))) return refuse(res, "invalid_token");
-    const s = server(new Graph(token, { base, fetchImpl }));
+    const s = what.server(new Graph(token, { base, fetchImpl }));
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => {
       void transport.close();
@@ -749,6 +756,6 @@ export function microsoftMcpRouter(o: MicrosoftMcpOptions): Router {
     await s.connect(transport);
     await transport.handleRequest(req, res, req.body as unknown);
   });
-  r.all(MICROSOFT_MCP_PATH, (_req, res) => res.status(405).set("allow", "POST").json({ error: "method_not_allowed" }));
+  r.all(what.path, (_req, res) => res.status(405).set("allow", "POST").json({ error: "method_not_allowed" }));
   return r;
 }

@@ -70,6 +70,7 @@ import { AmbReach } from "./channels/reach.ts";
 import { McpConnections } from "./bots/mcp-connections.ts";
 import { mcpRelayPath, mcpRelayRouter, mcpSignInRouter } from "./bots/mcp-relay.ts";
 import { microsoftMcpRouter } from "./bots/microsoft-mcp.ts";
+import { microsoftTeamsMcpRouter } from "./bots/microsoft-teams-mcp.ts";
 import { Transcriber } from "./channels/transcribe.ts";
 import { RoutineKeys } from "./routines/keys.ts";
 import { loadInstaller, loadRunner, RoutineService } from "./routines/service.ts";
@@ -652,7 +653,10 @@ export function createApp(deps: AppDeps) {
   app.use(linqHookRouter(() => folders.imessage));
   app.use(mcpSignInRouter(() => folders.mcp));
   // Ambient's own Microsoft 365 server, for the Outlook connection (only where its app is set up).
-  if (config.microsoftServices || deps.microsoftMcp) app.use(microsoftMcpRouter({ origin: config.origin, ...deps.microsoftMcp }));
+  if (config.microsoftServices || deps.microsoftMcp) {
+    app.use(microsoftMcpRouter({ origin: config.origin, ...deps.microsoftMcp }));
+    app.use(microsoftTeamsMcpRouter({ origin: config.origin, ...deps.microsoftMcp }));
+  }
   app.use(mcpRelayRouter({ connections: () => folders.mcp, control, ambUid: (token) => computers.uidOfToken(token), confirmations: new McpConfirmations({ bots }), version: VERSION }));
   app.use(ambientHostRouter({ routines, directory, computers, backups: sessionBackups }));
   app.use(internalRouter({ secret: config.serviceSecret, upkeep, relay: (host, req, ms) => computers.relay(host, req, ms) }));
