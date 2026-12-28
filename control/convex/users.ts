@@ -372,7 +372,7 @@ export const purgeBatch = mutation({
       left -= ids.length;
     };
     const take = PURGE_BATCH;
-    const byUser = (table: "personalWork" | "userKeys" | "voices" | "repos" | "pairingCodes" | "appSessions" | "pats" | "routineHosts" | "pushDevices") =>
+    const byUser = (table: "personalWork" | "userKeys" | "voices" | "repos" | "pairingCodes" | "appSessions" | "pats" | "routineHosts" | "pushDevices" | "widgetDevices" | "widgetReloads") =>
       ctx.db.query(table).withIndex("by_user", (q) => q.eq("userId", uid)).take(take);
 
     await drop((await ctx.db.query("personalPages").withIndex("by_user_path", (q) => q.eq("userId", uid)).take(left)).map((r) => r._id));
@@ -385,7 +385,7 @@ export const purgeBatch = mutation({
       for (const f of files) await ctx.storage.delete(f.storageId);
       await drop(files.map((r) => r._id));
     }
-    for (const table of ["personalWork", "userKeys", "voices", "repos", "pairingCodes", "appSessions", "pats", "routineHosts", "pushDevices"] as const) {
+    for (const table of ["personalWork", "userKeys", "voices", "repos", "pairingCodes", "appSessions", "pats", "routineHosts", "pushDevices", "widgetDevices", "widgetReloads"] as const) {
       if (left <= 0) break;
       await drop((await byUser(table)).slice(0, left).map((r) => r._id));
     }

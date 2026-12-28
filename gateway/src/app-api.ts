@@ -90,6 +90,8 @@ export interface AppApiDeps {
   events: EventHub;
   /** Bots' answers as they're written (event: bot_live), for the threads the user may read. */
   live?: LiveText;
+  /** Whether this server pushes to the Bots widget (widget-pushes.ts). */
+  widgetPushes?: boolean;
   /** How long an event stream stays open before the app reconnects (with a fresh token). */
   streamMaxMs?: number;
 }
@@ -100,7 +102,8 @@ const InviteBody = z.object({ role: z.enum(["admin", "member"]).optional(), uses
 const DeleteAccount = z.object({ authorizationCode: z.string().min(10).max(4000).optional() });
 
 /** An app install's APNs device token (hex; 32 bytes today, longer allowed). */
-const PushToken = z.string().regex(/^[0-9a-fA-F]{64,200}$/);
+/** Apple keeps the length open: a phone's is 64 characters, WidgetKit's in the simulator 256. */
+const PushToken = z.string().regex(/^[0-9a-fA-F]{64,512}$/);
 const PushDeviceBody = z.object({
   token: PushToken,
   sandbox: z.boolean(),
@@ -412,6 +415,29 @@ export function appApiRouter(d: AppApiDeps): Router {
       return;
     }
     await d.control.m(api.push.removeDevice, { uid: uidOf(res) as never, token: token.data.toLowerCase() });
+    res.status(204).end();
+  });
+
+  // The Bots widget's own push token (widget-pushes.ts), from the widget or the app. `pushes`:
+  // whether this server sends any; without them the widget asks more often by itself.
+  r.put("/v1/app/widget-push", auth, json, async (req, res) => {
+    const body = z.object({ token: PushToken, sandbox: z.boolean() }).safeParse(req.body ?? {});
+    if (!body.success) {
+      res.status(400).json({ error: "bad_request" });
+      return;
+    }
+    await d.control.m(api.widgets.register, { uid: uidOf(res) as never, token: body.data.token.toLowerCase(), sandbox: body.data.sandbox, now: Date.now() });
+    res.json({ pushes: d.widgetPushes === true });
+  });
+
+  // The last widget was taken away, or the person signed out.
+  r.delete("/v1/app/widget-push/:token", auth, async (req, res) => {
+    const token = PushToken.safeParse(req.params.token);
+    if (!token.success) {
+      res.status(400).json({ error: "bad_request" });
+      return;
+    }
+    await d.control.m(api.widgets.remove, { uid: uidOf(res) as never, token: token.data.toLowerCase() });
     res.status(204).end();
   });
 

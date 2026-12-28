@@ -35,6 +35,10 @@ export interface PushDevice {
 /** "gone": Apple won't take this token (the app was deleted, or the wrong environment). */
 export type PushOutcome = "sent" | "gone" | "failed";
 export type PushSender = (device: PushDevice, message: PushMessage) => Promise<PushOutcome>;
+/** Has the widgets behind a WidgetKit token ask the server again (widget-pushes.ts). Carries nothing. */
+export type WidgetSender = (device: PushDevice) => Promise<PushOutcome>;
+/** One push to Apple; the alerts and the widgets' reloads share its key and connections. */
+type Apns = (device: PushDevice, headers: Record<string, string>, payload: unknown) => Promise<PushOutcome>;
 
 export const APNS_ORIGINS = { production: "https://api.push.apple.com", sandbox: "https://api.sandbox.push.apple.com" };
 /** Apple wants a new provider token at most every 20 minutes and at least every 60. */
@@ -42,10 +46,42 @@ const TOKEN_TTL_MS = 50 * 60_000;
 const TIMEOUT_MS = 10_000;
 /** Kept by Apple while the device is offline, then dropped. */
 const EXPIRES_S = 24 * 3600;
+/** A device that was off longer than this has its widget ask on its own anyway. */
+const WIDGET_EXPIRES_S = 3600;
 const GONE = new Set(["BadDeviceToken", "DeviceTokenNotForTopic", "Unregistered"]);
 
-export function apnsSender(config: ApnsConfig | undefined, origins = APNS_ORIGINS): PushSender | undefined {
+export function apnsSenders(config: ApnsConfig | undefined, origins = APNS_ORIGINS): { alert: PushSender; widget: WidgetSender } | undefined {
   if (!config) return undefined;
+  const send = apns(config, origins);
+  return {
+    alert: (device, message) =>
+      send(
+        device,
+        {
+          "apns-topic": config.topic,
+          "apns-push-type": "alert",
+          "apns-priority": "10",
+          "apns-expiration": String(Math.floor(Date.now() / 1000) + EXPIRES_S),
+          ...(message.collapseId ? { "apns-collapse-id": message.collapseId } : {}),
+        },
+        {
+          aps: { alert: { title: message.title, body: message.body }, sound: "default", ...(message.thread ? { "thread-id": message.thread } : {}) },
+          ...(message.url ? { url: message.url } : {}),
+        },
+      ),
+    // The topic, type and payload are WidgetKit's ("Updating widgets with WidgetKit push notifications").
+    widget: (device) =>
+      send(
+        device,
+        { "apns-topic": `${config.topic}.push-type.widgets`, "apns-push-type": "widgets", "apns-priority": "10", "apns-expiration": String(Math.floor(Date.now() / 1000) + WIDGET_EXPIRES_S) },
+        { aps: { "content-changed": true } },
+      ),
+  };
+}
+
+export const apnsSender = (config: ApnsConfig | undefined, origins = APNS_ORIGINS): PushSender | undefined => apnsSenders(config, origins)?.alert;
+
+function apns(config: ApnsConfig, origins: typeof APNS_ORIGINS): Apns {
   const key = importPKCS8(config.privateKey, "ES256");
   let jwt: { value: string; at: number } | undefined;
   const providerToken = async (renew: boolean) => {
@@ -100,18 +136,8 @@ export function apnsSender(config: ApnsConfig | undefined, origins = APNS_ORIGIN
       req.end(body);
     });
 
-  return async (device, message) => {
-    const payload = JSON.stringify({
-      aps: { alert: { title: message.title, body: message.body }, sound: "default", ...(message.thread ? { "thread-id": message.thread } : {}) },
-      ...(message.url ? { url: message.url } : {}),
-    });
-    const headers: Record<string, string> = {
-      "apns-topic": config.topic,
-      "apns-push-type": "alert",
-      "apns-priority": "10",
-      "apns-expiration": String(Math.floor(Date.now() / 1000) + EXPIRES_S),
-      ...(message.collapseId ? { "apns-collapse-id": message.collapseId } : {}),
-    };
+  return async (device, headers, message) => {
+    const payload = JSON.stringify(message);
     const origin = device.sandbox ? origins.sandbox : origins.production;
     try {
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -145,15 +171,25 @@ export class Notifier {
     }
   }
 
-  private async deliver(send: PushSender, device: PushDevice, message: PushMessage): Promise<void> {
-    if ((await send(device, message)) !== "gone") return;
-    // A token from the other environment (a Release build run from Xcode, say) is refused as a
-    // bad token: try that environment once before giving the device up.
-    const other = { token: device.token, sandbox: !device.sandbox };
-    if ((await send(other, message)) === "sent") {
-      await this.d.control.m(api.push.setSandbox, other);
-      return;
-    }
-    await this.d.control.m(api.push.removeDevice, { token: device.token });
+  private deliver(send: PushSender, device: PushDevice, message: PushMessage): Promise<PushOutcome> {
+    const { control } = this.d;
+    return deliver((d) => send(d, message), device, {
+      moved: (d) => control.m(api.push.setSandbox, d),
+      gone: (token) => control.m(api.push.removeDevice, { token }),
+    });
   }
+}
+
+/** Sends to one device, and keeps where it is up to date when Apple won't take the token there. */
+export async function deliver(send: WidgetSender, device: PushDevice, on: { moved: (d: PushDevice) => Promise<unknown>; gone: (token: string) => Promise<unknown> }): Promise<PushOutcome> {
+  const first = await send(device);
+  if (first !== "gone") return first;
+  // A token from the other environment (a Release build run from Xcode, say) is refused as a
+  // bad token: try that environment once before giving the device up.
+  const other = { token: device.token, sandbox: !device.sandbox };
+  const second = await send(other);
+  if (second === "sent") await on.moved(other);
+  // Only when both refuse it: Apple out of reach for the second says nothing about the token.
+  else if (second === "gone") await on.gone(device.token);
+  return second;
 }

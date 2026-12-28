@@ -223,6 +223,18 @@ nothing.
   `url: ambient://routine/<id>?thread=1`, collapse id `bot-question-<id>`.
 - A run fails: as for loops (`ambient://routine/<id>?run=<runId>`).
 
+The iPhone's Bots widget has pushes of its own (`gateway/src/widget-pushes.ts`), which show nothing
+and have the widget ask the server again. It registers WidgetKit's token with `PUT
+/v1/app/widget-push` `{ token, sandbox }` (`{ pushes }`: whether this server sends any; that takes
+the same APNs key as notifications) and `DELETE /v1/app/widget-push/:token` takes it back. The
+gateway watches what each widget shows (Convex `widgets.shown`, live) and pushes about two seconds
+after a change. Apple limits a widget's reloads and drops the rest, so a question that waits or a
+stuck bot goes at once, while bots that start or finish go five times in a row and then once every
+15 minutes, with the latest state. A push that doesn't get out is tried again four times within
+45 minutes. A widget registers again every day it loads; one that hasn't for a week gets nothing
+more. `GET /v1/ops/status` counts them per day (`widgetPushes`: sent urgently or not, failed, held
+back, the most for one person).
+
 ## Loops are bots
 
 There are no plain loops: every routine is a bot, for everyone (there was a switch, `BRAIN_BOTS`,

@@ -26,6 +26,8 @@ import { generateSigningKey, type GatewayConfig } from "../src/config.ts";
 import { APP_CLIENT_ID, APP_REDIRECT_URI } from "../src/oauth/provider.ts";
 import { parseMasterKey } from "../src/crypto.ts";
 import type { PushSender } from "../src/push.ts";
+import type { Control } from "../src/control.ts";
+import type { WidgetShown, WidgetSource } from "../src/widget-pushes.ts";
 
 export const FIXTURES = join(import.meta.dirname, "..", "..", "spec", "fixtures");
 export const BUNDLE_ID = "com.example.brain";
@@ -33,6 +35,39 @@ export const INVITE = "ACME-2026";
 export const MICROSOFT_CLIENT = "00000000-0000-0000-0000-00000000abcd";
 export const GOOGLE_CLIENT = "123456789012-abcdefghijklmnop.apps.googleusercontent.com";
 const modules = import.meta.glob("../../control/convex/**/*.ts");
+
+/** Stands in for Convex's live queries: asks every `everyMs` and tells of changes. */
+class PollingWidgetSource implements WidgetSource {
+  constructor(
+    private control: Control,
+    private everyMs: number,
+  ) {}
+  private poll<T>(ask: () => Promise<T>, onChange: (v: T) => void): () => void {
+    let last: string | undefined;
+    let stopped = false;
+    let timer: NodeJS.Timeout | undefined;
+    const tick = async () => {
+      const v = await ask().catch(() => undefined);
+      if (stopped) return;
+      if (v !== undefined && JSON.stringify(v) !== last) {
+        last = JSON.stringify(v);
+        onChange(v);
+      }
+      timer = setTimeout(tick, this.everyMs);
+    };
+    void tick();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }
+  people(onChange: (uids: string[]) => void) {
+    return this.poll(() => this.control.q(api.widgets.people, {}), onChange);
+  }
+  shown(uid: string, onChange: (s: WidgetShown | null) => void) {
+    return this.poll(() => this.control.q(api.widgets.shown, { uid: uid as never }), onChange);
+  }
+}
 
 function listen(server: Server): Promise<string> {
   return new Promise((r) => server.listen(0, "127.0.0.1", () => r(`http://127.0.0.1:${(server.address() as AddressInfo).port}`)));
@@ -43,6 +78,8 @@ export async function startStack(
     revisionPollMs?: number;
     streamMaxMs?: number;
     push?: PushSender;
+    /** Apple's push service for the Bots widget; what changed is polled (convex-test has no live queries). */
+    widgetPush?: Parameters<typeof createApp>[0]["widgetPush"];
     signups?: { allow: string[] };
     requireSignInNonce?: boolean;
     /** Ambient's Microsoft app against a fake Microsoft; `microsoftFetch` also serves the team server's Graph calls. */
@@ -184,6 +221,8 @@ export async function startStack(
     revisionPollMs: opts.revisionPollMs,
     streamMaxMs: opts.streamMaxMs,
     push: opts.push,
+    widgetPush: opts.widgetPush,
+    widgetSource: opts.widgetPush ? (control) => new PollingWidgetSource(control, 10) : undefined,
     microsoft: microsoftVerifier([MICROSOFT_CLIENT], { keys: [microsoftJwk] }),
     google: googleVerifier([GOOGLE_CLIENT], { keys: [googleJwk] }),
     microsoftConnect: opts.microsoftConnect ? { ...opts.microsoftConnect, fetchImpl: opts.microsoftFetch } : undefined,
@@ -220,6 +259,7 @@ export async function startStack(
     directory: stack.directory,
     teams: stack.teams,
     notifier: stack.notifier,
+    widgetPushes: stack.widgetPushes,
     sessions: stack.sessions,
     pats: stack.pats,
     revisions: stack.revisions,
@@ -236,6 +276,7 @@ export async function startStack(
     graphTokens,
     deliverer,
     close: async () => {
+      stack.widgetPushes?.stop();
       await new Promise<void>((r) => gatewayServer.close(() => r()));
       await new Promise<void>((r) => teamServer.close(() => r()));
       await new Promise<void>((r) => poolServer.close(() => r()));

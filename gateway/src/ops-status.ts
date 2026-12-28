@@ -1,11 +1,12 @@
 // What's wrong with this server right now, for whoever looks after it (docs/configuration.md,
 // BRAIN_OPS_TOKEN): the health check's open problems and the gateway's own recent warnings and
-// errors. Read-only, and off without a token. Meant for a bot that looks into alerts: it says
+// errors, and how many reloads the Bots widgets got. Read-only, and off without a token. Meant for a bot that looks into alerts: it says
 // enough to find a cause without a login on the machine.
 import { createHash, timingSafeEqual } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { format } from "node:util";
 import express, { type Router } from "express";
+import type { WidgetPushes } from "./widget-pushes.ts";
 import { loadState } from "./worker/health.ts";
 
 /** Different lines kept; the least recently seen goes first. */
@@ -68,7 +69,7 @@ export class RecentErrors {
 const same = (a: string, b: string) => timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
 
 /** `GET /v1/ops/status`, with the ops token as its bearer. */
-export function opsStatusRouter(d: { token: string; errors: RecentErrors; stateFile: string; version: string; startedAt: number }): Router {
+export function opsStatusRouter(d: { token: string; errors: RecentErrors; stateFile: string; version: string; startedAt: number; widgets?: () => ReturnType<WidgetPushes["counts"]> | null }): Router {
   const r = express.Router();
   r.get("/v1/ops/status", async (req, res) => {
     const given = /^Bearer (\S+)$/.exec(req.headers.authorization ?? "")?.[1];
@@ -76,7 +77,7 @@ export function opsStatusRouter(d: { token: string; errors: RecentErrors; stateF
     // No file (the health check hasn't run, or runs in another container): not known, which isn't "none".
     const checked = await stat(d.stateFile).catch(() => null);
     const open = checked && Object.entries((await loadState(d.stateFile)).open).map(([key, p]) => ({ key, text: masked(p.text), since: new Date(p.since).toISOString() }));
-    res.set("Cache-Control", "no-store").json({ version: d.version, startedAt: new Date(d.startedAt).toISOString(), checkedAt: checked?.mtime.toISOString() ?? null, problems: open, errors: d.errors.list() });
+    res.set("Cache-Control", "no-store").json({ version: d.version, startedAt: new Date(d.startedAt).toISOString(), checkedAt: checked?.mtime.toISOString() ?? null, problems: open, errors: d.errors.list(), widgetPushes: d.widgets?.() ?? null });
   });
   return r;
 }

@@ -29,6 +29,7 @@ import type * as teams from "../teams.js";
 import type * as users from "../users.js";
 import type * as voices from "../voices.js";
 import type * as wakes from "../wakes.js";
+import type * as widgets from "../widgets.js";
 import type * as work from "../work.js";
 
 import type {
@@ -59,6 +60,7 @@ declare const fullApi: ApiFromModules<{
   users: typeof users;
   voices: typeof voices;
   wakes: typeof wakes;
+  widgets: typeof widgets;
   work: typeof work;
 }>;
 

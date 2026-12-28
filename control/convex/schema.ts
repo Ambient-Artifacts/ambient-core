@@ -348,6 +348,28 @@ export default defineSchema({
     .index("by_token", ["token"]),
 
   /**
+   * Where the Bots widget's reloads go (widgets.ts): WidgetKit's own token, one per device with the
+   * widget. Apart from `pushDevices`: a notification sent to it would be refused.
+   */
+  widgetDevices: defineTable({
+    userId: v.id("users"),
+    token: v.string(),
+    sandbox: v.boolean(),
+    updatedAt: v.number(),
+  })
+    .index("by_user", ["userId"])
+    .index("by_token", ["token"])
+    .index("by_updated", ["updatedAt"]),
+
+  /** What a person's widget was last told to show (widgets.ts, `shownTo`): one row per person. */
+  widgetReloads: defineTable({
+    userId: v.id("users"),
+    urgent: v.string(),
+    news: v.string(),
+    sentAt: v.number(),
+  }).index("by_user", ["userId"]),
+
+  /**
    * The apps' own refresh tokens (hashed), until 2026-10-13. No longer written or read: the apps
    * sign in through the OAuth server now (its tokens live in `oauth`). Kept so the rows left
    * here still match a schema; drop the table once they're deleted.

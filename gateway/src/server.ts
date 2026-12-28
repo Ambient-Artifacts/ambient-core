@@ -5,6 +5,7 @@ import { TOKEN_PUSH_MS } from "./microsoft-connect.ts";
 import { appleVerifier } from "./auth/apple.ts";
 import { loadConfig } from "./config.ts";
 import { ConvexRevisionSource } from "./revisions.ts";
+import { ConvexWidgetSource } from "./widget-pushes.ts";
 
 const config = loadConfig();
 const convex = new ConvexHttpClient(config.convexUrl);
@@ -15,6 +16,7 @@ const { app, microsoftConnect, msteamsBots } = createApp({
   convex: { query: (fn, args) => convex.query(fn, args), mutation: (fn, args) => convex.mutation(fn, args), action: (fn, args) => convex.action(fn, args) },
   apple: appleVerifier(config.appleAudiences),
   revisionSource: new ConvexRevisionSource(live, config.serviceSecret),
+  widgetSource: new ConvexWidgetSource(live, config.serviceSecret),
 });
 
 const port = Number(process.env.PORT ?? 8080);
