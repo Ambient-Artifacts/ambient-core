@@ -369,6 +369,21 @@ export const members = query({
   },
 });
 
+/** Who looks after a team (its owner and admins), for the health job to tell when its repo stops syncing. */
+export const managers = query({
+  args: { ...secretArg, teamId: v.id("teams") },
+  handler: async (ctx, { secret, teamId }) => {
+    assertService(secret);
+    const out: Id<"users">[] = [];
+    for (const m of await ctx.db.query("members").withIndex("by_team", (q) => q.eq("teamId", teamId)).collect()) {
+      if (!canManage(m.role)) continue;
+      const user = await ctx.db.get(m.userId);
+      if (user && !user.disabled && !user.deletingAt) out.push(m.userId);
+    }
+    return out;
+  },
+});
+
 /** A new invite code (hashed by the gateway), by an owner or admin. */
 export const invite = mutation({
   args: { ...secretArg, uid: v.id("users"), slug: v.string(), codeHash: v.string(), role: v.optional(role), uses: v.number(), days: v.number(), now: v.number() },
