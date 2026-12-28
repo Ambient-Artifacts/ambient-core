@@ -902,7 +902,7 @@ export class TeamsApps {
     await messageBot(this.d, owner, routineId, {
       kind: "teams",
       words: { platform: "Microsoft Teams", author: "Teams", thread: "Teams thread" },
-      readThread: async () => (kind === "channel" && root ? this.threadMessages(known, a, root) : []),
+      readThread: async () => (kind === "channel" && root ? { messages: await this.threadMessages(known, a, root) } : null),
       reply: async (said) => void (await client.send(a.serviceUrl, target, { text: said, textFormat: "markdown" })),
       rememberReply: async () => {
         await this.replies(owner, routineId, (r) => {
@@ -1065,7 +1065,7 @@ export class TeamsApps {
         kind: "teams",
         label: known.name,
         words: { channelNeedsTeam: t.channelNeedsTeam, failed: t.failed },
-        readThread: async () => (kind === "channel" && root ? this.threadMessages(known, a, root) : []),
+        readThread: async () => (kind === "channel" && root ? { messages: await this.threadMessages(known, a, root) } : null),
         reply: async (said) => {
           for (const part of splitText(said)) await client.send(a.serviceUrl, target, { text: part, textFormat: "markdown" });
         },

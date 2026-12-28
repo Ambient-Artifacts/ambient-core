@@ -504,7 +504,7 @@ export function createApp(deps: AppDeps) {
     computers,
     computersOf: (uid) => routines.computersOf(uid),
     teamsOf: (uid) => directory.teamsOf(uid),
-    teamMcp: async (uid, team) => buildMcpServer({ principal: { uid, scopes: new Set(TEAM_MCP_SCOPES), via: "pat" as const, clientId: "ambient-team", personal: false, teams: [team] }, readers, version: VERSION, personal: null }),
+    teamMcp: async (uid, team, conversation) => buildMcpServer({ folders, principal: { uid, channels: [conversation], scopes: new Set(TEAM_MCP_SCOPES), via: "pat" as const, clientId: "ambient-team", personal: false, teams: [team] }, readers, version: VERSION, personal: null }),
     apiKey: deps.ambient ? deps.ambient.apiKey : useServerKey() ? process.env.ANTHROPIC_API_KEY : undefined,
     model: config.ambientModel ?? "claude-sonnet-5-5",
     fetchImpl: deps.ambient?.fetchImpl ?? deps.fetchImpl,
@@ -547,7 +547,7 @@ export function createApp(deps: AppDeps) {
       return null;
     },
     turns: turnQueue,
-    teamTurn: (teamId, asker, conversation, text, files, thread) => teamAmb.turn(teamId, asker, conversation, text, files, thread),
+    teamTurn: (...turn) => teamAmb.turn(...turn),
   };
   // A click on a question's button or card (or a reply to it in its thread) answers it as its
   // owner would in the bot's thread, while that question is still the open one.
@@ -640,6 +640,9 @@ export function createApp(deps: AppDeps) {
   const mcpVerify: typeof verify = async (header, target, request) => {
     const p = await verify(header, target, request);
     const token = header?.startsWith("Bearer ") ? header.slice(7).trim() : "";
+    // A team's Amb in a channel: which channels it's answering in now (read_channel).
+    const channels = p.via === "pat" && !p.personal ? computers.channelsOf(token) : null;
+    if (channels) return { ...p, channels };
     return p.via === "pat" && p.clientId === AMB_CLIENT && !computers.ambTurnOpen(token) ? { ...p, clientId: undefined } : p;
   };
   app.use(mcpRouter({ origin: config.origin, verify: mcpVerify, readers, routines, bots, admin, decisions, folders, settings, voices, people, upkeep: upkeepFor, version: VERSION, userName, botPrincipal: (h, t) => botPrincipal({ control, directory }, h, t) }));

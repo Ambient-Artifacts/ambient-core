@@ -120,6 +120,8 @@ export class AmbientComputers {
   private tokens = new Map<string, { token: string; expiresAt: number }>();
   /** The person's own chat turns in flight, by `${hostId}:${uid}`: only while one is open does that computer's Amb token count as Amb (ambTurnOpen). */
   private ambTurns = new Map<string, number>();
+  /** The channel threads a team's token is answering in right now, by the token's key (channelsOf). */
+  private teamTurns = new Map<string, string[]>();
   /** Files that came with a reply, until `askWithFiles` takes them. */
   private replyFiles = new Map<string, OutboxFile[]>();
   /** The session a reply came from, until `askWithFiles` takes it. */
@@ -176,6 +178,17 @@ export class AmbientComputers {
     return false;
   }
 
+  /**
+   * The conversations ("slack:<channel>:<thread>") a team's token is answering in right now: what
+   * its read_channel may read. Outside a turn the token reads no channel; null: not such a token.
+   */
+  channelsOf(token: string): string[] | null {
+    for (const [key, t] of this.tokens) {
+      if (t.token === token && t.expiresAt > this.now() && key.includes(TEAM_KEY)) return [...(this.teamTurns.get(key) ?? [])];
+    }
+    return null;
+  }
+
   /** Whose token this is, when it's one handed to Amb's session on a computer and still good (the relay's check). */
   uidOfToken(token: string): string | null {
     for (const [key, t] of this.tokens) {
@@ -191,7 +204,7 @@ export class AmbientComputers {
   }
 
   /** As `ask`, with the files Ambient made for the person there (its outbox), if any. */
-  async askWithFiles(host: { id: string; uid: string; name: string }, job: Omit<ComputerJob, "id" | "token" | "uid">, opts: { teamId?: string } = {}): Promise<{ text: string; files: OutboxFile[]; session?: string }> {
+  async askWithFiles(host: { id: string; uid: string; name: string }, job: Omit<ComputerJob, "id" | "token" | "uid">, opts: { teamId?: string; conversation?: string } = {}): Promise<{ text: string; files: OutboxFile[]; session?: string }> {
     // The person's own main lane, asked by them: its token is Amb's while the turn is open.
     const amb = !opts.teamId && job.mode === "chat" && !job.lane;
     const full: ComputerJob = { ...job, id: randomUUID(), uid: host.uid, token: await this.token(host.id, host.uid, host.name, opts.teamId, amb) };
@@ -206,8 +219,17 @@ export class AmbientComputers {
     });
     const turn = `${host.id}:${host.uid}`;
     if (amb) this.ambTurns.set(turn, (this.ambTurns.get(turn) ?? 0) + 1);
+    const teamTurn = opts.teamId && opts.conversation ? { key: `${host.id}:${host.uid}${TEAM_KEY}${opts.teamId}`, conversation: opts.conversation } : null;
+    if (teamTurn) this.teamTurns.set(teamTurn.key, [...(this.teamTurns.get(teamTurn.key) ?? []), teamTurn.conversation]);
     this.hand(host.id, full);
     const text = await reply.finally(() => {
+      if (teamTurn) {
+        const open = this.teamTurns.get(teamTurn.key) ?? [];
+        const i = open.indexOf(teamTurn.conversation);
+        const left = open.filter((_, n) => n !== i);
+        if (left.length) this.teamTurns.set(teamTurn.key, left);
+        else this.teamTurns.delete(teamTurn.key);
+      }
       if (!amb) return;
       const left = (this.ambTurns.get(turn) ?? 1) - 1;
       if (left > 0) this.ambTurns.set(turn, left);

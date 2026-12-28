@@ -3,12 +3,13 @@
 import { describe, expect, it } from "vitest";
 import { answerBotQuestion, answerInTeamChannel, messageBot, resumeTeamTurn, sayRunWords, type AnswerPort, type BotChannelPort, type BotWakeDeps, type RunReplies, type RunWordsPort, type TeamChannelPort } from "../src/channels/router.ts";
 import type { AmbDoorDeps, TeamTurnPayload } from "../src/channels/amb-doors.ts";
+import type { EarlierRead } from "../src/channels/channel-files.ts";
 
 const team = { kind: "team" as const, teamId: "t1" };
 const lena = { uid: "u1", name: "Lena" };
 const thread = [{ who: "Max", text: "the export is broken", at: 1 }];
 
-function port(read = thread) {
+function port(read: EarlierRead | null = { messages: thread }) {
   const said: string[] = [];
   const p: TeamChannelPort = {
     kind: "fake",
@@ -69,11 +70,28 @@ describe("a message to the team's Amb in a channel", () => {
     expect(said).toEqual([]);
   });
 
+  it("at the top of a channel: the channel's last messages go with the question, written down with it", async () => {
+    const { p } = port(null);
+    const { deps, log, asked } = amb(async () => ({ text: "the digest" }));
+    await answerInTeamChannel(deps, team, { ...p, readChannel: async () => ({ messages: thread }) }, message);
+    expect(asked[0]!.slice(3, 6)).toEqual(["what broke?", [], []]);
+    expect(asked[0]![6]).toContain("Last said in this channel before that");
+    expect(asked[0]![6]).toContain("- 1970-01-01 00:00 Max: the export is broken");
+    expect(JSON.parse(log[0]!.replace("enqueue team-amb ", ""))).toMatchObject({ thread: [], context: asked[0]![6] });
+  });
+
+  it("a thread that couldn't be read is said, not passed off as empty", async () => {
+    const { p } = port({ messages: [], failed: "Slack refused it (fatal_error)." });
+    const { deps, asked } = amb(async () => ({ text: "?" }));
+    await answerInTeamChannel(deps, team, p, message);
+    expect(asked[0]![6]).toContain("in the thread couldn't be read: Slack refused it (fatal_error).");
+  });
+
   it("outside a team: says so, reads no thread, asks no one", async () => {
     let read = 0;
     const { p, said } = port();
     const { deps, asked } = amb(async () => ({ text: "x" }));
-    await answerInTeamChannel(deps, { kind: "user", uid: "u1" }, { ...p, readThread: async () => (read++, thread) }, message);
+    await answerInTeamChannel(deps, { kind: "user", uid: "u1" }, { ...p, readThread: async () => (read++, null) }, message);
     expect(said).toEqual(["only for a team"]);
     expect(read).toBe(0);
     expect(asked).toEqual([]);
@@ -109,12 +127,12 @@ describe("a message to a bot", () => {
     const body = () => JSON.parse(String(woken[0]!.ct)) as { t: string; l?: string; p?: unknown };
     return { d, woken, started, body };
   }
-  function botPort(read = thread) {
+  function botPort(messages: typeof thread | null = thread) {
     const log: string[] = [];
     const p: BotChannelPort = {
       kind: "fake",
       words: { platform: "Fakechat", author: "Fake", thread: "Fakechat thread" },
-      readThread: async () => read,
+      readThread: async () => messages && { messages },
       reply: async (text) => void log.push(`reply ${text}`),
       rememberReply: async () => void log.push("remember"),
       seen: () => void log.push("seen"),
@@ -140,9 +158,17 @@ describe("a message to a bot", () => {
     expect(g.body().t).toContain("and?\n\nSaid in the thread since you last answered:\n- Sonja: new\n\n(");
   });
 
+  it("at the top of a channel: the last messages after the question, and the card still says what was asked", async () => {
+    const g = gateway();
+    const { p, log } = botPort(null);
+    await messageBot(g.d, team, "bot1", { ...p, readChannel: async () => ({ messages: thread }) }, { who: "Lena", where: "in #general", text: "what do we do about these?", offered: [], lane: "fake:c1:t2" });
+    expect(g.body().t).toMatch(/^Lena wrote to you on Fakechat \(in #general\): what do we do about these\?\n\nLast said in this channel before that [^\n]+\n- 1970-01-01 00:00 Max: the export is broken\n\n\(Your answer/);
+    expect(log.at(-1)).toBe("place what do we do about these?");
+  });
+
   it("a direct message: the main lane, no card, no thread", async () => {
     const g = gateway();
-    const { p, log } = botPort([]);
+    const { p, log } = botPort(null);
     await messageBot(g.d, team, "bot1", p, { who: "Lena", where: "in a direct message", text: "status?", offered: [] });
     expect(log).toEqual(["remember", "seen"]);
     expect(g.body().l).toBeUndefined();
@@ -151,7 +177,7 @@ describe("a message to a bot", () => {
 
   it("paused: says so where it was written, and starts nothing", async () => {
     const g = gateway({ enabled: false });
-    const { p, log } = botPort([]);
+    const { p, log } = botPort(null);
     await messageBot(g.d, team, "bot1", p, { who: "Lena", where: "in a direct message", text: "you there?", offered: [] });
     expect(log.at(-1)).toBe("reply I'm paused in Ambient right now, so I won't get to this until I'm switched back on.");
     expect(g.started).toEqual([]);
@@ -159,7 +185,7 @@ describe("a message to a bot", () => {
 
   it("nothing at all (no text, no files): nothing happens; text that came out empty still goes", async () => {
     const g = gateway();
-    const { p, log } = botPort([]);
+    const { p, log } = botPort(null);
     await messageBot(g.d, team, "bot1", p, { who: "Lena", where: "in a direct message", text: undefined, offered: [] });
     expect(log).toEqual([]);
     expect(g.woken).toEqual([]);
