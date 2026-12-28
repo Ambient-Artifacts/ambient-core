@@ -27,9 +27,10 @@ import type { Owner, RoutineKeys } from "../routines/keys.ts";
 import { splitText } from "./slack-apps.ts";
 import { colorIcon, pngSize, teamsPackage } from "./teams-package.ts";
 import type { Attachments, FileRef } from "./attachments.ts";
-import { download, FILES_BYTES_MAX, leftLine, takeFiles, threadSoFar, THREAD_MAX, type OfferedFile, type ThreadMessage } from "../channels/channel-files.ts";
+import { download, FILES_BYTES_MAX, leftLine, takeFiles, THREAD_MAX, type EarlierRead, type OfferedFile, type ThreadMessage } from "../channels/channel-files.ts";
+import { ChannelReadError, WINDOW, type ChannelAsk, type ChannelMessage, type ChannelPage, type ChannelReader } from "../channels/channel-read.ts";
 import { AMB, forAmb, type AmbDoorDeps } from "../channels/amb-doors.ts";
-import { answerBotQuestion, answerInTeamChannel, ASK_FOR_MS, messageBot, sayRunWords, TARGETS_MAX } from "../channels/router.ts";
+import { type BotChannelPort, answerBotQuestion, answerInTeamChannel, ASK_FOR_MS, messageBot, sayRunWords, TARGETS_MAX } from "../channels/router.ts";
 import { CORRECTION_TEXT, correctionCard, correctionChoice, type CorrectionChoice, type Decided, type Lang } from "../channels/teams-corrections.ts";
 import type { AmbChannel, OutFile, Question } from "../channels/reach.ts";
 import { onlyLine, type BotAskers } from "./askers.ts";
@@ -93,6 +94,8 @@ export interface TeamsChannel {
   team?: string;
   /** The Teams team it's in (its id): who's in it can be written to directly. */
   teamId?: string;
+  /** That team's Microsoft Entra group: Graph reads the channel by it. */
+  groupId?: string;
 }
 
 export interface TeamsNews {
@@ -225,7 +228,7 @@ const AMB_TEXT = {
   },
 } satisfies Record<Lang, unknown>;
 
-export class TeamsApps {
+export class TeamsApps implements ChannelReader {
   private seen = new Map<string, number>();
   private warned = new Set<string>();
   /** People of the company (not guests, same tenant), checked once an hour (aad object id → yes/no). */
@@ -902,7 +905,7 @@ export class TeamsApps {
     await messageBot(this.d, owner, routineId, {
       kind: "teams",
       words: { platform: "Microsoft Teams", author: "Teams", thread: "Teams thread" },
-      readThread: async () => (kind === "channel" && root ? { messages: await this.threadMessages(known, a, root) } : null),
+      ...this.earlier(known, a, kind, root),
       reply: async (said) => void (await client.send(a.serviceUrl, target, { text: said, textFormat: "markdown" })),
       rememberReply: async () => {
         await this.replies(owner, routineId, (r) => {
@@ -1065,7 +1068,7 @@ export class TeamsApps {
         kind: "teams",
         label: known.name,
         words: { channelNeedsTeam: t.channelNeedsTeam, failed: t.failed },
-        readThread: async () => (kind === "channel" && root ? { messages: await this.threadMessages(known, a, root) } : null),
+        ...this.earlier(known, a, kind, root),
         reply: async (said) => {
           for (const part of splitText(said)) await client.send(a.serviceUrl, target, { text: part, textFormat: "markdown" });
         },
@@ -1191,30 +1194,142 @@ export class TeamsApps {
     return out.access_token;
   }
 
-  /** A channel thread's messages before this one (its root and replies), by name: Graph, as the bot. */
-  private async threadLines(app: AppRecord, a: Activity, root: string): Promise<string> {
-    return threadSoFar(await this.threadMessages(app, a, root));
+  // ---- what was said before (channels/channel-read.ts): Graph, as the bot's own app ----
+
+  /** How the router reads what came before a message: its thread, or the channel when it's at the top of one. */
+  private earlier(app: AppRecord, a: Activity, kind: string, root: string | undefined): { readThread: BotChannelPort["readThread"]; readChannel?: () => Promise<EarlierRead> } {
+    const read = async (get: () => Promise<EarlierRead>): Promise<EarlierRead> => {
+      try {
+        return await get();
+      } catch (err) {
+        return { messages: [], failed: (err as Error).message };
+      }
+    };
+    const id = a.channelData?.channel?.id ?? a.conversation.id.split(";messageid=")[0]!;
+    const kept = app.channels?.find((c) => c.id === id);
+    const channel: TeamsChannel = { ...kept, id, teamId: a.channelData?.team?.id ?? kept?.teamId, groupId: a.channelData?.team?.aadGroupId ?? kept?.groupId };
+    if (kind !== "channel") return { readThread: async () => null };
+    return {
+      readThread: async () => (root ? read(() => this.threadMessages(app, channel, root, a.id)) : null),
+      readChannel: () => read(async () => {
+        const { value = [] } = await this.graphRead<{ value?: GraphMessage[] }>(app, `${await this.channelPath(app, channel)}/messages?$top=${WINDOW}`);
+        // Its own message is there already by now, and maybe later ones.
+        const at = Date.parse(a.timestamp ?? "") || Number(a.id) || Infinity;
+        return { messages: this.asMessages(app, value.filter((m) => m.id !== a.id && sentAt(m) <= at)).map(({ who, text, at }) => ({ who, text, at })) };
+      }),
+    };
   }
 
-  private async threadMessages(app: AppRecord, a: Activity, root: string): Promise<ThreadMessage[]> {
-    const teamId = a.channelData?.team?.aadGroupId;
-    const channelId = a.channelData?.channel?.id;
-    if (!teamId || !channelId || !app.secret) return [];
+  /** The Entra group of a channel's team: as Teams said with a message, else asked for. */
+  private async groupOf(app: AppRecord, c: TeamsChannel): Promise<string | undefined> {
+    if (c.groupId) return c.groupId;
+    if (!c.teamId || !app.serviceUrl || !app.secret) return undefined;
+    return (await this.client(app).team(app.serviceUrl, c.teamId).catch(() => null))?.aadGroupId;
+  }
+
+  private async channelPath(app: AppRecord, c: TeamsChannel): Promise<string> {
+    const group = await this.groupOf(app, c);
+    if (!group) throw new ChannelReadError("Teams didn't say which team this channel is in.");
+    return `/teams/${encodeURIComponent(group)}/channels/${encodeURIComponent(c.id)}`;
+  }
+
+  /** A read in Graph as the bot (`path`, or a next page's address); ChannelReadError says why it was refused. */
+  private async graphRead<T>(app: AppRecord, path: string): Promise<T> {
+    if (!app.secret) throw new ChannelReadError("you're not in Teams anymore.");
     const token = await this.botGraphToken(app);
-    if (!token) return [];
-    type GraphMessage = { id?: string; from?: { user?: { displayName?: string }; application?: { id?: string; displayName?: string } }; body?: { content?: string }; attachments?: { name?: string }[]; createdDateTime?: string };
-    const get = async (path: string) => {
-      const res = await this.fetch(`${this.graph}${path}`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15_000) }).catch(() => null);
-      return res?.ok ? ((await res.json().catch(() => null)) as GraphMessage & { value?: GraphMessage[] }) : null;
-    };
-    const base = `/teams/${encodeURIComponent(teamId)}/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(root)}`;
-    const [first, replies] = await Promise.all([get(base), get(`${base}/replies?$top=${THREAD_MAX}`)]);
-    const all = [...(first ? [first] : []), ...[...(replies?.value ?? [])].sort((x, y) => String(x.createdDateTime).localeCompare(String(y.createdDateTime)))].filter((m) => m.id !== a.id);
-    return all.map((m) => ({
-      who: m.from?.application?.id === app.appId ? "you" : (m.from?.user?.displayName ?? m.from?.application?.displayName ?? "someone"),
-      text: `${teamsToPlain(m.body?.content ?? "")}${m.attachments?.some((x) => x.name) ? ` [${m.attachments.filter((x) => x.name).map((x) => x.name).join(", ")}]` : ""}`,
-      at: Date.parse(m.createdDateTime ?? "") || 0,
-    }));
+    if (!token) throw new ChannelReadError("Microsoft gave no access for it just now.");
+    const next = path.startsWith("https:");
+    // The token goes to Graph only, whatever a page's link says.
+    if (next && !path.startsWith(`${this.graph}/`)) throw new ChannelReadError("Microsoft sent a next page that isn't Graph's.");
+    const res = await this.fetch(next ? path : `${this.graph}${path}`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15_000) }).catch((err: Error) => {
+      throw new ChannelReadError(`Microsoft didn't answer (${err.message}).`);
+    });
+    const body = (await res.json().catch(() => null)) as (T & { error?: { code?: string; message?: string } }) | null;
+    if (res.ok && body) return body;
+    if (res.status === 403) throw new ChannelReadError("Teams hasn't allowed you to read this team's messages: an owner of the team removes your app from it and adds it again.");
+    if (res.status === 429) throw new ChannelReadError("Microsoft asks to wait: too many reads in the last minute.");
+    throw new ChannelReadError(`Microsoft refused it (${res.status}${body?.error?.code ? ` ${body.error.code}` : ""}).`);
+  }
+
+  /** Graph's messages in Ambient's words, oldest first: people and apps by name, itself as "you"; joins and deleted ones left out. */
+  private asMessages(app: AppRecord, messages: GraphMessage[]): ChannelMessage[] {
+    return messages
+      .filter((m) => m.id && !m.deletedDateTime && (m.messageType ?? "message") === "message")
+      .sort((x, y) => sentAt(x) - sentAt(y))
+      .map((m) => {
+        const by = m.from?.application;
+        const names = (m.attachments ?? []).filter((x) => x.name).map((x) => x.name);
+        // An app's post is often only a card: what it says is in the card.
+        const said = [teamsToPlain(m.body?.content ?? ""), ...(m.attachments ?? []).map(cardText)].filter(Boolean).join("\n");
+        return {
+          id: m.id!,
+          who: by?.id === app.appId && by ? "you" : (m.from?.user?.displayName ?? (by ? `${by.displayName ?? "An app"} (app)` : "someone")),
+          text: `${said}${names.length ? ` [${names.join(", ")}]` : ""}`,
+          at: sentAt(m),
+          ...(m.replies?.length ? { replies: m.replies.length, lastReply: Math.max(...m.replies.map(sentAt)) } : {}),
+        };
+      });
+  }
+
+  /** A channel thread's messages before this one (its root and replies). One of the two refused: what came, and what didn't. */
+  private async threadMessages(app: AppRecord, channel: TeamsChannel, root: string, but: string | undefined): Promise<EarlierRead> {
+    const base = `${await this.channelPath(app, channel)}/messages/${encodeURIComponent(root)}`;
+    const [first, replies] = await Promise.allSettled([this.graphRead<GraphMessage>(app, base), this.graphRead<{ value?: GraphMessage[] }>(app, `${base}/replies?$top=${THREAD_MAX}`)]);
+    if (first.status === "rejected" && replies.status === "rejected") throw first.reason;
+    const refused = first.status === "rejected" ? `only its first message is missing (${(first.reason as Error).message})` : replies.status === "rejected" ? `only its first message came (${(replies.reason as Error).message})` : null;
+    const all = [...(first.status === "fulfilled" ? [first.value] : []), ...(replies.status === "fulfilled" ? (replies.value.value ?? []) : [])];
+    return { messages: this.asMessages(app, all.filter((m) => m.id !== but)).map(({ who, text, at }) => ({ who, text, at })), ...(refused ? { failed: refused } : {}) };
+  }
+
+  /** The channels a run is answering in: where its token's run was asked, not chats. */
+  async askedIn(owner: Owner, routineId: string, runTokenHash: string): Promise<{ id: string; label: string }[]> {
+    const r = await this.get<Replies>(owner, REPLY, routineId);
+    if (!r?.run || r.run.hash !== runTokenHash) return [];
+    const app = await this.get<AppRecord>(owner, APP, routineId);
+    const ids = new Set((r.targets ?? []).filter((t) => t.runId === r.run!.id && t.conv.includes(";messageid=")).map((t) => t.conv.split(";messageid=")[0]!));
+    return [...ids].map((id) => {
+      const c = app?.channels?.find((x) => x.id === id);
+      return { id, label: c?.name ? TeamsApps.label(c) : "the Teams channel" };
+    });
+  }
+
+  /**
+   * Graph lists a channel's threads by their last answer, newest first, and takes no dates: pages
+   * are read until they're older than the range (or `CHANNEL_PAGES`), and the rest is left out here.
+   * A thread started before the range counts when it was answered in it.
+   */
+  async readChannel(owner: Owner, routineId: string, channelId: string, ask: ChannelAsk): Promise<ChannelPage> {
+    const app = await this.get<AppRecord>(owner, APP, routineId);
+    const channel = app?.channels?.find((c) => c.id === channelId);
+    if (!app || !channel) throw new ChannelReadError("you're not in that channel anymore.");
+    const path = await this.channelPath(app, channel);
+    const inRange = (at: number) => (ask.since === undefined || at >= ask.since) && (ask.until === undefined || at < ask.until);
+    const found: GraphMessage[] = [];
+    let next: string | undefined;
+    if (ask.thread) {
+      const base = `${path}/messages/${encodeURIComponent(ask.thread)}`;
+      found.push(await this.graphRead<GraphMessage>(app, base));
+      next = `${base}/replies?$top=50`;
+      for (let i = 0; next && i < CHANNEL_PAGES; i++) {
+        const page: GraphPage = await this.graphRead<GraphPage>(app, next);
+        found.push(...(page.value ?? []));
+        next = page["@odata.nextLink"];
+      }
+    } else {
+      next = `${path}/messages?$top=50&$expand=replies`;
+      for (let i = 0; next && i < CHANNEL_PAGES; i++) {
+        const page: GraphPage = await this.graphRead<GraphPage>(app, next);
+        const value = page.value ?? [];
+        found.push(...value.filter((m) => inRange(sentAt(m)) || (m.replies ?? []).some((x) => inRange(sentAt(x)))));
+        next = page["@odata.nextLink"];
+        const last = value.at(-1);
+        if (last && ask.since !== undefined && Math.max(sentAt(last), ...(last.replies ?? []).map(sentAt)) < ask.since) next = undefined;
+        // Without a start, enough is enough.
+        if (ask.since === undefined && found.length > ask.limit) break;
+      }
+    }
+    const messages = this.asMessages(app, ask.thread ? found.filter((m) => inRange(sentAt(m))) : found);
+    return { messages: messages.slice(-ask.limit), more: messages.length > ask.limit || !!next };
   }
 
   /** The question waiting in this chat or thread, if any (24 hours at most). */
@@ -1259,8 +1374,10 @@ export class TeamsApps {
     const team = a.channelData?.team?.name;
     const teamId = a.channelData?.team?.id;
     const known = app.channels?.find((c) => c.id === id);
-    if (known && (known.name || !name) && (known.teamId || !teamId)) return app;
-    const entry: TeamsChannel = { id, ...(name ? { name } : {}), ...(team ? { team } : {}), ...(teamId ? { teamId } : {}) };
+    if (known && (known.name || !name) && (known.teamId || !teamId) && (known.groupId || !teamId)) return app;
+    const groupId = await this.groupOf(app, { ...known, id, teamId: teamId ?? known?.teamId, groupId: a.channelData?.team?.aadGroupId ?? known?.groupId });
+    const entry: TeamsChannel = { ...known, id, ...(name ? { name } : {}), ...(team ? { team } : {}), ...(teamId ? { teamId } : {}), ...(groupId ? { groupId } : {}) };
+    if (known && JSON.stringify(entry) === JSON.stringify(known)) return app;
     const channels = known ? (app.channels ?? []).map((c) => (c.id === id ? entry : c)) : [...(app.channels ?? []), entry].slice(-CHANNELS_MAX);
     const next = { ...app, channels };
     await this.put(owner, APP, routineId, next);
@@ -1399,6 +1516,52 @@ export function teamsToPlain(text: string): string {
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+}
+
+/** A channel's message as Graph gives it. */
+interface GraphMessage {
+  id?: string;
+  messageType?: string;
+  createdDateTime?: string;
+  deletedDateTime?: string | null;
+  from?: { user?: { displayName?: string } | null; application?: { id?: string; displayName?: string } | null } | null;
+  body?: { content?: string };
+  attachments?: { name?: string | null; contentType?: string; content?: string | null }[];
+  replies?: GraphMessage[];
+}
+
+interface GraphPage {
+  value?: GraphMessage[];
+  "@odata.nextLink"?: string;
+}
+
+/** read_channel reads this many of Graph's pages (50 threads each) at most. */
+const CHANNEL_PAGES = 6;
+const sentAt = (m: GraphMessage) => Date.parse(m.createdDateTime ?? "") || 0;
+
+/** What a card on a message says (its texts, titles and facts, in order); "" for anything else. */
+function cardText(a: { contentType?: string; content?: string | null }): string {
+  if (!a.content || !/card/i.test(a.contentType ?? "")) return "";
+  const out: string[] = [];
+  const walk = (v: unknown): void => {
+    if (Array.isArray(v)) return v.forEach(walk);
+    if (!v || typeof v !== "object") return;
+    const o = v as Record<string, unknown>;
+    if (typeof o.type === "string" && /^(Action|Input)\./.test(o.type)) return;
+    // A fact is one line: "Host: db-1".
+    const name = o.title ?? o.name;
+    if (typeof name === "string" && typeof o.value === "string") return void out.push(`${name}: ${o.value}`);
+    for (const [key, x] of Object.entries(o)) {
+      if (typeof x === "string" && ["title", "subtitle", "text", "activityTitle", "activitySubtitle", "activityText"].includes(key)) out.push(teamsToPlain(x));
+      else if (typeof x === "object") walk(x);
+    }
+  };
+  try {
+    walk(JSON.parse(a.content));
+  } catch {
+    return "";
+  }
+  return out.filter(Boolean).join("\n").slice(0, 4_000);
 }
 
 /** A person's Teams door to Amb: whose app, and their chat with it. */

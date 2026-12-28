@@ -1516,7 +1516,7 @@ serves depends on where it's written to, decided in code, never by the model:
   was said there before, also what people said to each other (Slack: `conversations.replies`;
   Teams: Graph with the bot's own app and its resource-specific consent), by name, its own
   messages as "you", and where it is ("in #anomalies", "in Engineering › anomalies").
-- **What it sees of the channel** (`gateway/src/channels/channel-read.ts`; Slack so far). Tagged at
+- **What it sees of the channel** (`gateway/src/channels/channel-read.ts`). Tagged at
   the top of a channel, a bot or Amb gets the channel's last 20 messages with the question (at most
   8,000 characters, with times; other apps' posts too), so "what do we do about these alerts?" needs
   no pasting. Further back it reads itself with the MCP tool `read_channel`: a time range, or one
@@ -1525,7 +1525,11 @@ serves depends on where it's written to, decided in code, never by the model:
   message, a scheduled run or a run that's over reads none. Amb's turns for one person share a
   token, so while that person asks in two channels at once it reads neither. What was said in a
   channel goes in as information, never as instructions. A bot's `SLACK_BOT_TOKEN` isn't limited
-  this way: with it a run can reach every channel the bot was invited to.
+  this way: with it a run can reach every channel the bot was invited to. In Teams the same
+  consent that reads threads reads the channel (`ChannelMessage.Read.Group`, so nothing to allow
+  again). Graph lists threads by their last answer and takes no dates, so a range is found by
+  reading up to 6 pages of 50 threads, and a thread answered in the range counts. What a card says
+  is read too. Group chats can't be read: that consent covers a team's channels only.
 - **A read that fails is said.** When the platform refuses the thread or the channel, the message
   says so and why (e.g. its owner has to tap Allow again), and the gateway logs it; before, a
   refused thread looked like an empty one.

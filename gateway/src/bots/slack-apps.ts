@@ -1030,7 +1030,7 @@ export class SlackApps implements ChannelReader {
       const appName = m.bot_profile?.name ?? m.username;
       const who = m.user && m.user === app.botUserId ? "you" : m.bot_id ? `${appName ?? (m.user ? await this.nameOf(app.botToken!, m.user) : "An app")} (app)` : m.user ? await this.nameOf(app.botToken!, m.user) : "Someone";
       const files = m.files?.length ? ` [${m.files.map((f) => f.name ?? "file").join(", ")}]` : "";
-      out.push({ id: m.ts, who, text: `${slackToPlain(said(m).replaceAll(`<@${app.botUserId}>`, "@you"))}${files}`, at: Math.round(Number(m.ts) * 1000), ...(m.reply_count ? { replies: m.reply_count } : {}) });
+      out.push({ id: m.ts, who, text: `${slackToPlain(said(m).replaceAll(`<@${app.botUserId}>`, "@you"))}${files}`, at: Math.round(Number(m.ts) * 1000), ...(m.reply_count ? { replies: m.reply_count, ...(m.latest_reply ? { lastReply: Math.round(Number(m.latest_reply) * 1000) } : {}) } : {}) });
     }
     return out;
   }
@@ -1313,6 +1313,7 @@ interface SlackEvent {
   thread_ts?: string;
   /** On a thread's first message: how many answers it has. */
   reply_count?: number;
+  latest_reply?: string;
 }
 
 const firstLine = (text: string) => text.split("\n")[0]!.trim();
