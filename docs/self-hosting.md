@@ -278,7 +278,9 @@ upload each one's icon in its settings on GitHub (Display information).
 
 **Overview:** `docker compose exec gateway admin list` shows accounts, teams and team servers.
 
-**Health alerts:** set `BRAIN_ALERT_WEBHOOK` to a Slack-compatible incoming webhook. The health job posts new problems, recoveries and a daily summary. Problems it watches for include work sessions that keep failing, team copies that don't get through, notes waiting too long for upkeep, failing repo syncs and, with `BRAIN_TEAM_POOL=true`, an empty team server pool. That last one is expected once your only team server is claimed; it only means a new team has nowhere to go.
+**Health alerts:** set `BRAIN_ALERT_WEBHOOK` to a Slack-compatible incoming webhook. The health job posts new problems, recoveries and a daily summary. Problems it watches for include work sessions that keep failing, team copies that don't get through, notes waiting too long for upkeep, failing repo syncs and, with `BRAIN_TEAM_POOL=true`, an empty team server pool. That last one is expected once your only team server is claimed; it only means a new team has nowhere to go. A webhook that refuses a message is reported in the job's log (`alert failed`).
+
+**A team's repo that stops syncing** is also told to the team's owner and admins, as a push notification from the app (with an APNs key, [configuration](configuration.md)): once it has failed for two hours, and again every week until it's fixed.
 
 **Database dashboard:** `docker compose --profile dashboard up -d dashboard`, then open `http://127.0.0.1:6791` (over an SSH tunnel from your laptop: `ssh -L 6791:127.0.0.1:6791 -L 3210:127.0.0.1:3210 you@server`). Sign in with `CONVEX_SELF_HOSTED_ADMIN_KEY` from `.env`. Personal pages are encrypted there, as intended.
 

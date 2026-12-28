@@ -24,6 +24,7 @@ import { RoutineKeys } from "../routines/keys.ts";
 import { BotFolder } from "../bots/folder.ts";
 import { BotMirror } from "../bots/mirror.ts";
 import { alerts, checkHealth, loadState, post, saveState, systemdUnit } from "./health.ts";
+import { tellAboutRepos } from "./repo-notices.ts";
 import { runPersonalWorker } from "./personal.ts";
 import { runDigest } from "../digest.ts";
 import { computerLlm, GatewayUpkeep, useServerKey } from "../upkeep.ts";
@@ -146,7 +147,7 @@ if (cmd === "personal") {
 } else if (cmd === "health") {
   const now = Date.now();
   const stateFile = process.env.BRAIN_HEALTH_STATE ?? "/var/lib/brain-health/state.json";
-  const { problems, summary } = await checkHealth({
+  const { problems, summary, repos } = await checkHealth({
     control,
     // In Docker the jobs run in their own container: BRAIN_HEALTH_GATEWAY_URL is the gateway's.
     gatewayUrl: process.env.BRAIN_HEALTH_GATEWAY_URL || `http://127.0.0.1:${process.env.PORT ?? 8080}`,
@@ -158,9 +159,12 @@ if (cmd === "personal") {
     fetchImpl: teamFetch(),
     poolInUse: process.env.BRAIN_TEAM_POOL === "true",
   });
-  const out = alerts(await loadState(stateFile), problems, now, flags.includes("--daily"), summary);
+  const before = await loadState(stateFile);
+  const out = alerts(before, problems, now, flags.includes("--daily"), summary);
   for (const m of out.messages) await post(process.env.BRAIN_ALERT_WEBHOOK, m).catch((err) => console.error(`alert failed: ${(err as Error).message}`));
-  await saveState(stateFile, out.state);
+  // A team's own admins hear about their repo from the app; the webhook is only ours.
+  const notifier = new Notifier({ control, send: apnsSender(config.apns) });
+  await saveState(stateFile, { ...out.state, repos: await tellAboutRepos({ control, notifier }, before.repos ?? {}, repos, now) });
   process.exit(problems.length ? 1 : 0);
 } else {
   console.error("usage: cli.ts personal | sessions | health [--daily] | digest");
