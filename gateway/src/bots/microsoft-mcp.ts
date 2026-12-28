@@ -24,6 +24,8 @@ const AUTHORITY = "https://login.microsoftonline.com/common/v2.0";
 export const MICROSOFT_SCOPES = ["offline_access", "User.Read", "Mail.ReadWrite", "Mail.Send", "Calendars.ReadWrite", "Files.ReadWrite.All"];
 /** Files read into a tool result as text, at most (bigger or binary ones come as a download link). */
 const FILE_TEXT_MAX = 200_000;
+/** An attachment copied from a mail to OneDrive, at most: it's held in memory on the way (Graph takes up to 250 MB in one request). */
+const ATTACHMENT_MAX = 50 * 1024 * 1024;
 const TEXT_TYPES = /^(text\/|application\/(json|xml|csv|x-yaml|yaml|javascript))/;
 const TEXT_MAX = 20_000;
 const SELECT_MAIL = "id,subject,from,toRecipients,ccRecipients,receivedDateTime,bodyPreview,conversationId,isRead,hasAttachments,webLink,parentFolderId,categories";
@@ -84,7 +86,7 @@ class Graph {
     return data.length > max ? null : { type: res.headers.get("content-type") ?? "", data };
   }
 
-  /** Uploads a small file (up to 4 MB, Graph's limit for a single request). */
+  /** Uploads a file in a single request (Graph takes up to 250 MB this way). */
   async put(path: string, body: Buffer, type: string): Promise<Record<string, unknown>> {
     const res = await this.o.fetchImpl(`${this.o.base}${path}`, { method: "PUT", headers: { authorization: `Bearer ${this.token}`, "content-type": type }, body: new Uint8Array(body), signal: AbortSignal.timeout(120_000) });
     const text = await res.text();
@@ -144,6 +146,19 @@ function event(e: Record<string, unknown>) {
   };
 }
 
+type Attachment = { "@odata.type"?: string; id: string; name?: string; contentType?: string | null; size?: number; isInline?: boolean };
+/** fileAttachment (a file), itemAttachment (a mail, event or contact), or referenceAttachment (a link to a cloud file). */
+const attachmentKind = (a: Attachment) => (a["@odata.type"] ?? "").replace("#microsoft.graph.", "");
+
+/** The name an attachment is saved under: without what OneDrive refuses in names; an attached mail, event or contact has no extension of its own. */
+function attachmentName(a: Attachment, data: Buffer): string {
+  const name = (a.name ?? "").replace(/["*:<>?/\\|\x00-\x1f]/g, "-").replace(/^\s+|[\s.]+$/g, "").slice(0, 200) || "attachment";
+  if (attachmentKind(a) !== "itemAttachment") return name;
+  const head = data.subarray(0, 100).toString("utf8");
+  const ext = head.includes("BEGIN:VCALENDAR") ? ".ics" : head.includes("BEGIN:VCARD") ? ".vcf" : ".eml";
+  return name.toLowerCase().endsWith(ext) ? name : `${name}${ext}`;
+}
+
 const when = z.object({ dateTime: z.string().describe("Local time, e.g. 2026-12-22T09:30:00"), timeZone: z.string().describe("IANA or Windows time zone, e.g. Europe/Vienna") });
 
 /** The tools, for one person's token. */
@@ -186,7 +201,7 @@ function server(graph: Graph): McpServer {
       })(),
   );
 
-  s.registerTool("get_message", { title: "Read a message", description: "One Outlook message in full, as plain text. Its conversationId finds the rest of the thread with get_thread.", inputSchema: { id: z.string().min(1).max(500) }, annotations: read }, ({ id }) =>
+  s.registerTool("get_message", { title: "Read a message", description: "One Outlook message in full, as plain text. Its conversationId finds the rest of the thread with get_thread; attachments: true means list_attachments shows its files.", inputSchema: { id: z.string().min(1).max(500) }, annotations: read }, ({ id }) =>
     run(async () => mail(await graph.call("GET", `/me/messages/${encodeURIComponent(id)}?$select=${SELECT_MAIL},body`, undefined, { prefer: 'outlook.body-content-type="text"' })))(),
   );
 
@@ -367,6 +382,11 @@ function server(graph: Graph): McpServer {
   /** An item by its id, in the person's OneDrive or in another drive (a SharePoint library, a shared folder). */
   const at = (id: string, driveId?: string) => (driveId ? `/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(id)}` : `/me/drive/items/${encodeURIComponent(id)}`);
   const drivePath = (path: string) => path.split("/").filter(Boolean).map(encodeURIComponent).join("/");
+  /** Where a file's bytes go: a folder by its id, or a path in the person's OneDrive. A file already there is kept unless replace is asked for. */
+  const uploadTo = (name: string, to: { path?: string; folderId?: string; driveId?: string; replace?: boolean }) => {
+    const where = to.folderId ? `${at(to.folderId, to.driveId)}:/${encodeURIComponent(name)}:` : `/me/drive/root:/${[drivePath(to.path ?? ""), encodeURIComponent(name)].filter(Boolean).join("/")}:`;
+    return `${where}/content?@microsoft.graph.conflictBehavior=${to.replace ? "replace" : "rename"}`;
+  };
 
   s.registerTool(
     "search_files",
@@ -414,8 +434,54 @@ function server(graph: Graph): McpServer {
         if ((text === undefined) === (base64 === undefined)) throw new GraphFailure(400, "Give the file as text or as base64, one of them.");
         const body = text !== undefined ? Buffer.from(text, "utf8") : Buffer.from(base64!, "base64");
         if (body.length > 4 * 1024 * 1024) throw new GraphFailure(400, "Files over 4 MB can't be saved this way.");
-        const where = folderId ? `${at(folderId, driveId)}:/${encodeURIComponent(name)}:` : `/me/drive/root:/${[drivePath(path ?? ""), encodeURIComponent(name)].filter(Boolean).join("/")}:`;
-        const saved = await graph.put(`${where}/content?@microsoft.graph.conflictBehavior=${replace ? "replace" : "rename"}`, body, text !== undefined ? "text/plain" : "application/octet-stream");
+        const saved = await graph.put(uploadTo(name, { path, folderId, driveId, replace }), body, text !== undefined ? "text/plain" : "application/octet-stream");
+        return item(saved as unknown as DriveItem);
+      })(),
+  );
+
+  s.registerTool(
+    "list_attachments",
+    { title: "A message's attachments", description: "The files attached to an Outlook message: names, types, sizes, and the ids save_attachment takes. inline: true is a picture in the text, such as a signature's logo.", inputSchema: { messageId: z.string().min(1).max(500) }, annotations: read },
+    ({ messageId }) =>
+      run(async () => {
+        const out = await graph.call<{ value: Attachment[] }>("GET", `/me/messages/${encodeURIComponent(messageId)}/attachments?$select=id,name,contentType,size,isInline`);
+        return out.value.map((a) => ({
+          id: a.id,
+          name: a.name,
+          ...(a.contentType ? { type: a.contentType } : {}),
+          size: a.size,
+          ...(a.isInline ? { inline: true } : {}),
+          ...(attachmentKind(a) === "itemAttachment" ? { note: "An attached mail, event or contact." } : {}),
+          ...(attachmentKind(a) === "referenceAttachment" ? { note: "A link to a cloud file, not a file: search_files may find it." } : {}),
+        }));
+      })(),
+  );
+
+  s.registerTool(
+    "save_attachment",
+    {
+      title: "Save an attachment to OneDrive",
+      description: "Copies one attachment of an Outlook message (ids from list_attachments) as it is, up to 50 MB, to a path in the user's OneDrive, or to a folder by its id (with driveId for SharePoint or a shared folder). To read a PDF, Word or Excel attachment, save it and open it with get_file. An existing file of that name is kept, and the new one gets a new name; replace: true overwrites it instead (only when the user asked for that).",
+      inputSchema: {
+        messageId: z.string().min(1).max(500),
+        attachmentId: z.string().min(1).max(1000),
+        name: z.string().min(1).max(255).optional().describe("Another file name, with its extension; the attachment's own when left out"),
+        path: z.string().max(1000).optional().describe("Folder path in OneDrive, e.g. Documents/Offers; the root when left out"),
+        folderId: z.string().max(500).optional(),
+        driveId: z.string().max(500).optional(),
+        replace: z.boolean().optional(),
+      },
+      annotations: write,
+    },
+    ({ messageId, attachmentId, name, path, folderId, driveId, replace }) =>
+      run(async () => {
+        if (driveId && !folderId) throw new GraphFailure(400, "driveId goes with folderId: the folder in that drive to save to.");
+        const from = `/me/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`;
+        const a = await graph.call<Attachment>("GET", `${from}?$select=id,name,contentType,size,isInline`);
+        if (attachmentKind(a) === "referenceAttachment") throw new GraphFailure(400, "This attachment is a link to a cloud file, not a file: search_files may find it.");
+        const got = await graph.bytes(`${from}/$value`, ATTACHMENT_MAX);
+        if (!got) throw new GraphFailure(400, "Attachments over 50 MB can't be saved this way.");
+        const saved = await graph.put(uploadTo(name ?? attachmentName(a, got.data), { path, folderId, driveId, replace }), got.data, "application/octet-stream");
         return item(saved as unknown as DriveItem);
       })(),
   );

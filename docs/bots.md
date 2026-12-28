@@ -1636,7 +1636,8 @@ a bot's run ──▶ POST /v1/bot/mcp/:id (its run token) ──▶ the gateway
   reply_draft, send_draft, list_folders, create_folder, move_messages, update_message, list_events,
   free_busy, create_event, update_event, cancel_event, and for files (OneDrive, and SharePoint files
   the person can open) search_files, list_files, get_file (text inline, other files as a download
-  link), upload_file (up to 4 MB; keeps an existing file and saves under a new name unless asked to replace) and create_drive_folder; the catalogue calls it "Microsoft 365",
+  link), upload_file (up to 4 MB; keeps an existing file and saves under a new name unless asked to replace), list_attachments and
+  save_attachment (copies a mail's attachment, up to 50 MB, to OneDrive or SharePoint without its bytes passing through the bot) and create_drive_folder; the catalogue calls it "Microsoft 365",
   its id stays `outlook`. A connection's tools are kept with it and
   asked for again on its first use after the gateway starts (a deploy can bring new ones) and
   once a day; when the service doesn't answer, the kept ones are used and it's asked again after
