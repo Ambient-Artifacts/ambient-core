@@ -24,6 +24,8 @@ export interface HealthDeps {
   unit?: (name: string) => Promise<{ result: string; lastRunAt: number | null } | null>;
   /** A team server's health token (TeamLink, purpose "health"): only with it does /health say more than "ok". */
   teamToken?: (team: { id: string; slug: string }) => Promise<string>;
+  /** Has a deleted team's server erase its data (TeamLink.erase), for one that couldn't when the team was deleted. */
+  eraseTeam?: (team: { id: string; slug: string; serverUrl: string }) => Promise<boolean>;
   /** New teams take a server from the pool (BRAIN_TEAM_POOL=true): an empty pool is then a problem. */
   poolInUse?: boolean;
 }
@@ -107,6 +109,19 @@ export async function checkHealth(d: HealthDeps): Promise<{ problems: Problem[];
     }
   }
   summary.push(`pool: ${pool.length} free server(s)`);
+
+  // Servers whose team was deleted: erased here if that didn't work then, and taken down by us
+  // (their backups and their bots' folders go with the machine).
+  for (const s of await d.control.q(api.teams.retiredServers, {})) {
+    let why = "";
+    const erased = s.erased || (await d.eraseTeam?.({ id: String(s.teamId), slug: s.serverId, serverUrl: s.url }).catch((err: Error) => void (why = `: ${err.message}`))) === true;
+    if (erased && !s.erased) await d.control.m(api.teams.serverErased, { teamId: s.teamId, now });
+    problems.push(
+      erased
+        ? { key: `retired:${s.serverId}`, text: `Server ${s.serverId} served a team that was deleted, and is erased. Take it down with its backups (ops/README.md, "A deleted team's server").` }
+        : { key: `retired:${s.serverId}:data`, text: `Server ${s.serverId} still holds a deleted team's data${why}. Trying again at the next check.` },
+    );
+  }
 
   const runs = await d.control.q(api.work.recent, { limit: 200 });
   const failed = runs.filter((r) => r.lastStatus === "failed" && now - r.lastRunAt < 24 * HOUR);

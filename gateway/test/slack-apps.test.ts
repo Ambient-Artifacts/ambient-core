@@ -3,6 +3,7 @@
 // manifest and installed with one Allow, an @mention starting a run whose answer goes back to the
 // Slack thread, and the bot's token in its runs.
 import { createHmac } from "node:crypto";
+import { readdirSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -1562,9 +1563,13 @@ describe("deleting the account", () => {
     await fetch(`${s.origin}/v1/slack/installed?code=good-code&state=${encodeURIComponent(state)}`, { redirect: "manual" });
     expect((await call("GET", "/v1/app/slack/ambient")).json).toMatchObject({ app: { installed: true } });
     const from = calls.length;
-    expect((await call("DELETE", "/v1/app/me", {})).json).toMatchObject({ deleted: true, unfinished: [] });
+    const del = await call("DELETE", "/v1/app/me", {});
+    expect(del.json).toMatchObject({ deleted: true, unfinished: [] });
     const ended = calls.slice(from);
     expect(ended.filter((c) => c.method === "auth.revoke").map((c) => c.auth)).toContain("Bearer xoxb-chatty");
+    // They were alone in Acme: the team went too, wiki and all.
+    expect(del.json.teams).toEqual([{ slug: "acme", outcome: "canceled" }]);
+    expect(readdirSync(s.dataDir)).toEqual([]);
     expect(ended.filter((c) => c.method === "apps.manifest.delete").map((c) => c.args.app_id)).toContain("A1");
   });
 });

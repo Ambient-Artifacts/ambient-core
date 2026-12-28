@@ -56,6 +56,18 @@ if (!cfg.teamId) {
     deliverer,
     graphTokens,
     graphFor: makeGraph,
+    // On a team's own computer the files are its people's: they stay when the team is deleted.
+    ...(!cfg.onComputer
+      ? {
+          erase: {
+            dataDir: cfg.dataDir,
+            onErased: () => {
+              console.log(`[team] erased the deleted team ${cfg.teamId}; restarting`);
+              setTimeout(() => process.exit(0), 300);
+            },
+          },
+        }
+      : {}),
     // A person's own brain: their sync and pages, for them only (docs/design/personal-brain.md).
     ...(cfg.personalOwner ? { personal: { owner: cfg.personalOwner, brain: new PersonalBrain(wiki, join(cfg.dataDir, "personal.db")) } } : {}),
   });

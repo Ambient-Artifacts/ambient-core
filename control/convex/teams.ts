@@ -444,6 +444,48 @@ export const registerServer = internalMutation({
   },
 });
 
+/** The hosted server of a team that's being deleted, on record so it's erased and taken down even if it's off now. */
+export async function noteServer(ctx: MutationCtx, team: Doc<"teams">): Promise<void> {
+  if (!team.serverUrl || team.serverUrl.startsWith("computer://")) return;
+  const known = await ctx.db.query("teamServers").filter((q) => q.eq(q.field("teamId"), team._id)).first();
+  // One set up by hand was never in the pool.
+  if (!known) await ctx.db.insert("teamServers", { serverId: `team-${team._id}`, url: team.serverUrl, status: "claimed", teamId: team._id, createdAt: Date.now() });
+}
+
+/** Servers whose team is deleted (the health check erases those that weren't yet, and says to take them down). They never go back to the pool. */
+export const retiredServers = query({
+  args: { ...secretArg },
+  handler: async (ctx, { secret }) => {
+    assertService(secret);
+    const out: { serverId: string; url: string; teamId: Id<"teams">; erased: boolean }[] = [];
+    for (const s of await ctx.db.query("teamServers").withIndex("by_status", (q) => q.eq("status", "claimed")).collect()) {
+      if (s.teamId && !(await ctx.db.get(s.teamId))) out.push({ serverId: s.serverId, url: s.url, teamId: s.teamId, erased: s.erasedAt !== undefined });
+    }
+    return out;
+  },
+});
+
+/** A deleted team's server erased its data. */
+export const serverErased = mutation({
+  args: { ...secretArg, teamId: v.id("teams"), now: v.number() },
+  handler: async (ctx, { secret, teamId, now }) => {
+    assertService(secret);
+    const s = await ctx.db.query("teamServers").filter((q) => q.eq(q.field("teamId"), teamId)).first();
+    if (s) await ctx.db.patch(s._id, { erasedAt: now });
+  },
+});
+
+/** Forget a server that was taken down (staff). Only one whose team is gone and that was erased. */
+export const removeServer = internalMutation({
+  args: { serverId: v.string() },
+  handler: async (ctx, { serverId }) => {
+    const s = await ctx.db.query("teamServers").withIndex("by_server", (q) => q.eq("serverId", serverId)).unique();
+    if (!s) throw new ConvexError(`no server ${serverId}`);
+    if (!s.teamId || (await ctx.db.get(s.teamId)) || !s.erasedAt) throw new ConvexError(`server ${serverId} isn't an erased server of a deleted team`);
+    await ctx.db.delete(s._id);
+  },
+});
+
 /** Free servers left in the pool (the health check pings them and warns when none are left). */
 export const freeServers = query({
   args: { ...secretArg },

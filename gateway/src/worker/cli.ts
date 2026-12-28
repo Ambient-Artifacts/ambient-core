@@ -153,6 +153,7 @@ if (cmd === "personal") {
     now,
     unit: systemdUnit,
     teamToken: (team) => new TeamLink(config.origin, config.signingKeys[0]!, teamFetch()).token(team, "health"),
+    eraseTeam: (team) => new TeamLink(config.origin, config.signingKeys[0]!, teamFetch()).erase(team),
     // A team on its own computer is checked through the gateway's relay (relay.ts).
     fetchImpl: teamFetch(),
     poolInUse: process.env.BRAIN_TEAM_POOL === "true",

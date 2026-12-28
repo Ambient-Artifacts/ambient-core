@@ -39,9 +39,10 @@ export const ACCOUNT_DATA: Record<TableNames, "deleted" | { stays: string }> = {
   records: "deleted",
   routineSecrets: "deleted",
   oauth: "deleted",
+  // A team's rows stay while someone else is in it; a team nobody else is in goes with the account.
   revisions: { stays: "Counts a team's changes; nothing of a person's." },
-  teams: { stays: "The team's: it passes to another member, or is canceled." },
-  teamServers: { stays: "The team's." },
+  teams: { stays: "The team's: it passes to another member." },
+  teamServers: { stays: "Which server to erase and take down; nothing of a person's or a team's." },
   teamKeys: { stays: "The team's." },
   invites: { stays: "The team's; it stops working once its maker is gone." },
   removals: { stays: "Keeps the person's page in the team's wiki from going to someone else who joins." },
@@ -58,4 +59,14 @@ export async function accountGone(ctx: Pick<QueryCtx, "db">, uid: string): Promi
 /** For what a run or an answer still going writes after its person deleted the account. */
 export async function assertAccount(ctx: Pick<QueryCtx, "db">, uid: string): Promise<void> {
   if (await accountGone(ctx, uid)) throw new Error("this account is deleted");
+}
+
+/** The same for what's kept for a person or a team: a team goes with its last member's account. */
+export async function assertOwner(ctx: Pick<QueryCtx, "db">, ownerKind: "user" | "team", ownerId: string): Promise<void> {
+  if (ownerKind === "user") return assertAccount(ctx, ownerId);
+  // Lookup rows are kept under made-up owners ("_imessage"): no team's.
+  const id = ctx.db.normalizeId("teams", ownerId);
+  if (!id) return;
+  const team = await ctx.db.get(id);
+  if (!team || team.deletingAt !== undefined) throw new Error("this team is deleted");
 }

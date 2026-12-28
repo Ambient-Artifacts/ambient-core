@@ -110,7 +110,7 @@ export const registerServer = mutation({
     if (existing) {
       if (existing.url !== clean) {
         await ctx.db.patch(existing._id, { url: clean });
-        if (existing.teamId) await ctx.db.patch(existing.teamId, { serverUrl: clean });
+        if (existing.teamId && (await ctx.db.get(existing.teamId))) await ctx.db.patch(existing.teamId, { serverUrl: clean });
       }
       return { created: false, status: existing.status };
     }

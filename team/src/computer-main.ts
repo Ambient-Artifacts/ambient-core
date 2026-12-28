@@ -4,6 +4,7 @@
 //   node ambient-team.mjs serve        the team server, on 127.0.0.1 only (ambient-team.service)
 //   node ambient-team.mjs consolidate  the nightly upkeep, with the computer's Claude (ambient-team-upkeep.timer)
 //   node ambient-team.mjs version
+process.env.BRAIN_ON_COMPUTER = "1";
 const cmd = process.argv[2];
 if (cmd === "serve") await import("./server.ts");
 else if (cmd === "consolidate") await import("./cli.ts");

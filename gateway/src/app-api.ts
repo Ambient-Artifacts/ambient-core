@@ -287,7 +287,7 @@ export function appApiRouter(d: AppApiDeps): Router {
   });
 
   // Delete the account and everything of it: tokens stop working at once, owned teams pass to the
-  // longest-standing admin or member (a team with nobody else is canceled), personal pages,
+  // longest-standing admin or member (a team with nobody else is deleted too), personal pages,
   // keys, the voice fingerprint, repos, sessions, routines, secrets and AI-app connections are
   // deleted, and Apple's token is revoked when the app sent a fresh authorization code (App Store
   // 5.1.1(v)). Access to other services is ended first (account-goodbye.ts); `unfinished` names
@@ -299,7 +299,17 @@ export function appApiRouter(d: AppApiDeps): Router {
       return;
     }
     const uid = uidOf(res);
-    const [apple, unfinished] = await Promise.all([d.appleRevoke(body.data.authorizationCode), endOutsideAccess(d.folders, uid)]);
+    const own = await d.control.m(api.users.closeOwnTeams, { uid: uid as never });
+    const ownTeams = own.map((t) => ({
+      id: String(t.id),
+      slug: t.slug,
+      erase: async () => {
+        const erased = await d.teams.erase({ ...t, id: String(t.id) });
+        if (erased) await d.control.m(api.teams.serverErased, { teamId: t.id, now: Date.now() });
+        return erased;
+      },
+    }));
+    const [apple, unfinished] = await Promise.all([d.appleRevoke(body.data.authorizationCode), endOutsideAccess(d.folders, uid, ownTeams)]);
     const begun = await d.control.m(api.users.beginDeletion, { uid: uid as never, now: Date.now() });
     d.directory.invalidate(uid);
     if (!begun.ok) {

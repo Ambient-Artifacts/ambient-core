@@ -5,7 +5,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { api, internal } from "@brain/control/api";
 import { ACCOUNT_DATA } from "../../control/convex/lib/account.js";
 import schema from "../../control/convex/schema.js";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { endOutsideAccess } from "../src/account-goodbye.ts";
+import { TeamLink } from "../src/teams.ts";
+import { checkHealth } from "../src/worker/health.ts";
 import { appCall, signIn, startStack, type AppSession, type Stack } from "./helpers.ts";
 
 let s: Stack;
@@ -127,7 +131,158 @@ describe("deleting an account", () => {
   });
 });
 
+/** A team only `uid` is in, with a row in every table that can hold a team's, and someone who left it. */
+async function fillTeam(uid: string, slug: string, serverUrl?: string) {
+  return s.t.run(async (ctx) => {
+    const db = ctx.db as unknown as { insert: (table: string, row: Record<string, unknown>) => Promise<string> };
+    const at = Date.now();
+    const sealed = { iv: "iv", ct: "ct" };
+    const files = [await ctx.storage.store(new Blob(["sealed"])), await ctx.storage.store(new Blob(["sealed"]))];
+    const team = await db.insert("teams", { slug, name: "Solo", status: "active", ...(serverUrl ? { serverUrl } : {}), createdAt: at });
+    const mine = { ownerKind: "team", ownerId: team };
+    await db.insert("members", { teamId: team, userId: uid, role: "owner", peopleSlug: "people/solo", joinedAt: at });
+    await db.insert("teamKeys", { teamId: team, masterKeyId: "m", wrapped: "w", createdAt: at });
+    await db.insert("revisions", { key: `team:${team}`, rev: 3, updatedAt: at });
+    await db.insert("invites", { teamId: team, codeHash: `i-${team}`, role: "member", usesLeft: 5, expiresAt: at + 3_600_000, createdAt: at, createdBy: uid });
+    const left = await db.insert("users", { name: "Lena Left", personalSeq: 0, createdAt: at });
+    await db.insert("removals", { teamId: team, userId: left, at, peopleSlug: "people/lena" });
+    const host = await db.insert("routineHosts", { teamId: team, name: "Team server", tokenHash: `t-${team}`, createdAt: at });
+    const loop = { promptIv: "iv", promptCt: "ct", schedule: { every: "day", time: "09:00", timezone: "Europe/Vienna" }, enabled: true, source: "app", createdAt: at, updatedAt: at };
+    const bot = await db.insert("routines", { userId: left, teamId: team, name: "Team bot", hostId: host, ...loop });
+    // Lena's own bot ran on the team's computer: hers, and it stays.
+    const hers = await db.insert("routines", { userId: left, name: "Her bot", hostId: host, ...loop });
+    const run = await db.insert("routineRuns", { routineId: bot, userId: left, hostId: host, trigger: "manual", status: "succeeded", startedAt: at });
+    // More than a batch of messages.
+    for (let i = 0; i < 230; i++) await db.insert("botMessages", { routineId: bot, teamId: team, role: "bot", kind: "question", ...sealed, runId: run, createdAt: at + i });
+    await db.insert("botWakes", { routineId: bot, teamId: team, at, ...sealed, status: "pending", createdAt: at });
+    await db.insert("botReads", { routineId: bot, userId: left, at });
+    await db.insert("githubApps", { key: `own-${team}`, role: "bot", slug: "x", appId: "1", name: "X", account: "x", hookId: `k-${team}`, routineId: bot, keyIv: "iv", keyCt: "ct", secretIv: "iv", secretCt: "ct", createdAt: at });
+    await db.insert("approvals", { hostId: host, uid: left, ...sealed, status: "pending", createdAt: at, expiresAt: at });
+    await db.insert("attachments", { teamId: team, routineId: bot, storageId: files[0], iv: "iv", metaIv: "iv", metaCt: "ct", size: 6, createdAt: at });
+    await db.insert("sessionBackups", { ...mine, lane: "main", session: "s", storageId: files[1], iv: "iv", size: 6, updatedAt: at });
+    await db.insert("turns", { kind: "amb", ...mine, ...sealed, attempts: 0, createdAt: at });
+    for (let i = 0; i < 60; i++) await db.insert("records", { ...mine, kind: "folder", key: `f${i}`, version: 1, latest: true, ...sealed, size: 2, byKind: "bot", createdAt: at });
+    await db.insert("routineSecrets", { teamId: team, name: "GH_TOKEN", valueIv: "iv", valueCt: "ct", updatedBy: uid, updatedAt: at });
+    return { team, bot, host, hers, files, left };
+  });
+}
+
+const base = () => ({ secret: process.env.BRAIN_SERVICE_SECRET!, now: Date.now() });
+
+/** Stands in for a hosted team server; `up` false: it answers 500. */
+async function hosted() {
+  const calls: string[] = [];
+  const state = { up: true, erased: false };
+  const server: Server = createServer((req, res) => {
+    calls.push(`${req.method} ${req.url}`);
+    if (!state.up) return void res.writeHead(500).end();
+    if (req.method === "DELETE" && !state.erased) {
+      state.erased = true;
+      return void res.writeHead(204).end();
+    }
+    if (req.url === "/health") return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(state.erased ? { status: "ok", claimed: false } : { status: "ok" }));
+    res.writeHead(404).end();
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, calls, state, close: () => server.close() };
+}
+
+describe("a team nobody else is in", () => {
+  it("goes with the account: every row, its files, its server's data", async () => {
+    const who = await signIn(s, "apple-solo", "Sola Solo");
+    const srv = await hosted();
+    const t = await fillTeam(who.user.uid, "solo-gone", srv.url);
+    const before = Object.keys(await rowsOf(t.team, [t.bot])).sort();
+    // Every table whose rows can be a team's, so a new one is noticed here.
+    const canHoldTeams = TABLES.filter((table) => /"(teamId|ownerKind)"/.test(JSON.stringify((schema.tables[table] as unknown as { validator: { fields: object } }).validator.fields, (_k, v) => v)) || ["revisions", "teams", "botReads", "githubApps", "routineRuns"].includes(table));
+    expect(canHoldTeams.filter((table) => !before.includes(table)).sort()).toEqual(["pats", "sessionNotes", "teamServers"]);
+
+    const del = await appCall(s, who.access_token, "DELETE", "/v1/app/me", {});
+    expect(del.json).toMatchObject({ deleted: true, unfinished: [], teams: [{ slug: "solo-gone", outcome: "canceled" }] });
+    expect(srv.calls).toEqual(["DELETE /v1/team"]);
+
+    // Only the note of which machine to take down; Lena's own bot lives on, without that computer.
+    expect(Object.keys(await rowsOf(t.team, [t.bot, t.host]))).toEqual(["teamServers"]);
+    expect(await stored(t.files)).toBe(0);
+    expect(await s.t.run(async (ctx) => (await ctx.db.get(t.hers as never)) as { name: string; hostId?: string } | null)).toMatchObject({ name: "Her bot" });
+    expect(await s.t.query(api.teams.retiredServers, { secret: base().secret })).toMatchObject([{ teamId: t.team, erased: true }]);
+
+    // Nothing written late is kept, and the machine isn't given to a new team.
+    const mine = { ownerKind: "team" as const, ownerId: t.team };
+    await expect(s.t.mutation(api.records.put, { ...base(), ...mine, kind: "folder", key: "memory.md", iv: "iv", ct: "ct", size: 2, byKind: "bot", keep: 1 })).rejects.toThrow("deleted");
+    await expect(s.t.mutation(api.turns.enqueue, { ...base(), ...mine, kind: "amb", iv: "iv", ct: "ct" })).rejects.toThrow("deleted");
+    expect((await s.t.query(api.teams.freeServers, { secret: base().secret })).map((f) => f.url)).not.toContain(srv.url);
+
+    // Once it's taken down, staff forget it.
+    const { serverId } = (await s.t.query(api.teams.retiredServers, { secret: base().secret }))[0]!;
+    await s.t.mutation(internal.teams.removeServer, { serverId });
+    expect(await rowsOf(t.team, [t.bot, t.host])).toEqual({});
+    srv.close();
+  });
+
+  it("is deleted when its server is off; the health check has it erased later", async () => {
+    const who = await signIn(s, "apple-solo-off", "Otto Off");
+    const srv = await hosted();
+    srv.state.up = false;
+    const t = await fillTeam(who.user.uid, "solo-off", srv.url);
+    const del = await appCall(s, who.access_token, "DELETE", "/v1/app/me", {});
+    expect(del.json).toMatchObject({ deleted: true, unfinished: ["team:server"] });
+    expect(Object.keys(await rowsOf(t.team, [t.bot]))).toEqual(["teamServers"]);
+
+    const link = new TeamLink(s.origin, s.config.signingKeys[0]!);
+    const check = async () => (await checkHealth({ control: s.control, gatewayUrl: s.origin, eraseTeam: (team) => link.erase(team) })).problems.filter((p) => p.key.startsWith("retired:")).map((p) => p.key);
+    const id = `retired:team-${t.team}`;
+    expect(await check()).toEqual([`${id}:data`]);
+    // Erased, but the answer got lost: its health says it's empty.
+    srv.state.up = true;
+    srv.state.erased = true;
+    expect(await check()).toEqual([id]);
+    const asked = srv.calls.length;
+    expect(await check()).toEqual([id]);
+    expect(srv.calls.length).toBe(asked);
+    srv.close();
+  });
+
+  it("can't be joined once it's closing, and a team with someone else in it is never touched", async () => {
+    const who = await signIn(s, "apple-solo-join", "Jana Join");
+    const late = await signIn(s, "apple-solo-joiner", "Joe Joiner");
+    const own = await fillTeam(who.user.uid, "solo-join");
+    const srv = await hosted();
+    const shared = await fillTeam(who.user.uid, "shared", srv.url);
+    const invite = (team: string) => s.t.mutation(api.teams.joinWithInvite, { ...base(), uid: late.user.uid as never, codeHash: `i-${team}`, peopleSlug: "people/joe" });
+    expect((await invite(shared.team)).ok).toBe(true);
+
+    expect((await s.t.mutation(api.users.closeOwnTeams, { secret: base().secret, uid: who.user.uid as never })).map((t) => t.slug)).toEqual(["solo-join"]);
+    expect(await invite(own.team)).toMatchObject({ ok: false, error: "team_unavailable" });
+
+    const before = await rowsOf(shared.team, [shared.bot]);
+    const del = await appCall(s, who.access_token, "DELETE", "/v1/app/me", {});
+    expect(del.json.teams).toEqual(expect.arrayContaining([{ slug: "solo-join", outcome: "canceled" }, { slug: "shared", outcome: "handed_over" }]));
+    expect(await rowsOf(own.team, [own.bot])).toEqual({});
+    const after = await rowsOf(shared.team, [shared.bot]);
+    for (const table of ["botMessages", "records", "teamKeys", "sessionBackups", "routines", "routineSecrets"]) expect(after[table]).toEqual(before[table]);
+    expect(await stored(shared.files)).toBe(2);
+    expect(srv.calls).toEqual([]);
+    srv.close();
+  });
+
+  it("on its own computer: the files there stay, nobody asks for them to be erased", async () => {
+    const asked: string[] = [];
+    const link = new TeamLink(s.origin, s.config.signingKeys[0]!, async (url) => (asked.push(String(url)), new Response(null, { status: 204 })));
+    expect(await link.erase({ id: "t1", slug: "x", serverUrl: "computer://h1" })).toBe(true);
+    expect(asked).toEqual([]);
+  });
+});
+
 describe("ending access elsewhere", () => {
+  it("ends a team's connections too, named as the team's", async () => {
+    const left: unknown[] = [];
+    const leave = async (o: unknown) => (left.push(o), true);
+    const folders = { mcp: { leave }, slack: { leave: async (o: { kind: string }) => o.kind === "user" } };
+    expect(await endOutsideAccess(folders as never, "u1", [{ id: "t1", slug: "x", erase: async () => false }])).toEqual(["team:slack", "team:server"]);
+    expect(left).toEqual([{ kind: "user", uid: "u1" }, { kind: "team", teamId: "t1" }]);
+  });
+
   it("names what failed or didn't answer in time, and doesn't wait for it", async () => {
     const folders = {
       imessage: { disconnect: async () => true },
@@ -136,7 +291,7 @@ describe("ending access elsewhere", () => {
       slack: { leave: async () => Promise.reject(new Error("unreachable")) },
     };
     const from = Date.now();
-    expect(await endOutsideAccess(folders as never, "u1", 50)).toEqual(["connections", "github", "slack"]);
+    expect(await endOutsideAccess(folders as never, "u1", [], 50)).toEqual(["connections", "github", "slack"]);
     expect(Date.now() - from).toBeLessThan(2_000);
     expect(await endOutsideAccess(undefined, "u1")).toEqual([]);
   });

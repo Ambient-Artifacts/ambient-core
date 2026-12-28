@@ -7,6 +7,7 @@
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server.js";
+import { assertOwner } from "./lib/account.js";
 import { assertService, secretArg } from "./lib/service.js";
 import { botSettings, modelChoice, routineSchedule, runStatus } from "./schema.js";
 import { emailVouched } from "./admin.js";
@@ -457,7 +458,7 @@ export const removeHost = mutation({
 });
 
 /** The personal bots on a computer that is going away, each to its owner's next computer (or none). */
-async function rehome(ctx: MutationCtx, hostId: Id<"routineHosts">, now: number) {
+export async function rehome(ctx: MutationCtx, hostId: Id<"routineHosts">, now: number) {
   const routines = await ctx.db.query("routines").withIndex("by_host", (q) => q.eq("hostId", hostId)).take(MAX_ROUTINES * 20);
   for (const r of routines) {
     if (r.teamId) continue;
@@ -636,6 +637,7 @@ export const putTeamKey = mutation({
     assertService(secret);
     const k = await ctx.db.query("teamKeys").withIndex("by_team", (q) => q.eq("teamId", teamId)).first();
     if (k) return { masterKeyId: k.masterKeyId, wrapped: k.wrapped };
+    await assertOwner(ctx, "team", teamId);
     await ctx.db.insert("teamKeys", { teamId, masterKeyId, wrapped, createdAt: now });
     return { masterKeyId, wrapped };
   },

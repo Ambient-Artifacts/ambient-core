@@ -213,6 +213,8 @@ export default defineSchema({
      * app. The gateway gets tokens for this tenant only and hands them to this team's server.
      */
     microsoftTenantId: v.optional(v.string()),
+    /** Its last member deleted their account: its rows are going (users.purgeBatch), nothing new is kept. */
+    deletingAt: v.optional(v.number()),
     createdAt: v.number(),
   }).index("by_slug", ["slug"]),
 
@@ -270,7 +272,10 @@ export default defineSchema({
     serverId: v.string(),
     url: v.string(),
     status: v.union(v.literal("free"), v.literal("claimed")),
+    /** Stays after the team is deleted, until the server is erased and taken down (teams.retiredServers). */
     teamId: v.optional(v.id("teams")),
+    /** When it erased a deleted team's data. */
+    erasedAt: v.optional(v.number()),
     createdAt: v.number(),
   })
     .index("by_status", ["status", "createdAt"])
