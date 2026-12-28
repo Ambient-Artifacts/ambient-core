@@ -1661,9 +1661,7 @@ function registerLearningTools(
           if ((f.teamId ?? null) !== (owner.kind === "team" ? owner.teamId : null)) return error(owner.kind === "team" ? "That bot isn't the team's." : "That's a team's bot: give it one of the team's connections (pass team).");
           const c = await mcp.grant(owner, connection as string, { routineId: f.routineId }, on as boolean, act);
           const acting = !c.acts ? "" : c.acts.includes(f.routineId) ? " It may send as the user, and asks them before each message." : " It can read, not send as the user (act: true allows that).";
-          // What it can read here is the user's alone, and in Slack and Teams everyone can ask a bot unless its owner said otherwise.
-          const open = on && c.personal && folders.askers && (await folders.askers.get(f.owner, f.routineId)).mode === "everyone" ? ` Tell the user: if ${f.name} is in Slack or Teams, everyone in the company can ask it, so also about what it reads here. who_can_ask_bot with mode selected and no people limits it to them; offer that.` : "";
-          return result(on ? `${f.name} has ${c.name} from its next run.${acting}${open}` : `${f.name} doesn't have ${c.name} anymore.`, { connection: c });
+          return result(on ? `${f.name} has ${c.name} from its next run.${acting}` : `${f.name} doesn't have ${c.name} anymore.`, { connection: c });
         }),
     );
   }

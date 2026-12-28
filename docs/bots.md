@@ -1689,9 +1689,8 @@ a bot's run ──▶ POST /v1/bot/mcp/:id (its run token) ──▶ the gateway
     thread with those names and the whole text: Send / Don't send. Only a plain yes sends it;
     "yes, but shorter" doesn't, and the bot is told what was said. There's no "for this run". No answer in 10 minutes, or the
     permission taken away meanwhile: nothing is sent.
-  - **A person's only** (`personal: true`): a team can't add it. Whoever can ask such a bot could
-    learn what's in the person's chats, so giving it to a bot that everyone can ask says so and
-    offers to limit who can ("Who can ask a bot").
+  - **A person's only** (`personal: true`): a team can't add it. Nobody
+    else can ask a person's own bot ("Who can ask it"), so what it reads stays with them.
 - **Clients with a secret.** Most services take Ambient as a client without a secret. Where the
   sign-in server only takes clients with one (Figma, GitLab, Supabase), Ambient registers as such,
   and the secret the service gives stays sealed with the sign-in.

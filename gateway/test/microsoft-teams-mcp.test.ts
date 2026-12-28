@@ -233,13 +233,11 @@ describe("giving a bot one's Teams chats", () => {
     await expect(mcp.add(team, { name: "T", url: `${s.origin}${TEAMS_MCP_PATH}`, key: "k" })).rejects.toThrow("person's own");
   });
 
-  it("the person's AI gives it too, and hears who else could ask that bot", async () => {
+  it("the person's AI gives it too", async () => {
     const pat = String((await call("POST", "/v1/app/pats", { label: "Claude" })).json.token);
     const mcp = await mcpClient(`${s.origin}/mcp`, pat);
     const out = text(await mcp.callTool({ name: "grant_mcp_connection", arguments: { connection: id, bot: rosie, on: true, act: true } }));
     expect(out).toContain("asks them before each message");
-    expect(out).toContain("everyone in the company can ask it");
-    await mcp.callTool({ name: "who_can_ask_bot", arguments: { bot: rosie, mode: "selected" } });
     expect(text(await mcp.callTool({ name: "grant_mcp_connection", arguments: { connection: id, bot: rosie, on: true, act: false } }))).toBe("Rosie has Teams chats from its next run. It can read, not send as the user (act: true allows that).");
   });
 
