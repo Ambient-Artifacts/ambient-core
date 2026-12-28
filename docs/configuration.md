@@ -54,7 +54,7 @@ The gateway (`gateway/src/server.ts`) and its jobs (`gateway/src/worker/cli.ts`)
 | `BRAIN_SESSION_MODEL` | `claude-haiku-4-5` | Model for work-session notes. |
 | `BRAIN_CONSOLIDATE_MODEL` | `claude-haiku-4-5` | Model for personal upkeep and overviews. |
 | `BRAIN_ALERT_WEBHOOK` | none | Slack-compatible incoming webhook for health alerts. |
-| `BRAIN_OPS_TOKEN` | none | At least 32 characters. Opens `GET /v1/ops/status` to whoever sends it as a bearer token: the health check's open problems and the gateway's recent warnings and errors, with emails and keys masked. Read-only; for a bot that looks into alerts. `problems` is `null` where the gateway can't read `BRAIN_HEALTH_STATE` (in Docker the health job has its own container). It names teams and people, so treat it as private. |
+| `BRAIN_OPS_TOKEN` | none | At least 32 characters. Opens `GET /v1/ops/status` to whoever sends it as a bearer token: the health check's open problems and the gateway's recent warnings and errors, with emails and keys masked, and the Bots widget's pushes per day (`widgetPushes`, [bots.md](bots.md); `null` without APNs). Read-only; for a bot that looks into alerts. `problems` is `null` where the gateway can't read `BRAIN_HEALTH_STATE` (in Docker the health job has its own container). It names teams and people, so treat it as private. |
 | `BRAIN_HEALTH_STATE` | `/var/lib/brain-health/state.json` | Which problems are open, so each is posted once. |
 | `BRAIN_HEALTH_GATEWAY_URL` | `http://127.0.0.1:$PORT` | Where the health job finds the gateway. |
 | `BRAIN_HEALTH_DAILY_AT` | `08:25` | Docker only (`ops/docker/jobs.mjs`): the daily summary, in `TZ`. |
