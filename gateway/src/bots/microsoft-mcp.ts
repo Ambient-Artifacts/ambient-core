@@ -26,6 +26,8 @@ export const MICROSOFT_SCOPES = ["offline_access", "User.Read", "Mail.ReadWrite"
 const FILE_TEXT_MAX = 200_000;
 /** An attachment copied from a mail to OneDrive, at most: it's held in memory on the way (Graph takes up to 250 MB in one request). */
 const ATTACHMENT_MAX = 50 * 1024 * 1024;
+/** A file written into a tool call, at most: a model writes every byte of it. Others go through create_upload_link. */
+const UPLOAD_MAX = 1024 * 1024;
 const TEXT_TYPES = /^(text\/|application\/(json|xml|csv|x-yaml|yaml|javascript))/;
 const TEXT_MAX = 20_000;
 const SELECT_MAIL = "id,subject,from,toRecipients,ccRecipients,receivedDateTime,bodyPreview,conversationId,isRead,hasAttachments,webLink,parentFolderId,categories";
@@ -383,10 +385,13 @@ function server(graph: Graph): McpServer {
   const at = (id: string, driveId?: string) => (driveId ? `/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(id)}` : `/me/drive/items/${encodeURIComponent(id)}`);
   const drivePath = (path: string) => path.split("/").filter(Boolean).map(encodeURIComponent).join("/");
   /** Where a file's bytes go: a folder by its id, or a path in the person's OneDrive. A file already there is kept unless replace is asked for. */
-  const uploadTo = (name: string, to: { path?: string; folderId?: string; driveId?: string; replace?: boolean }) => {
-    const where = to.folderId ? `${at(to.folderId, to.driveId)}:/${encodeURIComponent(name)}:` : `/me/drive/root:/${[drivePath(to.path ?? ""), encodeURIComponent(name)].filter(Boolean).join("/")}:`;
-    return `${where}/content?@microsoft.graph.conflictBehavior=${to.replace ? "replace" : "rename"}`;
+  type Target = { path?: string; folderId?: string; driveId?: string; replace?: boolean };
+  const fileAt = (name: string, to: Target) => {
+    if (to.driveId && !to.folderId) throw new GraphFailure(400, "driveId goes with folderId: the folder in that drive to save to.");
+    return to.folderId ? `${at(to.folderId, to.driveId)}:/${encodeURIComponent(name)}:` : `/me/drive/root:/${[drivePath(to.path ?? ""), encodeURIComponent(name)].filter(Boolean).join("/")}:`;
   };
+  const conflict = (to: Target) => (to.replace ? "replace" : "rename");
+  const uploadTo = (name: string, to: Target) => `${fileAt(name, to)}/content?@microsoft.graph.conflictBehavior=${conflict(to)}`;
 
   s.registerTool(
     "search_files",
@@ -428,14 +433,43 @@ function server(graph: Graph): McpServer {
 
   s.registerTool(
     "upload_file",
-    { title: "Save a file", description: "Saves a file (up to 4 MB) at a path in the user's OneDrive, or in a folder by its id (with driveId for SharePoint). Text as is, or other files as base64. An existing file of that name is kept, and the new one gets a new name; replace: true overwrites it instead (only when the user asked for that).", inputSchema: { name: z.string().min(1).max(255), path: z.string().max(1000).optional().describe("Folder path in OneDrive, e.g. Documents/Offers; the root when left out"), folderId: z.string().max(500).optional(), driveId: z.string().max(500).optional(), text: z.string().max(4_000_000).optional(), base64: z.string().max(5_600_000).optional(), replace: z.boolean().optional() }, annotations: write },
+    { title: "Save a file", description: "Saves a small file (up to 1 MB) written into this call: a text, or a tiny file as base64. A file that exists on your computer (PDF, Word, Excel, images) goes through create_upload_link instead. Saves at a path in the user's OneDrive, or in a folder by its id (with driveId for SharePoint). An existing file of that name is kept, and the new one gets a new name; replace: true overwrites it instead (only when the user asked for that).", inputSchema: { name: z.string().min(1).max(255), path: z.string().max(1000).optional().describe("Folder path in OneDrive, e.g. Documents/Offers; the root when left out"), folderId: z.string().max(500).optional(), driveId: z.string().max(500).optional(), text: z.string().optional(), base64: z.string().optional(), replace: z.boolean().optional() }, annotations: write },
     ({ name, path, folderId, driveId, text, base64, replace }) =>
       run(async () => {
         if ((text === undefined) === (base64 === undefined)) throw new GraphFailure(400, "Give the file as text or as base64, one of them.");
         const body = text !== undefined ? Buffer.from(text, "utf8") : Buffer.from(base64!, "base64");
-        if (body.length > 4 * 1024 * 1024) throw new GraphFailure(400, "Files over 4 MB can't be saved this way.");
+        if (body.length > UPLOAD_MAX) throw new GraphFailure(400, "Files over 1 MB can't be saved this way: create_upload_link takes them from your computer.");
         const saved = await graph.put(uploadTo(name, { path, folderId, driveId, replace }), body, text !== undefined ? "text/plain" : "application/octet-stream");
         return item(saved as unknown as DriveItem);
+      })(),
+  );
+
+  s.registerTool(
+    "create_upload_link",
+    {
+      title: "Upload a file from your computer",
+      description: "A link to upload one file from your computer straight to the user's OneDrive (a folder path) or to a folder by its id (with driveId for SharePoint or a shared folder), with the command that does it. For any file that exists on your computer, whatever its size. The file is there once the upload answered with its id and name. Whoever has the link can upload that file until it runs out: use it only for the upload, never put it in a message or a file. An existing file of that name is kept, and the new one gets a new name; replace: true overwrites it instead (only when the user asked for that).",
+      inputSchema: {
+        name: z.string().min(1).max(255).describe("The file's name in OneDrive, with its extension"),
+        path: z.string().max(1000).optional().describe("Folder path in OneDrive, e.g. Documents/Offers; the root when left out"),
+        folderId: z.string().max(500).optional(),
+        driveId: z.string().max(500).optional(),
+        replace: z.boolean().optional(),
+      },
+      annotations: write,
+    },
+    ({ name, path, folderId, driveId, replace }) =>
+      run(async () => {
+        const to = { path, folderId, driveId, replace };
+        const session = await graph.call<{ uploadUrl: string; expirationDateTime?: string }>("POST", `${fileAt(name, to)}/createUploadSession`, { item: { "@microsoft.graph.conflictBehavior": conflict(to), name } });
+        // In single quotes for the shell; a quote in the link itself is closed, escaped and opened again.
+        const quoted = `'${session.uploadUrl.replace(/'/g, "'\\''")}'`;
+        return {
+          uploadUrl: session.uploadUrl,
+          expires: session.expirationDateTime,
+          command: `f='FILE'; n=$(wc -c < "$f"); curl -sS --fail-with-body -T "$f" -H "Content-Range: bytes 0-$((n-1))/$((n))" ${quoted}`,
+          note: "Put the file's path in place of FILE. No Authorization header: Microsoft refuses the upload with one. From 60 MB on, send it in parts, in order, each a multiple of 327680 bytes and under 60 MB, each with its own Content-Range; every part but the last answers 202. An empty file can't be uploaded this way: use upload_file.",
+        };
       })(),
   );
 
@@ -475,13 +509,14 @@ function server(graph: Graph): McpServer {
     },
     ({ messageId, attachmentId, name, path, folderId, driveId, replace }) =>
       run(async () => {
-        if (driveId && !folderId) throw new GraphFailure(400, "driveId goes with folderId: the folder in that drive to save to.");
+        const to = { path, folderId, driveId, replace };
+        fileAt("check", to); // Refuses a drive without a folder before anything is fetched.
         const from = `/me/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`;
         const a = await graph.call<Attachment>("GET", `${from}?$select=id,name,contentType,size,isInline`);
         if (attachmentKind(a) === "referenceAttachment") throw new GraphFailure(400, "This attachment is a link to a cloud file, not a file: search_files may find it.");
         const got = await graph.bytes(`${from}/$value`, ATTACHMENT_MAX);
         if (!got) throw new GraphFailure(400, "Attachments over 50 MB can't be saved this way.");
-        const saved = await graph.put(uploadTo(name ?? attachmentName(a, got.data), { path, folderId, driveId, replace }), got.data, "application/octet-stream");
+        const saved = await graph.put(uploadTo(name ?? attachmentName(a, got.data), to), got.data, "application/octet-stream");
         return item(saved as unknown as DriveItem);
       })(),
   );

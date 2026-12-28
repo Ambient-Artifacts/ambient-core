@@ -2,8 +2,13 @@
 // at Microsoft with Ambient's Microsoft app (no `resource` parameter, which Microsoft's v2 sign-in
 // refuses), checked, renewed when the token ran out, and its tools calling Graph as the person.
 // Stand-ins for Graph and for Microsoft's sign-in run on 127.0.0.1.
+import { execFile } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -23,6 +28,7 @@ let forbid = false;
 /** An attachment whose bytes aren't text, and what was saved to a drive. */
 const PDF = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x00, 0xff, 0xfe, 0x80, 0x0a]);
 const uploads: Buffer[] = [];
+const linkUploads: { bytes: Buffer; range?: string; auth?: string }[] = [];
 
 const call = (method: string, path: string, body?: unknown) => appCall(s, lena.access_token, method, path, body);
 const read = (req: IncomingMessage) => new Promise<Buffer>((r) => {
@@ -49,6 +55,11 @@ beforeAll(async () => {
         const access = `graph-${++issued}`;
         valid.add(access);
         return json(200, { access_token: access, token_type: "Bearer", expires_in: 3600, refresh_token: `refresh-${issued}`, scope: "Mail.ReadWrite" });
+      }
+      // Where an upload link points: no sign-in of its own, the whole file in one request.
+      if (url.pathname === "/up('x1')/session" && req.method === "PUT") {
+        linkUploads.push({ bytes, range: req.headers["content-range"], auth: req.headers.authorization });
+        return json(201, { id: "f9", name: "Angebot.pdf", size: bytes.length });
       }
       // Graph.
       if (url.pathname.startsWith("/v1.0/")) {
@@ -83,6 +94,7 @@ beforeAll(async () => {
           uploads.push(bytes);
           return json(201, { id: "f3", name: decodeURIComponent(url.pathname.split("/").at(-2)!.replace(/:$/, "")), size: bytes.length, file: { mimeType: "application/pdf" }, parentReference: { driveId: "d-me", path: "/drive/root:/Rechnungen" } });
         }
+        if (url.pathname.endsWith(":/createUploadSession") && req.method === "POST") return json(200, { uploadUrl: `${base}/up('x1')/session?tempauth=a&b=$c`, expirationDateTime: "2026-12-29T10:00:00Z" });
         // OneDrive and SharePoint files.
         const doc = { id: "x1", name: "Offer.docx", size: 52000, file: { mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }, parentReference: { driveId: "d-sp", path: "/drives/d-sp/root:/Sales" }, webUrl: "https://sp/x1", lastModifiedDateTime: "2026-12-20T10:00:00Z", "@microsoft.graph.downloadUrl": "https://sp/download/x1?tempauth=abc" };
         const notes = { id: "f1", name: "notes.md", size: 12, file: { mimeType: "text/markdown" }, parentReference: { driveId: "d-me", path: "/drive/root:" }, webUrl: "https://od/f1" };
@@ -138,7 +150,7 @@ describe("Ambient's Microsoft 365 server", () => {
     valid.add("t-direct");
     const client = await direct("t-direct");
     const tools = (await client.listTools()).tools.map((t) => t.name);
-    expect(tools).toEqual(["get_me", "search_mail", "get_message", "get_thread", "create_draft", "reply_draft", "send_draft", "list_folders", "create_folder", "move_messages", "update_message", "list_events", "free_busy", "create_event", "update_event", "cancel_event", "search_files", "list_files", "get_file", "upload_file", "list_attachments", "save_attachment", "create_drive_folder"]);
+    expect(tools).toEqual(["get_me", "search_mail", "get_message", "get_thread", "create_draft", "reply_draft", "send_draft", "list_folders", "create_folder", "move_messages", "update_message", "list_events", "free_busy", "create_event", "update_event", "cancel_event", "search_files", "list_files", "get_file", "upload_file", "create_upload_link", "list_attachments", "save_attachment", "create_drive_folder"]);
     const found = JSON.parse(text(await client.callTool({ name: "search_mail", arguments: { query: "offer", top: 5 } }))) as Record<string, unknown>[];
     expect(found[0]).toMatchObject({ id: "m1", subject: "Offer", from: "Max <max@example.com>", unread: true, preview: "Here's the offer" });
     const search = graphSeen.findLast((g) => g.path.startsWith("/me/messages?"))!;
@@ -169,6 +181,23 @@ describe("Ambient's Microsoft 365 server", () => {
     expect(graphSeen.at(-1)!.path).toBe("/me/drive/root:/Documents/notes%20new.md:/content?@microsoft.graph.conflictBehavior=replace");
     expect(JSON.parse(text(await client.callTool({ name: "create_drive_folder", arguments: { name: "Leica", path: "Documents" } })))).toMatchObject({ id: "fo2", name: "Leica", folder: true });
     expect((await client.callTool({ name: "upload_file", arguments: { name: "x.txt" } })).isError).toBe(true);
+    // A file on the bot's computer: a link, and a command that works as given, without the person's token.
+    const link = JSON.parse(text(await client.callTool({ name: "create_upload_link", arguments: { name: "Angebot.pdf", path: "Documents/Offers" } }))) as { command: string; expires: string };
+    expect(link.expires).toBe("2026-12-29T10:00:00Z");
+    expect(graphSeen.at(-1)).toMatchObject({ method: "POST", path: "/me/drive/root:/Documents/Offers/Angebot.pdf:/createUploadSession", body: { item: { "@microsoft.graph.conflictBehavior": "rename", name: "Angebot.pdf" } } });
+    expect(JSON.stringify(link)).not.toContain("t-direct");
+    const local = join(mkdtempSync(join(tmpdir(), "ms-upload-")), "my offer.pdf");
+    writeFileSync(local, PDF);
+    const sent = await promisify(execFile)("sh", ["-c", link.command.replace("FILE", local)]);
+    expect(JSON.parse(sent.stdout)).toMatchObject({ id: "f9" });
+    expect(linkUploads).toEqual([{ bytes: PDF, range: `bytes 0-${PDF.length - 1}/${PDF.length}`, auth: undefined }]);
+    await client.callTool({ name: "create_upload_link", arguments: { name: "a.pdf", folderId: "fo9", driveId: "d-sp", replace: true } });
+    expect(graphSeen.at(-1)).toMatchObject({ path: "/drives/d-sp/items/fo9:/a.pdf:/createUploadSession", body: { item: { "@microsoft.graph.conflictBehavior": "replace" } } });
+    expect((await client.callTool({ name: "create_upload_link", arguments: { name: "a.pdf", driveId: "d-sp" } })).isError).toBe(true);
+    // Too big to write into a call: refused with the way that works.
+    const big = await client.callTool({ name: "upload_file", arguments: { name: "big.txt", text: "x".repeat(1024 * 1024 + 1) } });
+    expect(big.isError).toBe(true);
+    expect(text(big)).toContain("create_upload_link");
     // A mail's attachments: listed, then copied to a folder byte for byte.
     const listed = JSON.parse(text(await client.callTool({ name: "list_attachments", arguments: { messageId: "m1" } }))) as Record<string, unknown>[];
     expect(listed[0]).toEqual({ id: "a1", name: "Rechnung März.pdf", type: "application/pdf", size: PDF.length });
@@ -223,7 +252,7 @@ describe("the Outlook connection", () => {
     const id = (await services()).find((x) => x.id === "outlook")!.connection!.id;
 
     const [checked] = (await call("POST", "/v1/app/mcp-connections/check", { id })).json.checks as { ok: boolean; probe: string; tools: number }[];
-    expect(checked).toMatchObject({ ok: true, probe: "get_me", tools: 23 });
+    expect(checked).toMatchObject({ ok: true, probe: "get_me", tools: 24 });
     expect(graphSeen.at(-1)).toMatchObject({ path: "/me?$select=displayName,mail,userPrincipalName,jobTitle", auth: `Bearer graph-${issued}` });
 
     // The token ran out: Ambient's server answers 401, the gateway renews the sign-in with the app, and the check passes.
@@ -243,12 +272,12 @@ describe("the Outlook connection", () => {
     // As kept before the deploy: without the folder tools.
     const kept = await mcp.read(owner, id);
     await mcp.write(owner, { ...kept, tools: kept.tools.filter((t) => !["list_folders", "create_folder", "move_messages", "update_message"].includes(t.name)) });
-    expect((await mcp.granted(owner, id, { amb: true }))!.tools).toHaveLength(19);
+    expect((await mcp.granted(owner, id, { amb: true }))!.tools).toHaveLength(20);
     // The gateway restarted after that: the next use asks the server again, and keeps what it said.
     mcp.startedAt = Date.now() + 1000;
     try {
       expect((await mcp.granted(owner, id, { amb: true }))!.tools.map((t) => t.name)).toContain("move_messages");
-      expect((await mcp.read(owner, id)).tools).toHaveLength(23);
+      expect((await mcp.read(owner, id)).tools).toHaveLength(24);
     } finally {
       mcp.startedAt = 0;
     }
