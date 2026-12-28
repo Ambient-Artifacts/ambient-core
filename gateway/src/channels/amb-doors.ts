@@ -27,7 +27,7 @@ export interface AmbDoorDeps {
   /** Files a decision's answer (a click on a card). */
   answer?(uid: string, decisionId: string, answer: string, via: string): Promise<void>;
   /** A team's Amb in a channel (null: not available there yet; the reason is said). */
-  teamTurn?(teamId: string, asker: { uid: string; name: string }, conversation: string, text: string, files: IncomingFile[], thread?: ThreadMessage[]): Promise<{ text: string } | null>;
+  teamTurn?(teamId: string, asker: { uid: string; name: string }, conversation: string, text: string, files: IncomingFile[], thread?: ThreadMessage[], context?: string): Promise<{ text: string } | null>;
   /** A page owner's answer to a correction card, and the open question a card asks about (channels/teams-corrections.ts). */
   corrections?: import("./teams-corrections.ts").TeamCorrections;
   /** A member of the team by the name the wiki uses, with their sign-in email (whom a correction card goes to). */
@@ -43,6 +43,8 @@ export interface TeamTurnPayload {
   conversation: string;
   text: string;
   thread: ThreadMessage[];
+  /** What goes with the question besides the thread: the channel's last messages, or why the thread couldn't be read. */
+  context?: string;
   /** Where the answer goes: Slack (channel and thread), or Teams (its service and conversation). */
   to: { slack: { channel: string; thread: string } } | { teams: { serviceUrl: string; conv: string } };
 }

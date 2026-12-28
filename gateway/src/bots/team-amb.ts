@@ -44,13 +44,14 @@ export function laneOf(teamId: string, conversation: string): string {
 }
 
 /** What a team's Amb may use where it runs without a computer: reading the team's brain, suggesting corrections. */
-const TEAM_TOOLS = new Set(["index", "search", "fetch", "brief", "get_entity", "list_recent", "list_decisions", "list_action_items", "transcript", "suggest_correction"]);
+const TEAM_TOOLS = new Set(["index", "search", "fetch", "brief", "get_entity", "list_recent", "list_decisions", "list_action_items", "transcript", "suggest_correction", "read_channel"]);
 
 export function teamAmbInstructions(o: { team: string; asker: string; where: string }): string {
   return [
     `You are Ambient, ${o.team}'s assistant, answering in a ${o.where} channel where several people of ${o.team} read along. ${o.asker} asked you.`,
     `Use ${o.team}'s brain only (the team wiki and the team's bots). You have nothing personal here, and say so if asked for someone's own notes, chats or bots: they ask you that in a direct message instead.`,
     "Answer for the whole channel: short, plain, the most important first, with the page you found it on. Markdown works. When the brain doesn't say, say that instead of guessing.",
+    "When they mean something said in this channel that didn't come with their message, read it with read_channel, if you have it, instead of asking them to paste it.",
     "Change something (a team bot's settings, a correction) only when they asked for it here, and only what their role in the team allows.",
   ].join("\n\n");
 }
@@ -65,7 +66,7 @@ export class TeamAmb {
       computersOf: (uid: string) => Promise<{ id: string; uid: string; name: string; team: string | null; teamId?: string | null }[]>;
       teamsOf: (uid: string) => Promise<Team[]>;
       /** The team's tools for the asker, in-process (no computer: the server's key answers). */
-      teamMcp: (uid: string, team: Team) => Promise<McpServer>;
+      teamMcp: (uid: string, team: Team, conversation: string) => Promise<McpServer>;
       apiKey?: string;
       model: string;
       fetchImpl?: typeof fetch;
@@ -92,9 +93,10 @@ export class TeamAmb {
 
   /**
    * One turn in a thread. `conversation` names the thread; `thread` is what was said in it before
-   * this message (with when), of which the lane takes only what it hasn't read.
+   * this message (with when), of which the lane takes only what it hasn't read. `context` goes with
+   * this question only (the channel's last messages): it isn't kept with the thread's turns.
    */
-  async turn(teamId: string, asker: { uid: string; name: string }, conversation: string, text: string, files: IncomingFile[] = [], thread: ThreadMessage[] = []): Promise<{ text: string; noComputer?: true }> {
+  async turn(teamId: string, asker: { uid: string; name: string }, conversation: string, text: string, files: IncomingFile[] = [], thread: ThreadMessage[] = [], context = ""): Promise<{ text: string; noComputer?: true }> {
     const team = (await this.d.teamsOf(asker.uid)).find((t) => t.id === teamId && t.status === "active");
     if (!team) return { text: `${asker.name}, you're not in this team in Ambient, so I can't answer from its brain for you.` };
     const where = conversation.startsWith("slack:") ? "Slack" : "Microsoft Teams";
@@ -111,14 +113,14 @@ export class TeamAmb {
       const since = rec.session ? threadSoFar(thread.filter((m) => m.at > (rec.seen ?? 0) && m.who !== "you"), "Said in the thread since you last answered:") : threadSoFar(thread);
       const out = await this.d.computers.askWithFiles(
         { id: host.id, uid: asker.uid, name: host.name },
-        { text: `${asked}${since}`, name: asker.name, instructions, mode: "chat", fresh: false, history: rec.turns.slice(-HISTORY_TURNS), lane: laneOf(teamId, conversation), ambient: `/t/${team.slug}/mcp`, ...(rec.session ? { session: rec.session } : {}), ...(files.length ? { attachments: files } : {}) },
-        { teamId },
+        { text: `${asked}${since}${context}`, name: asker.name, instructions, mode: "chat", fresh: false, history: rec.turns.slice(-HISTORY_TURNS), lane: laneOf(teamId, conversation), ambient: `/t/${team.slug}/mcp`, ...(rec.session ? { session: rec.session } : {}), ...(files.length ? { attachments: files } : {}) },
+        { teamId, conversation },
       );
       answer = out.text;
       session = out.session ?? session;
     } else if (this.d.apiKey) {
       const names = files.length ? `\n\n[Files with this message: ${files.map((f) => f.name).join(", ")}]` : "";
-      answer = await toolLoop({ server: await this.d.teamMcp(asker.uid, team), apiKey: this.d.apiKey, model: this.d.model, instructions, allowed: TEAM_TOOLS, history: rec.turns.slice(-HISTORY_TURNS), question: `${asked}${names}${threadSoFar(thread)}`, maxSteps: 8, maxTokens: 1500, clientName: "ambient-team", fetchImpl: this.d.fetchImpl });
+      answer = await toolLoop({ server: await this.d.teamMcp(asker.uid, team, conversation), apiKey: this.d.apiKey, model: this.d.model, instructions, allowed: TEAM_TOOLS, history: rec.turns.slice(-HISTORY_TURNS), question: `${asked}${names}${threadSoFar(thread)}${context}`, maxSteps: 8, maxTokens: 1500, clientName: "ambient-team", fetchImpl: this.d.fetchImpl });
     } else {
       return { text: `No computer runs ${team.name}'s Ambient yet. An owner or admin connects one on the team's page in the Ambient app (Computers); then I answer here.`, noComputer: true };
     }

@@ -2,7 +2,7 @@
 // connected once with a configuration token (renewed before it runs out), a bot's app made from a
 // manifest and installed with one Allow, an @mention starting a run whose answer goes back to the
 // Slack thread, and the bot's token in its runs.
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { readdirSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -31,6 +31,14 @@ let slackBase = "";
 /** What the bot uploaded into Slack (files.getUploadURLExternal's URL). */
 const uploads: { bytes: number; type: string }[] = [];
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63f8ffff3f0005fe02fea7d6a4b30000000049454e44ae426082", "hex");
+
+/** #ops (C8): an alert with a thread, a join, 30 posts of a monitoring tool, a person. */
+const ALERTS: Record<string, unknown>[] = [
+  { type: "message", subtype: "bot_message", bot_id: "B_ALERTS", bot_profile: { name: "Acme Alerts" }, text: "🔴 Repo sync failing: the token was refused", ts: "1700100000.000100", reply_count: 1 },
+  { type: "message", subtype: "channel_join", user: "U_MAX", text: "<@U_MAX> has joined the channel", ts: "1700100001.000100" },
+  ...Array.from({ length: 30 }, (_, i) => ({ type: "message", subtype: "bot_message", bot_id: "B_ALERTS", bot_profile: { name: "Acme Alerts" }, text: "", attachments: [{ title: `🔴 Check ${i + 1} failed` }], ts: `${1700186400 + i}.000100` })),
+  { type: "message", user: "U_MAX", text: "is this bad?", ts: "1700190000.000100" },
+];
 
 const call = (method: string, path: string, body?: unknown) => appCall(s, lena.access_token, method, path, body);
 const hostCall = async (token: string, method: string, path: string, body?: unknown) => {
@@ -106,6 +114,8 @@ beforeAll(async () => {
         case "files.completeUploadExternal":
           return json({ ok: true, files: [{ id: "F1" }] });
         case "conversations.replies":
+          if (args.channel === "C403") return json({ ok: false, error: "missing_scope" });
+          if (args.channel === "C8") return json({ ok: true, messages: [ALERTS[0], { user: "U_MAX", text: "that's the old token", ts: "1700100000.5", thread_ts: ALERTS[0]!.ts }] });
           return json({
             ok: true,
             messages: [
@@ -115,7 +125,13 @@ beforeAll(async () => {
               { user: "U_LENA", text: "<@U_BOT> can you check again?", ts: "1700000000.7" },
             ],
           });
-        case "conversations.history":
+        case "conversations.history": {
+          if (args.channel === "C403") return json({ ok: false, error: "missing_scope" });
+          if (args.channel === "C8") {
+            // As Slack does: newest first, `latest` left out, `oldest` too unless inclusive.
+            const all = ALERTS.filter((m) => (!args.latest || Number(m.ts) < Number(args.latest)) && (!args.oldest || Number(m.ts) >= Number(args.oldest))).reverse();
+            return json({ ok: true, messages: all.slice(0, Number(args.limit)), has_more: all.length > Number(args.limit) });
+          }
           return json({
             ok: true,
             messages:
@@ -128,6 +144,7 @@ beforeAll(async () => {
                   ]
                 : [],
           });
+        }
         case "chat.getPermalink":
           return json({ ok: true, permalink: `https://acme.slack.example/archives/${args.channel}/p${String(args.message_ts).replace(".", "")}` });
         case "chat.update":
@@ -581,6 +598,85 @@ describe("a bot's own Slack app", () => {
     await s.folders.slack!.idle();
   });
 
+  const lastMessage = async () => ((await call("GET", `/v1/app/routines/${bot}/thread`)).json.messages as { author: string | null; text: string }[]).filter((m) => m.author === "Slack").at(-1)!.text;
+  const startRun = async () => (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string }; runToken: string; resume: { message: string } };
+  const endRun = async (id: string) => {
+    await hostCall(host, "POST", `/v1/host/runs/${id}`, { status: "succeeded", summary: "" });
+    await s.folders.slack!.idle();
+  };
+
+  it("tagged at the top of a channel, gets its last messages, and reads further back with read_channel", async () => {
+    await sendEvent({ type: "event_callback", event_id: "EvC1", event: { type: "app_mention", user: "U_LENA", text: "<@U_BOT> given all these alerts, what do we need to do?", channel: "C8", ts: "1700190100.000100" } });
+    await s.folders.slack!.idle();
+    const message = await lastMessage();
+    expect(message).toContain("what do we need to do?\n\nLast said in this channel before that");
+    expect(message).toContain("- 2023-11-17 03:00 Max: is this bad?");
+    // Another app's post by its name, also when it's only attachments; 20 in all, the newest.
+    expect(message).toContain("Acme Alerts (app): 🔴 Check 30 failed");
+    expect(message).toContain("Check 12 failed");
+    expect(message).not.toContain("Check 11 failed");
+
+    const start = await startRun();
+    expect(start.resume.message).toContain("Check 30 failed");
+    const mcp = await mcpClient(`${s.origin}/mcp`, start.runToken);
+    const read = async (args: Record<string, unknown> = {}) => (await mcp.callTool({ name: "read_channel", arguments: args })) as { isError?: boolean; content: { text: string }[] };
+    // The day before too: everything but the join, the alert with its thread's id.
+    const all = text(await read({ since: "2023-11-16" }));
+    expect(all).toMatch(/^the Slack channel|^#/);
+    expect(all).toContain("- 2023-11-16 02:00 [1700100000.000100] (1 reply) Acme Alerts (app): 🔴 Repo sync failing: the token was refused");
+    expect(all).toContain("Check 1 failed");
+    expect(all).not.toContain("has joined");
+    expect(all).not.toContain("There's more");
+    expect(text(await read({ thread: "1700100000.000100" }))).toContain("Max: that's the old token");
+    // A page at a time, going on where the last one said.
+    const page = text(await read({ limit: 5 }));
+    expect(page).toContain("Check 27 failed");
+    expect(page).not.toContain("Check 26 failed");
+    const until = /until: "([^"]+)"/.exec(page)![1]!;
+    expect(text(await read({ limit: 5, until }))).toMatch(/Check 22 failed[\s\S]*Check 26 failed/);
+    expect(text(await read({ until: "2023-11-01" }))).toContain("Nothing was said in");
+    expect((await read({ since: "yesterday" })).isError).toBe(true);
+    // Only where it was asked, whatever else it's in.
+    const other = await read({ channel: "C7" });
+    expect(other.isError).toBe(true);
+    expect(text(other)).toContain("only read a channel you were just asked in");
+    await mcp.close();
+    await endRun(start.run.id);
+  });
+
+  it("asked in a direct message, or by nobody, reads no channel", async () => {
+    await sendEvent({ type: "event_callback", event_id: "EvC2", event: { type: "message", channel_type: "im", user: "U_LENA", text: "what's up in #ops?", channel: "D5", ts: "1700190200.000100" } });
+    await s.folders.slack!.idle();
+    expect(await lastMessage()).not.toContain("Last said in this channel");
+    for (let i = 0; i < 2; i++) {
+      const start = await startRun();
+      const mcp = await mcpClient(`${s.origin}/mcp`, start.runToken);
+      const out = (await mcp.callTool({ name: "read_channel", arguments: {} })) as { isError?: boolean };
+      expect(out.isError).toBe(true);
+      expect(text(out)).toContain("Nobody asked you in a channel");
+      await mcp.close();
+      await endRun(start.run.id);
+    }
+  });
+
+  it("a channel or thread Slack won't let it read: it's told, with what to do about it", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      await sendEvent({ type: "event_callback", event_id: "EvC3", event: { type: "app_mention", user: "U_LENA", text: "<@U_BOT> and these?", channel: "C403", ts: "1700190300.000100" } });
+      await s.folders.slack!.idle();
+      expect(await lastMessage()).toContain("in the channel couldn't be read: Slack hasn't allowed you to read this channel yet: your owner taps Allow again");
+      await sendEvent({ type: "event_callback", event_id: "EvC4", event: { type: "app_mention", user: "U_LENA", text: "<@U_BOT> and this?", channel: "C403", ts: "1700190400.000100", thread_ts: "1700190000.000100" } });
+      await s.folders.slack!.idle();
+      const inThread = await lastMessage();
+      expect(inThread).toContain("in the thread couldn't be read");
+      expect(inThread).not.toContain("The thread so far");
+      expect(warn.mock.calls.map((c) => String(c[0])).join("\n")).toContain("[slack] couldn't read the thread a message is in");
+    } finally {
+      warn.mockRestore();
+    }
+    await endRun((await startRun()).run.id);
+  });
+
   it("keeps a thread as a lane: the next mention there resumes that thread's session, with only what's new", async () => {
     await sendEvent({ type: "event_callback", event_id: "EvL1", event: { type: "app_mention", user: "U_LENA", text: "<@U_BOT> and the totals?", channel: "C7", ts: "1700000000.8", thread_ts: "1700000000.5" } });
     await s.folders.slack!.idle();
@@ -950,7 +1046,7 @@ describe("a bot's own Slack app", () => {
     expect(await woken()).toHaveLength(0);
     const page = (await call("GET", path)).json as { alerts: unknown; sources: { channel: { id: string }; app: { id: string; name: string }; latest: string }[] };
     expect(page.alerts).toBe(null);
-    expect(page.sources).toEqual([{ channel: { id: "C7", name: "anomalies" }, app: { id: "B_ALERTS", name: "Acme Alerts" }, latest: "🔴 Repo sync failing" }]);
+    expect(page.sources.filter((x) => x.channel.id === "C7")).toEqual([{ channel: { id: "C7", name: "anomalies" }, app: { id: "B_ALERTS", name: "Acme Alerts" }, latest: "🔴 Repo sync failing" }]);
     expect((await call("PUT", path, { alerts: { channel: "C7", app: "B_OTHER" } })).status).toBe(400);
     expect((await call("PUT", path, { alerts: { channel: "C7", app: "B_SELF" } })).status).toBe(400);
     const max = await signIn(s, "apple-max-alerts", "Max Other");
@@ -1552,6 +1648,41 @@ describe("pinned: a team's Ambient in a Slack channel", () => {
         },
       ]
     `);
+  });
+
+  // Last here: its computer stays connected, and Amb's own chat would be answered there from then on.
+  it("reads the channel it's answering in, on the team's computer, and only while it answers there", async () => {
+    await s.t.mutation(s.internal.routines.staffAddHost, { team: "acme", name: "Team server", codeHash: createHash("sha256").update("host-setup:TEAM-READ").digest("hex"), expiresAt: Date.now() + 60_000 });
+    const teamHost = String((await hostCall("", "POST", "/v1/host/setup", { code: "TEAM-READ", info })).json.token);
+    await hostCall(teamHost, "POST", "/v1/host/sync", { info });
+    type Job = { id: string; text: string; token: string; ambient: string };
+    const next = async () => (await hostCall(teamHost, "GET", "/v1/host/ambient/next")).json as unknown as Job;
+    const ask = async (n: number, channel: string) => {
+      const waiting = next();
+      await new Promise((r) => setTimeout(r, 100));
+      await sendEvent({ type: "event_callback", event_id: `EvAmbRead${n}`, event: { type: "app_mention", user: "U_LENA", text: "<@U_BOT> what about these?", channel, ts: `17001901${n}0.000100` } }, { path: ambHook });
+      return waiting;
+    };
+    const job = await ask(1, "C8");
+    expect(job.text).toContain("Lena Vogel: what about these?\n\nLast said in this channel before that");
+    expect(job.text).toContain("Check 30 failed");
+    const mcp = await mcpClient(`${s.origin}${job.ambient}`, job.token);
+    const read = async () => (await mcp.callTool({ name: "read_channel", arguments: { since: "2023-11-16" } })) as { isError?: boolean };
+    expect(text(await read())).toContain("🔴 Repo sync failing");
+    // The same person asks in another channel meanwhile: neither is read, so nothing crosses over.
+    const second = await ask(2, "C7");
+    expect(text(await read())).toContain("two channels at once");
+    await hostCall(teamHost, "POST", `/v1/host/ambient/${second.id}`, { text: "Fine there." });
+    expect(text(await read())).toContain("🔴 Repo sync failing");
+    await hostCall(teamHost, "POST", `/v1/host/ambient/${job.id}`, { text: "One token to renew." });
+    await s.folders.slack!.idle();
+    expect(posts().at(-1)!.args).toMatchObject({ channel: "C8", text: "One token to renew." });
+    // Answered: its token reads no channel anymore. A person's own team token never has the tool.
+    expect((await read()).isError).toBe(true);
+    await mcp.close();
+    const own = await mcpClient(`${s.origin}/t/acme/mcp`, String((await call("POST", "/v1/app/pats", { label: "Copilot", team: "acme" })).json.token));
+    expect((await own.listTools()).tools.map((t) => t.name)).not.toContain("read_channel");
+    await own.close();
   });
 });
 

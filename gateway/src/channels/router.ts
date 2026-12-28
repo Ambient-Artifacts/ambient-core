@@ -25,7 +25,23 @@ import { alreadyPosted, CHAT_STYLE, remember } from "../bots/chat-style.ts";
 import { sealMessage } from "../bots/messages.ts";
 import type { Owner, RoutineKeys } from "../routines/keys.ts";
 import type { AmbDoorDeps, TeamTurnPayload } from "./amb-doors.ts";
-import { leftLine, snippet, takeFiles, threadSoFar, type OfferedFile, type ThreadMessage } from "./channel-files.ts";
+import { leftLine, snippet, takeFiles, threadSoFar, type EarlierRead, type OfferedFile, type ThreadMessage } from "./channel-files.ts";
+import { channelSoFar, unread } from "./channel-read.ts";
+
+/**
+ * What was said before a message: its thread, or, written at the top of a channel, the channel's
+ * last messages. `context` is what goes with the message besides the thread: those, or why the
+ * earlier messages couldn't be read (never passed off as an empty thread, 2026-12-14).
+ */
+async function readEarlier(port: { kind: string; readThread(): Promise<EarlierRead | null>; readChannel?(): Promise<EarlierRead> }): Promise<{ thread: ThreadMessage[]; context: string }> {
+  const thread = await port.readThread();
+  const read = thread ?? (await port.readChannel?.());
+  if (!read) return { thread: [], context: "" };
+  const what = thread ? "thread" : "channel";
+  if (read.failed) console.warn(`[${port.kind}] couldn't read the ${what} a message is in: ${read.failed}`);
+  const context = `${thread ? "" : channelSoFar(read.messages)}${read.failed ? unread(what, read.failed) : ""}`;
+  return { thread: thread ? read.messages : [], context };
+}
 
 /** What a platform gives the router for one message in a channel. */
 export interface TeamChannelPort {
@@ -35,8 +51,10 @@ export interface TeamChannelPort {
   readonly label: string;
   /** What the router says there, in the app's language. */
   readonly words: { channelNeedsTeam: string; failed(why: string): string };
-  /** The thread's earlier messages, by name (none when the message isn't in a thread). */
-  readThread(): Promise<ThreadMessage[]>;
+  /** The thread's earlier messages, by name (null: the message isn't in a thread). */
+  readThread(): Promise<EarlierRead | null>;
+  /** The channel's last messages before this one, for a message at its top (none given: it isn't a channel). */
+  readChannel?(): Promise<EarlierRead>;
   /** Says it where the message was written (its thread), split as the platform needs. */
   reply(text: string): Promise<void>;
 }
@@ -64,11 +82,11 @@ export async function answerInTeamChannel(amb: AmbDoorDeps, owner: Owner, port: 
     await port.reply(port.words.channelNeedsTeam);
     return;
   }
-  const thread = await port.readThread();
-  const payload: TeamTurnPayload = { teamId: owner.teamId, asker: m.asker, conversation: m.conversation, text: m.text, thread, to: m.to };
+  const { thread, context } = await readEarlier(port);
+  const payload: TeamTurnPayload = { teamId: owner.teamId, asker: m.asker, conversation: m.conversation, text: m.text, thread, ...(context ? { context } : {}), to: m.to };
   const turn = (await amb.turns?.enqueue(owner, "team-amb", payload as unknown as Record<string, unknown>)) ?? null;
   const started = now();
-  const answer = await amb.teamTurn(owner.teamId, m.asker, payload.conversation, payload.text, m.files, thread).catch((err: Error) => {
+  const answer = await amb.teamTurn(owner.teamId, m.asker, payload.conversation, payload.text, m.files, thread, ...(context ? [context] : [])).catch((err: Error) => {
     console.warn(`[${port.kind}] ${port.label}: the team's answer failed: ${err.message}`);
     return { text: port.words.failed(err.message) };
   });
@@ -85,8 +103,8 @@ export type TeamAnswerPoster = (owner: Owner, to: unknown, text: string) => Prom
  * said in the thread it came from by the poster of the platform its `to` names. The payload's shape
  * is what's already stored, so turns written before this step still resume.
  */
-export async function resumeTeamTurn(teamTurn: (teamId: string, asker: { uid: string; name: string }, conversation: string, text: string, files: IncomingFile[], thread: ThreadMessage[]) => Promise<{ text: string }>, posters: Record<string, TeamAnswerPoster | undefined>, owner: Owner, p: TeamTurnPayload): Promise<void> {
-  const answer = await teamTurn(p.teamId, p.asker, p.conversation, p.text, [], p.thread);
+export async function resumeTeamTurn(teamTurn: (teamId: string, asker: { uid: string; name: string }, conversation: string, text: string, files: IncomingFile[], thread: ThreadMessage[], context?: string) => Promise<{ text: string }>, posters: Record<string, TeamAnswerPoster | undefined>, owner: Owner, p: TeamTurnPayload): Promise<void> {
+  const answer = await teamTurn(p.teamId, p.asker, p.conversation, p.text, [], p.thread, ...(p.context ? [p.context] : []));
   const [kind, to] = Object.entries(p.to)[0] ?? [];
   const post = kind ? posters[kind] : undefined;
   if (post) await post(owner, to, answer.text);
@@ -110,8 +128,10 @@ export interface BotChannelPort {
   readonly kind: string;
   /** Its name in the bot's message ("Slack", "Microsoft Teams"), where it's from ("Slack", "Teams": the author in the app), and its threads ("that Slack thread"). */
   readonly words: { platform: string; author: string; thread: string };
-  /** The thread's earlier messages, by name (none outside a channel thread). */
-  readThread(): Promise<ThreadMessage[]>;
+  /** The thread's earlier messages, by name (null: the message isn't in a channel's thread). */
+  readThread(): Promise<EarlierRead | null>;
+  /** The channel's last messages before this one, for a message at its top (none given: it isn't a channel). */
+  readChannel?(): Promise<EarlierRead>;
   /** Says it where the message was written. */
   reply(text: string): Promise<void>;
   /** Remembers where this message was written, so the bot's answer goes back there. */
@@ -153,9 +173,9 @@ export async function messageBot(d: BotWakeDeps, owner: Owner, routineId: string
   // A thread is a lane of its own (a direct message is the main lane): resumed when it writes again,
   // with only what people said there since it last answered; new, with the whole thread so far.
   const known = m.lane ? await d.lanes?.get(owner, routineId, m.lane).catch(() => null) : null;
-  const earlier = await port.readThread();
+  const { thread: earlier, context } = await readEarlier(port);
   const before = known?.session ? threadSoFar(earlier.filter((x) => x.at > (known.seen ?? 0) && x.who !== "you"), "Said in the thread since you last answered:") : threadSoFar(earlier);
-  const body = `${m.who} wrote to you on ${port.words.platform} (${m.where}): ${said}${leftLine(left)}${before}\n\n(Your answer goes back to that ${port.words.thread} on its own. ${CHAT_STYLE})`;
+  const body = `${m.who} wrote to you on ${port.words.platform} (${m.where}): ${said}${leftLine(left)}${before}${context}\n\n(Your answer goes back to that ${port.words.thread} on its own. ${CHAT_STYLE})`;
   await port.rememberReply();
   port.seen();
   // Its place, for the thread's card in the app.

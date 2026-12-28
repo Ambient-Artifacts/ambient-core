@@ -624,7 +624,7 @@ export function slackLines(s: { handle: string; workspace: string | null; news: 
   const where = s.news
     ? `When you have news worth a channel (an alert, a result people wait for), post it there yourself with the post_to_slack tool: it goes to ${s.news}, the one channel your owner chose. Not for a routine "nothing new", a question to your owner (ask_owner) or a failure: those stay here.`
     : "No channel is chosen for news of your own, so what you report stays in the Ambient app.";
-  return `You're in Slack as @${s.handle}${s.workspace ? ` (${s.workspace})` : ""}. When someone writes to you there, your answer goes back to that thread on its own. ${where}`;
+  return `You're in Slack as @${s.handle}${s.workspace ? ` (${s.workspace})` : ""}. When someone writes to you there, your answer goes back to that thread on its own. When they mean something said in the channel that didn't come with their message, read it with read_channel instead of asking them to paste it. ${where}`;
 }
 
 /** What a bot with a Teams app is told each run: that it's there, and where its own news goes. */

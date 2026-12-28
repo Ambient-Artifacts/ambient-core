@@ -47,7 +47,7 @@ describe("a team's Amb in a channel", () => {
     ];
     expect((await amb.turn("t1", { uid: "u1", name: "Lena" }, "slack:C1:1", "what happened?", [], before)).text).toBe("answer 1");
     const first = asked[0]!;
-    expect(first.opts).toEqual({ teamId: "t1" });
+    expect(first.opts).toEqual({ teamId: "t1", conversation: "slack:C1:1" });
     // The team's token works only at the team's MCP address, so the computer gets that address with it.
     expect(first.job).toMatchObject({ mode: "chat", fresh: false, lane: laneOf("t1", "slack:C1:1"), ambient: "/t/acme/mcp" });
     expect(first.job.session).toBeUndefined();
@@ -70,6 +70,14 @@ describe("a team's Amb in a channel", () => {
     await amb.turn("t1", { uid: "u1", name: "Lena" }, "slack:C1:2", "hi");
     expect(asked[2]!.job.lane).not.toBe(first.job.lane);
     expect(asked[2]!.job.session).toBeUndefined();
+  });
+
+  it("sends the channel's last messages with the question, and doesn't keep them with the thread's turns", async () => {
+    const store = new Map<string, LaneRecord>();
+    const { amb, asked } = setup({ connected: true, store });
+    await amb.turn("t1", { uid: "u1", name: "Lena" }, "slack:C1:9", "what about these?", [], [], "\n\nLast said here:\n- Max: disk full");
+    expect(asked[0]!.job.text).toBe("Lena: what about these?\n\nLast said here:\n- Max: disk full");
+    expect(store.get("t1|slack:C1:9")!.turns.map((t) => t.text)).toEqual(["Lena: what about these?", "answer 1"]);
   });
 
   it("keeps a thread like any chat: weeks later it resumes the same session", async () => {
