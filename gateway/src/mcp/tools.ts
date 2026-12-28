@@ -399,10 +399,10 @@ export function buildMcpServer({ principal, readers, routines, bots, admin, deci
     );
   }
   // A bot, or a team's Amb, reads the channel it's being asked in (channels/channel-read.ts).
-  if (folders?.slack && principal.bot?.runTokenHash) {
+  if (principal.bot?.runTokenHash && (folders?.slack || folders?.teams)) {
     const { routineId, teamId, runTokenHash } = principal.bot;
     registerReadChannel(server, () => channelsOfRun(folders, teamId ? { kind: "team", teamId } : { kind: "user", uid: principal.uid }, routineId, runTokenHash));
-  } else if (folders?.slack && principal.channels && principal.teams[0]) {
+  } else if (principal.channels && principal.teams[0] && (folders?.slack || folders?.teams)) {
     const { channels } = principal;
     const owner = { kind: "team" as const, teamId: principal.teams[0].id };
     registerReadChannel(server, async () => channelsOfTurns(folders, owner, AMB, channels));

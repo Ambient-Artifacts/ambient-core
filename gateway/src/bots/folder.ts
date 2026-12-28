@@ -632,7 +632,7 @@ export function teamsLines(t: { handle: string; news: string | null }): string {
   const where = t.news
     ? `When you have news worth a channel (an alert, a result people wait for), post it there yourself with the post_to_teams tool: it goes to ${t.news}, the one channel your owner chose. Not for a routine "nothing new", a question to your owner (ask_owner) or a failure: those stay here.`
     : "No Teams channel is chosen for news of your own, so what you report stays in the Ambient app.";
-  return `You're in Microsoft Teams as ${t.handle}. When someone writes to you there, your answer goes back to that chat or thread on its own (Teams shows Markdown). ${where}`;
+  return `You're in Microsoft Teams as ${t.handle}. When someone writes to you there, your answer goes back to that chat or thread on its own (Teams shows Markdown). When they mean something said in the channel that didn't come with their message, read it with read_channel instead of asking them to paste it. ${where}`;
 }
 
 function wakesLines(w: { timezone: string; now: string; wakes: { id: string; when: string; note: string }[] }): string {

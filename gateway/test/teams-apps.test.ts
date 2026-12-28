@@ -7,6 +7,7 @@ import { TeamAmb } from "../src/bots/team-amb.ts";
 import { InboundError, type Activity } from "../src/msteams/botframework.ts";
 import { pngSize, teamsManifest, unzip, zip } from "../src/bots/teams-package.ts";
 import { teamsToPlain } from "../src/bots/teams-apps.ts";
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { appCall, appHeaders, INVITE, mcpClient, signIn, startStack, text, type AppSession, type Stack } from "./helpers.ts";
@@ -36,6 +37,15 @@ let armNotYet = 1;
 let published: Map<string, Buffer> | null = null;
 let sent: { conv: string; body: Record<string, unknown> }[] = [];
 let updated: { conv: string; id: string; body: Record<string, unknown> }[] = [];
+
+/** #ops: a card from a monitoring tool, a person, a join, an old report answered lately, an older alert. */
+const OPS: Record<string, unknown>[] = [
+  { id: "m-card", messageType: "message", createdDateTime: "2026-11-24T08:00:00Z", from: { application: { id: "other-app", displayName: "Acme Alerts" } }, body: { contentType: "html", content: '<attachment id="1"></attachment>' }, attachments: [{ id: "1", name: null, contentType: "application/vnd.microsoft.card.adaptive", content: JSON.stringify({ type: "AdaptiveCard", body: [{ type: "TextBlock", text: "🔴 Disk full" }, { type: "FactSet", facts: [{ title: "Host", value: "db-1" }] }], actions: [{ type: "Action.OpenUrl", title: "Open", url: "https://x.dev" }] }) }], replies: [] },
+  { id: "m-old", messageType: "message", createdDateTime: "2026-11-10T08:00:00Z", from: { user: { displayName: "Klaus Example" } }, body: { content: "<p>Monthly report</p>" }, replies: [{ id: "x1", createdDateTime: "2026-11-24T07:00:00Z", from: { user: { displayName: "Sonja Example" } }, body: { content: "one number is off" } }] },
+  { id: "m-join", messageType: "unknownFutureValue", createdDateTime: "2026-11-24T06:00:00Z", body: { content: "<systemEventMessage/>" }, replies: [] },
+  { id: "m-person", messageType: "message", createdDateTime: "2026-11-23T09:00:00Z", from: { user: { displayName: "Sonja Example" } }, body: { content: "<p>is this bad?</p>" }, replies: [] },
+  { id: "m-deleted", messageType: "message", createdDateTime: "2026-11-23T08:30:00Z", deletedDateTime: "2026-11-23T08:31:00Z", from: { user: { displayName: "Sonja Example" } }, body: { content: "never mind" }, replies: [] },
+];
 
 const idToken = (claims: Record<string, unknown>) => `x.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.y`;
 const json = (status: number, v: unknown) => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json" } });
@@ -72,6 +82,15 @@ const microsoft: typeof fetch = async (input, init) => {
     if (url.pathname.endsWith("/channels/MsTeamsChannel")) return json(200, {});
     if (method === "DELETE") return json(200, {});
     return json(404, { error: { code: "NotFound" } });
+  }
+  if (url.hostname === "graph.microsoft.com" && auth === "Bearer bot-token" && url.pathname.endsWith("/messages")) {
+    // A channel's threads by their last answer, newest first; two pages of them.
+    const channel = decodeURIComponent(url.pathname.split("/")[5]!);
+    if (channel === "19:closed@thread.tacv2") return json(403, { error: { code: "Forbidden", message: "Missing role permissions" } });
+    if (channel !== "19:ops@thread.tacv2" || !url.pathname.includes("/teams/group-1/")) return json(200, { value: [] });
+    const page = url.searchParams.get("$skiptoken") ? OPS.slice(3) : OPS.slice(0, 3);
+    const value = page.slice(0, Number(url.searchParams.get("$top"))).map((m) => (url.searchParams.get("$expand") ? m : { ...m, replies: undefined }));
+    return json(200, { value, ...(page.length === 3 ? { "@odata.nextLink": `${url.origin}${url.pathname}?$top=50&$expand=replies&$skiptoken=2` } : {}) });
   }
   if (url.hostname === "graph.microsoft.com" && auth === "Bearer bot-token" && /\/messages\/root-[89]/.test(url.pathname)) {
     // The bot's own app reads its channel's thread (resource-specific consent).
@@ -117,6 +136,7 @@ const microsoft: typeof fetch = async (input, init) => {
     const b = JSON.parse(String(body)) as { members: { id: string }[] };
     return json(201, { id: `a:dm-${b.members[0]!.id}` });
   }
+  if (url.origin === new URL(SERVICE).origin && url.pathname.startsWith("/emea/v3/teams/")) return json(200, { id: decodeURIComponent(url.pathname.split("/")[4]!), name: "Engineering", aadGroupId: "group-1" });
   if (url.origin === new URL(SERVICE).origin && url.pathname.endsWith("/pagedmembers")) {
     // Who's in the Teams team, with their emails.
     if (auth !== "Bearer bot-token") return json(401, {});
@@ -923,6 +943,58 @@ describe("a bot's own Teams app", () => {
     await s.folders.teams!.idle();
   });
 
+  const inChannel = (id: string, said: string, channel: string, over: Record<string, unknown> = {}) =>
+    activity({ id, text: `<at>Chatty</at> ${said}`, timestamp: "2026-11-24T09:00:00Z", conversation: { id: `19:${channel}@thread.tacv2`, conversationType: "channel", tenantId: TENANT }, entities: [{ type: "mention", mentioned: { id: `28:${BOT_APP}` } }], channelData: { tenant: { id: TENANT }, team: { id: "19:team@thread.tacv2", name: "Engineering", ...over }, channel: { id: `19:${channel}@thread.tacv2`, name: channel } } });
+  const lastMessage = async () => ((await call("GET", `/v1/app/routines/${bot}/thread`)).json.messages as { author: string | null; text: string }[]).filter((m) => m.author === "Teams").at(-1)!.text;
+  const startRun = async () => (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string }; runToken: string };
+  const endRun = async (id: string) => {
+    await hostCall(host, "POST", `/v1/host/runs/${id}`, { status: "succeeded", summary: "" });
+    await s.folders.teams!.idle();
+  };
+
+  it("tagged at the top of a channel, gets its last messages (cards too), and reads further back with read_channel", async () => {
+    // Teams doesn't always say the team's Entra group with a message: then it's asked for.
+    await send(inChannel("top-ops", "what do we do about these alerts?", "ops"));
+    const message = await lastMessage();
+    expect(message).toContain("(in Engineering › ops): what do we do about these alerts?\n\nLast said in this channel before that");
+    expect(message).toContain("- 2026-11-24 08:00 Acme Alerts (app): 🔴 Disk full\n  Host: db-1");
+    expect(message).not.toContain("Open");
+    expect(message).not.toContain("systemEventMessage");
+
+    const start = await startRun();
+    const mcp = await mcpClient(`${s.origin}/mcp`, start.runToken);
+    const read = async (args: Record<string, unknown> = {}) => (await mcp.callTool({ name: "read_channel", arguments: args })) as { isError?: boolean };
+    // Today: the old report too, because someone answered it today; its thread opens by id.
+    const today = text(await read({ since: "2026-11-24" }));
+    expect(today).toContain("Engineering › ops, oldest first");
+    expect(today).toContain("- 2026-11-10 08:00 [m-old] (1 reply, last 2026-11-24 07:00) Klaus Example: Monthly report");
+    expect(today).toContain("[m-card] Acme Alerts (app): 🔴 Disk full");
+    expect(today).not.toContain("is this bad?");
+    // Further back is on Graph's next page.
+    const both = text(await read({ since: "2026-11-23" }));
+    expect(both).toContain("[m-person] Sonja Example: is this bad?");
+    expect(both).not.toContain("never mind");
+    expect(text(await read({ channel: "anomalies" }))).toContain("only read a channel you were just asked in");
+    await mcp.close();
+    await endRun(start.run.id);
+  });
+
+  it("opens a message's thread with read_channel", async () => {
+    await send(inChannel("top-anomalies", "and the list?", "chan", { aadGroupId: "group-1" }));
+    const start = await startRun();
+    const mcp = await mcpClient(`${s.origin}/mcp`, start.runToken);
+    const out = text(await mcp.callTool({ name: "read_channel", arguments: { thread: "root-9" } }));
+    expect(out).toMatch(/Klaus Example: Weihnachtsgeschenke[\s\S]*you: I counted 96 rows\.[\s\S]*Sonja Example: the total is 35/);
+    await mcp.close();
+    await endRun(start.run.id);
+  });
+
+  it("a channel Teams won't let it read: it's told, with what to do about it", async () => {
+    await send(inChannel("top-closed", "and these?", "closed", { aadGroupId: "group-1" }));
+    expect(await lastMessage()).toContain("in the channel couldn't be read: Teams hasn't allowed you to read this team's messages: an owner of the team removes your app");
+    await endRun((await startRun()).run.id);
+  });
+
   it("gets its face as a new version of its app, and only at Teams' size", async () => {
     const { defaultColorIcon } = await import("../src/bots/teams-package.ts");
     const put = async (png: Buffer) => {
@@ -1218,7 +1290,7 @@ describe("pinned: a team's Ambient in a Teams channel", () => {
     }
   });
 
-  it("a mention whose thread Graph won't give: today the Amb gets an empty thread and nothing says so (2026-12-14)", async () => {
+  it("a mention whose thread Graph won't give: the Amb is told it couldn't be read, and why (2026-12-14: it got an empty thread)", async () => {
     const spy = answerWith(async () => ({ text: "Welche Antworten meinst du?" }));
     try {
       await send(activity({ id: "now-2", text: "<at>Ambient</at> hast du die Antworten aufgenommen?", conversation: { id: "19:brain@thread.tacv2;messageid=root-gone", conversationType: "channel", tenantId: TENANT }, entities: [mention], channelData }), undefined, ambHook);
@@ -1234,6 +1306,9 @@ describe("pinned: a team's Ambient in a Teams channel", () => {
             "hast du die Antworten aufgenommen?",
             [],
             [],
+            "
+
+        (What was said before this in the thread couldn't be read: Microsoft refused it (401 InvalidAuthenticationToken). If the message refers to it, say that you can't see it and why, rather than guessing.)",
           ],
         ]
       `);
@@ -1526,5 +1601,25 @@ describe("pinned: a team's Ambient in a Teams channel", () => {
         },
       ]
     `);
+  });
+
+  // Last here: its computer stays connected, and Amb's own chat would be answered there from then on.
+  it("reads the channel it's answering in, on the team's computer, and only while it answers there", async () => {
+    await s.t.mutation(s.internal.routines.staffAddHost, { team: "acme", name: "Team server", codeHash: createHash("sha256").update("host-setup:TEAM-READ").digest("hex"), expiresAt: Date.now() + 60_000 });
+    const teamHost = String((await hostCall("", "POST", "/v1/host/setup", { code: "TEAM-READ", info })).json.token);
+    await hostCall(teamHost, "POST", "/v1/host/sync", { info });
+    const waiting = hostCall(teamHost, "GET", "/v1/host/ambient/next");
+    await new Promise((r) => setTimeout(r, 100));
+    const ops = { ...channelData, channel: { id: "19:ops@thread.tacv2", name: "ops" } };
+    const sending = send(activity({ id: "top-read", text: "<at>Ambient</at> was ist mit diesen?", conversation: { id: "19:ops@thread.tacv2", conversationType: "channel", tenantId: TENANT }, entities: [mention], channelData: ops }), undefined, ambHook);
+    const job = (await waiting).json as { id: string; text: string; token: string; ambient: string };
+    expect(job.text).toContain("Acme Alerts (app): 🔴 Disk full");
+    const mcp = await mcpClient(`${s.origin}${job.ambient}`, job.token);
+    expect(text(await mcp.callTool({ name: "read_channel", arguments: { since: "2026-11-23" } }))).toContain("Sonja Example: is this bad?");
+    await hostCall(teamHost, "POST", `/v1/host/ambient/${job.id}`, { text: "Platte voll." });
+    await sending;
+    expect(sent.at(-1)).toMatchObject({ conv: "19:ops@thread.tacv2;messageid=top-read", body: { text: "Platte voll." } });
+    expect(((await mcp.callTool({ name: "read_channel", arguments: {} })) as { isError?: boolean }).isError).toBe(true);
+    await mcp.close();
   });
 });

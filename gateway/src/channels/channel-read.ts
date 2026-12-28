@@ -16,6 +16,8 @@ import type { ThreadMessage } from "./channel-files.ts";
 export interface ChannelMessage extends ThreadMessage {
   id: string;
   replies?: number;
+  /** When the last of them was written. */
+  lastReply?: number;
 }
 
 /** Which messages of a channel: the newest `limit` between two times (ms), or of one thread. */
@@ -107,12 +109,13 @@ export interface ReadableChannel {
 /** The platforms by the name their conversations start with ("slack:<channel>:<thread>"). */
 export interface ChannelReaders {
   slack?: ChannelReader;
+  teams?: ChannelReader;
 }
 
 /** What a bot's run may read: the channels it's answering in, on every platform. */
 export async function channelsOfRun(readers: ChannelReaders, owner: Owner, id: string, runTokenHash: string): Promise<ReadableChannel[]> {
   const of = async (r: ChannelReader | undefined) => (r ? (await r.askedIn(owner, id, runTokenHash)).map((c): ReadableChannel => ({ ...c, read: (ask) => r.readChannel(owner, id, c.id, ask) })) : []);
-  return of(readers.slack);
+  return (await Promise.all([of(readers.slack), of(readers.teams)])).flat();
 }
 
 /**
@@ -123,8 +126,10 @@ export async function channelsOfRun(readers: ChannelReaders, owner: Owner, id: s
 export function channelsOfTurns(readers: ChannelReaders, owner: Owner, id: string, conversations: string[]): ReadableChannel[] {
   const found = new Map<string, ReadableChannel>();
   for (const conversation of conversations) {
-    const slack = /^slack:([^:]+):/.exec(conversation)?.[1];
-    if (slack && readers.slack) found.set(`slack:${slack}`, { id: slack, label: "this channel", read: (ask) => readers.slack!.readChannel(owner, id, slack, ask) });
+    // A Teams group chat has no thread in its id, and isn't a channel.
+    const [, platform, channel] = /^(slack):([^:]+):/.exec(conversation) ?? /^(teams):(.+);messageid=/.exec(conversation) ?? [];
+    const reader = readers[platform as "slack" | "teams"];
+    if (channel && reader) found.set(`${platform}:${channel}`, { id: channel, label: "this channel", read: (ask) => reader.readChannel(owner, id, channel, ask) });
   }
   if (found.size > 1) throw new ChannelReadError("This person is asking you in two channels at once, so it isn't clear which one to read. Say you can't look right now and that they can ask again in a moment.");
   return [...found.values()];
@@ -163,7 +168,7 @@ export function registerReadChannel(server: McpServer, channels: () => Promise<R
         const page = await c.read({ limit: limit ?? 50, ...(from !== undefined ? { since: from } : {}), ...(to !== undefined ? { until: to } : {}), ...(thread ? { thread } : {}) });
         const shown = page.messages.filter((m) => m.text.trim());
         if (!shown.length) return say(`Nothing was said in ${thread ? "that thread" : c.label}${since || until ? " in that time" : ""}.${page.more ? " There may be older messages: choose an earlier time." : ""}`);
-        const lines = fit(shown.map((m) => line(m, READ_MESSAGE_MAX, ` [${m.id}]${m.replies ? ` (${m.replies} ${m.replies === 1 ? "reply" : "replies"})` : ""}`)), READ_CHARS_MAX);
+        const lines = fit(shown.map((m) => line(m, READ_MESSAGE_MAX, ` [${m.id}]${m.replies ? ` (${m.replies} ${m.replies === 1 ? "reply" : "replies"}${m.lastReply ? `, last ${stamp(m.lastReply)}` : ""})` : ""}`)), READ_CHARS_MAX);
         const oldest = shown[shown.length - lines.length]!;
         const older = page.more || lines.length < shown.length;
         return say(`${thread ? `A thread in ${c.label}` : c.label}, oldest first, times in UTC, [id] opens a message's thread:\n${lines.join("\n")}${older ? `\n\nThere's more before these: call again with until: "${new Date(oldest.at).toISOString()}".` : ""}`);
