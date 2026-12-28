@@ -1314,7 +1314,7 @@ function registerAskerTools(
     {
       title: "Who can ask a bot in Slack and Teams",
       description:
-        'Who a bot takes instructions from in Slack and Teams. "everyone" (the default): everyone in the company (Slack guests, people from other workspaces in shared channels and Teams guests are left out). "selected": only the people picked. Whoever added it to Slack or Teams can always ask it. Its runs hold its owner\'s secrets, so the people who can ask it can use them: change it only when the user asked. Without mode: the current choice and who can be picked (`candidates`). people replaces the whole list; pick from candidates (via + id).',
+        'Who a bot takes instructions from in Slack and Teams. The user\'s own bots are personal: only they can ask them, and that can\'t be changed (for a bot colleagues can ask, make a team\'s bot). For a team\'s bot: "everyone" (the default): everyone in the company (Slack guests, people from other workspaces in shared channels and Teams guests are left out). "selected": only the people picked. Whoever added it to Slack or Teams can always ask it. Its runs hold its owner\'s secrets, so the people who can ask it can use them: change it only when the user asked. Without mode: the current choice and who can be picked (`candidates`). people replaces the whole list; pick from candidates (via + id).',
       inputSchema: {
         bot: z.string().max(64).describe("The bot (its id)."),
         mode: z.enum(["everyone", "selected"]).optional(),
@@ -1330,7 +1330,7 @@ function registerAskerTools(
         if (mode !== undefined || people !== undefined) await ak.set(f.owner, f.routineId, mode ?? (await ak.get(f.owner, f.routineId)).mode, people);
         const page = await askersPage(ak, folders.slack, folders.teams, f.owner, f.routineId);
         const names = page.people.map((p) => p.name).join(", ");
-        const text = page.mode === "everyone" ? `Everyone in the company can ask ${f.name} in Slack and Teams.` : page.people.length ? `Only ${names} (and whoever added it) can ask ${f.name}.` : `Only whoever added ${f.name} to Slack or Teams can ask it.`;
+        const text = page.personal ? `${f.name} is a personal bot: only its owner can ask it in Slack and Teams.` : page.mode === "everyone" ? `Everyone in the company can ask ${f.name} in Slack and Teams.` : page.people.length ? `Only ${names} (and whoever added it) can ask ${f.name}.` : `Only whoever added ${f.name} to Slack or Teams can ask it.`;
         return result(text, { ...page });
       }),
   );

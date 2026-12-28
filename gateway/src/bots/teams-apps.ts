@@ -884,7 +884,7 @@ export class TeamsApps {
       const warnKey = `${routineId}:${target}`;
       if (!this.warned.has(warnKey)) {
         this.warned.add(warnKey);
-        const text = !app.installer ? "I don't know who added me, so I'm not taking instructions. Add me to Teams again from Ambient." : askers ? onlyLine(askers, "teams", app.installerName ?? "the person who added me") : `I only take instructions from ${app.installerName ?? "the person who added me"} for now.`;
+        const text = !app.installer ? "I don't know who added me, so I'm not taking instructions. Add me to Teams again from Ambient." : askers ? onlyLine(owner, askers, "teams", app.installerName ?? "the person who added me") : `I only take instructions from ${app.installerName ?? "the person who added me"} for now.`;
         await client.send(a.serviceUrl, target, { text, textFormat: "markdown" }).catch(() => undefined);
       }
       return;

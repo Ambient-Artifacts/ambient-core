@@ -542,8 +542,8 @@ export function botAppRoutes(
       slackFail(res, err);
     }
   });
-  // Who can ask a bot in Slack and Teams: everyone in the company (the default) or only the people
-  // picked; whoever added it can always (docs/bots.md, "Who can ask it").
+  // Who can ask a bot in Slack and Teams: a person's own bot, only they; a team's, everyone in the
+  // company (the default) or only the people picked; whoever added it can always (docs/bots.md, "Who can ask it").
   r.get("/v1/app/routines/:id/askers", d.auth, async (req, res) => {
     const ak = d.askers?.();
     if (!ak) return notEnabled(res);
