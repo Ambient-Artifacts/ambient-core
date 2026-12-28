@@ -501,7 +501,7 @@ export class RoutineService {
   /** What a bot in Slack is told at the start of a run: its handle and where its news goes; null: not in Slack. */
   slackFor?: (owner: Owner, routineId: string) => Promise<{ handle: string; workspace: string | null; news: string | null } | null>;
   /** What a bot in Teams is told at the start of a run: its name and where its news goes; null: not in Teams. */
-  teamsFor?: (owner: Owner, routineId: string) => Promise<{ handle: string; news: string | null } | null>;
+  teamsFor?: (owner: Owner, routineId: string) => Promise<{ handle: string; news: string | null; writes?: boolean } | null>;
   /** A bot's conversation lanes (bots/bot-lanes.ts): a thread's session, resumed when it writes again. */
   botLanes?: import("../bots/bot-lanes.ts").BotLanes;
   /** Which lane a running bot's run is answering (its session is kept for that lane when it ends). */
@@ -510,6 +510,8 @@ export class RoutineService {
   mcpFor?: (owner: Owner, routineId: string) => Promise<{ name: string; path: string }[]>;
   /** A bot said something at the end of a run (its result): Slack answers the thread that asked. */
   onBotSaid?: (owner: Owner, routineId: string, text: string, final: boolean, runId: string) => void;
+  /** Where a person's own bot writes to them first (bots/bot-reach.ts). */
+  botReach?: import("../bots/bot-reach.ts").BotReach;
   /** A bot's run starts (its id and its token's hash): the Slack messages waiting are its to answer. */
   onBotRunStarted?: (owner: Owner, routineId: string, runId: string, tokenHash: string) => Promise<void>;
 
@@ -1465,6 +1467,10 @@ export class RoutineService {
       const w = who as unknown as { routineId: string; startedAt: number; name: string };
       await this.d.folder.afterRun(owner, { routineId: String(w.routineId), name: w.name, runId, startedAt: w.startedAt }, { memory: result.memory, handoff: result.handoff, summary: clipped, failed: result.status === "failed" });
     }
+    // Where its own words go to its owner: read before the threads this run answers let go of it.
+    const { own, notice } = out as { own?: boolean; notice: typeof out.notice };
+    const bot = who as unknown as { routineId: string; name: string };
+    const door = who.bot && owner.kind === "user" && (own || notice) ? ((await this.botReach?.at(owner, String(bot.routineId), runId)) ?? null) : null;
     // A run a Slack message started: its result goes back to that Slack thread.
     if (who.bot && this.onBotSaid) this.onBotSaid(owner, String((who as unknown as { routineId: string }).routineId), said ?? "", true, runId);
     if (who.bot && result.status === "failed" && !limit) {
@@ -1472,7 +1478,13 @@ export class RoutineService {
       this.onBotEvent?.({ kind: "bot_failed", uid: String(who.uid), routineId: String(w.routineId), bot: w.name, text: clipped ?? "", runId });
     }
     // Not awaited: the computer's report doesn't wait for Apple.
-    if (out.notice) void this.d.notifier?.notify(String(out.notice.uid), routineFailedPush({ ...out.notice, routineId: String(out.notice.routineId), runId: String(out.notice.runId) }));
+    if (notice) {
+      const push = routineFailedPush({ ...notice, routineId: String(notice.routineId), runId: String(notice.runId) });
+      if (door) void this.botReach!.failed(door, clipped ?? "", push);
+      else void this.d.notifier?.notify(String(notice.uid), push);
+    } else if (door && own && said) {
+      void this.botReach!.said(door, said, [], botThreadPush({ botId: String(bot.routineId), name: bot.name, team: null, text: said }), true);
+    }
     // A team bot's answer in its group chat: whoever wrote to it since it last spoke hears it.
     const replied = (out as { replied?: { to: string[]; routineId: string; name: string; team: string | null } | null }).replied;
     if (replied && clipped) {

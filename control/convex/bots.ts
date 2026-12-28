@@ -6,7 +6,7 @@ import type { Doc, Id } from "./_generated/dataModel.js";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server.js";
 import { assertAccount } from "./lib/account.js";
 import { assertService, secretArg } from "./lib/service.js";
-import { routineFor, teamComputer } from "./routines.js";
+import { askedInApp, routineFor, teamComputer } from "./routines.js";
 
 const access = { uid: v.id("users"), teamIds: v.array(v.id("teams")) };
 /** How much of the chat the app shows at once. Nothing is cut off: the history is kept in full. */
@@ -205,7 +205,7 @@ export const post = mutation({
     // A team's group chat: everyone else hears about it.
     const team = r.teamId ? await ctx.db.get(r.teamId) : null;
     const others = (await teamPeople(ctx, r.teamId)).filter((p) => p !== String(uid));
-    return { ok: true as const, message: messageShape(m), group: team ? { team: team.name, others, bot: { name: r.name, face: r.bot.face, color: r.bot.color ?? null, wear: r.bot.wear ?? null } } : null };
+    return { ok: true as const, message: messageShape(m), answered: kind === "answer" && question ? question._id : null, group: team ? { team: team.name, others, bot: { name: r.name, face: r.bot.face, color: r.bot.color ?? null, wear: r.bot.wear ?? null } } : null };
   },
 });
 
@@ -370,7 +370,8 @@ export const runReply = mutation({
     const found = await runByToken(ctx, runTokenHash);
     if (!found) return { ok: false as const, error: "run_over" };
     const id = await ctx.db.insert("botMessages", { routineId: found.r._id, teamId: found.r.teamId, role: "bot", kind: "result", iv, ct, runId: found.run._id, createdAt: now });
-    return { ok: true as const, id };
+    // `own`: a person's own bot says it of its own accord (nobody in the app asked): for where it writes first.
+    return { ok: true as const, id, runId: found.run._id, own: !found.r.teamId && !(await askedInApp(ctx, found.run)) };
   },
 });
 

@@ -188,6 +188,8 @@ export interface Folders {
   githubApp?: import("./github-apps.ts").GitHubApps;
   /** Who can ask each bot in Slack and Teams (docs/bots.md, "Who can ask it"). */
   askers?: import("./askers.ts").BotAskers;
+  /** Where a person's own bot writes to them first. */
+  botReach?: import("./bot-reach.ts").BotReach;
   /** Bots' own Slack apps (docs/bots.md, "Slack"). */
   slack?: import("./slack-apps.ts").SlackApps;
   /** Bots' own Microsoft Teams apps (docs/bots.md, "Microsoft Teams"). */

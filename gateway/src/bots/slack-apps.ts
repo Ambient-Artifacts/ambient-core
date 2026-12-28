@@ -1035,6 +1035,11 @@ export class SlackApps implements ChannelReader {
     return out;
   }
 
+  /** Whether a run answers in Slack already (bots/bot-reach.ts). */
+  async answering(owner: Owner, routineId: string, runId: string): Promise<"elsewhere" | null> {
+    return (await this.get<Replies>(owner, REPLY, routineId))?.targets?.some((t) => t.runId === runId) ? "elsewhere" : null;
+  }
+
   /** The channels a run is answering in: where its token's run was asked, not direct messages. */
   async askedIn(owner: Owner, routineId: string, runTokenHash: string): Promise<{ id: string; label: string }[]> {
     const r = await this.get<Replies>(owner, REPLY, routineId);

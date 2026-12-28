@@ -1421,6 +1421,38 @@ registration and a free Azure Bot (F0) in the company's Azure subscription
 - **Not yet:** a new secret before the two years are up, and installing it for the owner without the
   Add tap.
 
+## Where a bot writes to you
+
+A person's own bot writes to them first in **one place they choose**, as Amb does (`reach` in
+[Amb's settings](#ambs-settings)): `"app"` (the default) or `"teams"`, a direct message from the bot
+in Microsoft Teams. The rules are Amb's too, decided in code (`gateway/src/bots/bot-reach.ts`):
+
+- **What it says first goes to that place, never to both.** The result of a run nobody asked for in
+  the app, what it says or sends while such a run works, its questions, and a failed run its owner
+  would get a push about. It's always in its thread in the app as well. With `"app"` nothing
+  changes: questions and failures push, results wait in the thread.
+- **An answer goes back where it was asked, and only there.** Written to in the app, it answers in
+  the app; in a Slack or Teams chat or thread, there. A result after an answer to its question is
+  still its own work, and goes to the chosen place.
+- **Its questions are cards** with a button per choice (see "Its questions as cards"), after Ambient
+  looked at them first (`delegate`). They're answered in either place; answered in the app, by
+  Ambient or in Slack, the card in Teams says so. This includes a service's "Send this as you?".
+- **Only its owner reads it.** It writes in the direct chat of the one person it listens to in Teams,
+  never in a channel. `to` in the answers below is the name Teams knows them by: when the owner
+  wasn't found by their sign-in email, that's the admin who connected Teams, so the app shows it
+  next to the choice.
+- **Nothing gets lost.** Teams can be chosen once there's a direct chat (the owner opened it in
+  Teams or wrote to it; 400 `not_connected` before). When Teams refuses a message, or the bot's
+  thread was open in the app in the last 90 seconds, a push goes out instead. A chat Teams closed
+  (403, 404) is forgotten: the choice shows the app until its owner writes there again.
+- **Personal bots only.** A team's bot writes in its group chat and in the channel its owners chose
+  (400 `team_bot`). A personal bot can have both: news for a channel is still its `post_to_teams`.
+
+`GET /v1/app/routines/:id/reach` → `{ "reach": "app", "channels": [{ "kind": "teams", "to": "Lena
+Vogel" }], "personal": true }`; `PUT` with `{ "reach" }` → the same. MCP tool `where_bot_writes`
+(`{ bot, reach? }`). Kept as a sealed record (`bot:reach`), with the direct chat in `teams:app`.
+Slack can follow with a door of its own (`BotDoor`).
+
 ## Who can ask it
 
 **A person's own bot is personal: only they can ask it** in Slack and Teams, with nothing to choose
