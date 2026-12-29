@@ -258,6 +258,10 @@ describe("a bot's own Slack app", () => {
     expect(start.env.SLACK_BOT_TOKEN).toBe("xoxb-chatty");
     // Its first run: the wake-up, with the Slack message among what's new in its thread.
     expect(start.resume?.message).toContain("Slack: Lena (your owner) wrote to you on Slack (in a channel): what broke last night?");
+    // It answers there, so a bot that writes to its owner first elsewhere doesn't say it twice (bots/bot-reach.ts).
+    const owner = { kind: "user" as const, uid: lena.user.uid };
+    expect(await s.folders.slack!.answering(owner, bot, start.run.id)).toBe("elsewhere");
+    expect(await s.folders.slack!.answering(owner, bot, "another-run")).toBeNull();
     await hostCall(host, "POST", `/v1/host/runs/${start.run.id}`, { status: "succeeded", summary: "**Two things** broke: [the digest](https://x.dev/1) and the scan." });
     await s.folders.slack!.idle();
     const answer = posts().at(-1)!;

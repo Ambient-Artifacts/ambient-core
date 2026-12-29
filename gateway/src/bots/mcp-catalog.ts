@@ -34,6 +34,21 @@ export interface CatalogEntry {
    */
   app?: RegisteredApp;
   scope?: string;
+  /** Goes to a person's own bots and Amb, never to a team's: what's behind it is that person's alone (their chats). */
+  personal?: true;
+  /** Its tools that act in the person's name, when it has some that need more than the connection. */
+  acts?: Acts;
+}
+
+/**
+ * Tools that do something as the person, where others see it (a chat message). A bot that has the
+ * connection doesn't have these until its owner allowed that too, and each call is confirmed by
+ * the owner first, whatever the bot says. `preview` is the server's own tool that puts such a call
+ * in words (who gets it, the text): asked by the gateway for the confirmation, never given to a bot.
+ */
+export interface Acts {
+  tools: string[];
+  preview: string;
 }
 
 /** The services where Ambient has an app registered by hand. */
@@ -90,6 +105,7 @@ export interface Probe {
 export const PROBES: Record<string, Probe> = {
   gmail: { tool: "list_labels", args: {} },
   outlook: { tool: "get_me", args: {} },
+  teams: { tool: "list_chats", args: { top: 1 } },
   // Property 0: the dimensions and metrics every property has, so no one's property id is needed.
   googleanalytics: { tool: "get_metadata", args: { name: "properties/0/metadata" } },
   notion: { tool: "notion-get-self", args: {} },
@@ -106,6 +122,9 @@ export const CATALOG: CatalogEntry[] = [
   // Ambient's own server over Microsoft Graph (microsoft-mcp.ts): Microsoft's sign-in, with Ambient's Microsoft app.
   // Its id stays "outlook" (connections and the app's logo are keyed by it); since 2026-12-22 it has files too.
   r("outlook", "Microsoft 365", `${SELF}/v1/microsoft/mcp`, "Outlook mail, calendar, OneDrive and SharePoint files", "work", "microsoft", "offline_access User.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite Files.ReadWrite.All"),
+  // Ambient's own server over Graph for the person's own Teams (microsoft-teams-mcp.ts), apart from Microsoft 365:
+  // its permissions need an admin's yes in most companies, and mail and files shouldn't wait on that.
+  { ...r("teams", "Teams chats", `${SELF}/v1/microsoft/teams/mcp`, "Read your Teams chats, and send as you if you allow it", "work", "microsoft", "offline_access User.Read Chat.Read ChatMessage.Send Team.ReadBasic.All Channel.ReadBasic.All ChannelMessage.Read.All ChannelMessage.Send"), personal: true, acts: { tools: ["send_chat_message", "post_channel_message"], preview: "preview_send" } },
   r("googledrive", "Google Drive", "https://drivemcp.googleapis.com/mcp/v1", "Files, folders and comments", "work", "google", "https://www.googleapis.com/auth/drive"),
   e("notion", "Notion", "https://mcp.notion.com/mcp", "Read, search and write pages and databases", "work"),
   e("atlassian", "Jira and Confluence", "https://mcp.atlassian.com/v1/mcp", "Issues, sprints and wiki pages", "work"),

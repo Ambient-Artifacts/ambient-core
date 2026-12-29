@@ -14,6 +14,7 @@ import type { AmbReach } from "../channels/reach.ts";
 import type { RoutineKeys } from "../routines/keys.ts";
 import { RoutineError, type Actor, type RoutineService } from "../routines/service.ts";
 import type { AmbientChat } from "./ambient.ts";
+import type { BotReach } from "./bot-reach.ts";
 import type { BotService } from "./service.ts";
 
 const PURPOSE = "decision";
@@ -143,6 +144,8 @@ export class DecisionService {
       channels: Channel[];
       /** Where what Amb says first goes: the person's channel, or the app's push (channels/reach.ts). */
       reach?: AmbReach;
+      /** Where a person's own bot writes to them first, when that's a channel of its own (bots/bot-reach.ts). */
+      botReach?: Pick<BotReach, "ask">;
       /** The person as an actor with everything their roles allow (for answers Ambient files). */
       actorFor: (uid: string) => Promise<Actor>;
       now?: () => number;
@@ -321,6 +324,11 @@ export class DecisionService {
     const attached = q.files?.length ? `\n\n📎 ${q.files.join(", ")}: in ${q.bot.name}'s thread.` : "";
     const text = `${q.bot.name} asks: ${q.question}${work}${attached}${suggestion ? `\n\nI'd go with “${suggestion.option}”${suggestion.why ? `: ${suggestion.why}` : "."}` : ""}`;
     await this.d.ambient.say(q.uid, text, String(row.id));
+    // The bot asks them itself where they have it write (its Teams chat); else Amb's place or a push.
+    if (!q.team && this.d.botReach) {
+      const details = [q.details, q.files?.length ? `📎 ${q.files.join(", ")}: in my thread in Ambient.` : "", suggestion ? `Ambient would go with “${suggestion.option}”${suggestion.why ? `: ${suggestion.why}` : "."}` : ""].filter(Boolean).join("\n\n");
+      if (await this.d.botReach.ask({ kind: "user", uid: q.uid }, q.routineId, { id: q.questionId, text: q.question, choices: q.choices, ...(details ? { details } : {}) })) return;
+    }
     if (this.d.reach) {
       // One place hears of it: their channel (the question with its answers to pick from), or a push.
       void this.d.reach.tell(q.uid, text, botQuestionPush({ botId: q.routineId, name: q.bot.name, team: q.team, question: q.question }), { decisionId: String(row.id), choices: q.choices }).catch(() => undefined);
