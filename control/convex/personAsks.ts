@@ -106,8 +106,8 @@ export const people = query({
 });
 
 export const propose = mutation({
-  args: { ...secretArg, runTokenHash: v.string(), to: v.id("users"), iv: v.string(), ct: v.string(), hash: v.string(), placeIv: v.optional(v.string()), placeCt: v.optional(v.string()), now: v.number() },
-  handler: async (ctx, { secret, runTokenHash, to, iv, ct, hash, placeIv, placeCt, now }) => {
+  args: { ...secretArg, runTokenHash: v.string(), to: v.id("users"), iv: v.string(), ct: v.string(), hash: v.string(), placeIv: v.optional(v.string()), placeCt: v.optional(v.string()), /** What its thread keeps when it goes out without its owner reading it: whom it asked what, and why them. */ noteIv: v.optional(v.string()), noteCt: v.optional(v.string()), now: v.number() },
+  handler: async (ctx, { secret, runTokenHash, to, iv, ct, hash, placeIv, placeCt, noteIv, noteCt, now }) => {
     assertService(secret);
     const refuse = (error: string) => ({ ok: false as const, error });
     const found = await runByToken(ctx, runTokenHash);
@@ -130,6 +130,7 @@ export const propose = mutation({
     if (await full(ctx, to, now)) return refuse("person_full");
     const id = await ctx.db.insert("botPersonAsks", { fromId: r._id, toUid: to, fromRunId: run._id, chain: run.chain ?? String(run._id), hash, status: auto ? "approved" : "proposed", ...(auto ? { auto } : {}), iv, ct, ...(placeIv && placeCt ? { placeIv, placeCt } : {}), createdAt: now, expiresAt: now + (auto ? EXPIRES_MS : KEEP_MS) });
     for (const old of await ctx.db.query("botPersonAsks").withIndex("by_from", (q) => q.eq("fromId", r._id).lt("createdAt", now - KEEP_MS)).take(20)) if (old.status !== "approved" && old.status !== "sent") await ctx.db.delete(old._id);
+    if (auto && noteIv && noteCt) await ctx.db.insert("botMessages", { routineId: r._id, teamId: r.teamId, role: "bot", kind: "message", iv: noteIv, ct: noteCt, runId: run._id, aside: true, createdAt: now });
     return { ok: true as const, id, auto };
   },
 });

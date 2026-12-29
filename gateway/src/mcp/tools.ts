@@ -23,7 +23,7 @@ import { registerSettingsTools } from "./settings-tools.ts";
 import { ANSWER_TOOLS, BOT_TOOLS } from "./bot-principal.ts";
 import { QUESTION_MAX as ASK_MAX, type AskResult, type BotAsks } from "../bots/asks.ts";
 import { TASK_MAX, type BotHandovers } from "../bots/handovers.ts";
-import { PERSON_CHOICES_MAX, PERSON_QUESTION_MAX, type PersonAsks } from "../bots/person-asks.ts";
+import { PERSON_CHOICES_MAX, PERSON_QUESTION_MAX, WHY_MAX, type PersonAsks } from "../bots/person-asks.ts";
 import { channelsOfRun, channelsOfTurns, registerReadChannel } from "../channels/channel-read.ts";
 import { AMB } from "../channels/amb-doors.ts";
 import { describeAccount, registerAccountTools } from "./account-tools.ts";
@@ -378,13 +378,14 @@ function registerAskPerson(server: McpServer, asks: PersonAsks, runTokenHash: st
       inputSchema: {
         person: z.string().min(1).max(100).describe("Their name, as your instructions list it."),
         question: z.string().min(1).max(PERSON_QUESTION_MAX).describe("One question, friendly and short, that makes sense to someone who knows nothing of your run: what it's about, what you need to know, and why, with links. In the language they work in. No secrets, and nothing private about your owner or others that they needn't know."),
+        why: z.string().min(1).max(WHY_MAX).describe("Why this person, in a few words, with where you know it from (\"led the call with Graz on 12 Dec\", \"you told me\"). It isn't sent to them; your owner reads it, and for a team's bot anyone in the team can."),
         choices: z.array(z.string().min(1).max(80)).max(PERSON_CHOICES_MAX).optional().describe("Answers to pick from with a tap, when there are a few clear ones. They can always answer in their own words."),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
-    async ({ person, question, choices }: { person: string; question: string; choices?: string[] }) => {
+    async ({ person, question, why, choices }: { person: string; question: string; why: string; choices?: string[] }) => {
       try {
-        const q = await asks.propose(runTokenHash, person, question, choices);
+        const q = await asks.propose(runTokenHash, person, question, why, choices);
         const then = `Don't wait and don't ask anyone else the same: finish your own work without it, and say in your last message what you asked. You're started again when ${q.person} answers.`;
         return { content: [{ type: "text" as const, text: q.questionId === null ? `It's on its way to ${q.person}: your owner lets you ask people by yourself. ${then}` : `Your owner is asked whether this may go to ${q.person}. Nothing has been sent yet. ${then}` }], structuredContent: { question: q.questionId } };
       } catch (err) {

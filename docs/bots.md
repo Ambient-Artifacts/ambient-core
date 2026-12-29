@@ -1204,7 +1204,8 @@ their answer ──▶ A's thread, and A starts with it, once
 ```
 
 - **Who:** the people in its team (a person's own bot: in their teams), never anyone outside. Its
-  instructions list them by name (up to 30), and the brain says who does what. Its owner isn't one
+  instructions list them by name only (up to 30): who does what it finds out in the brain, where
+  it's up to date, in whatever way it likes. Its owner isn't one
   of them: that's `ask_owner`.
 - **Person or bot?** The instructions say it by what's missing: written down, look it up; something
   another bot watches or can look up, that bot; in someone's head or theirs to judge, that person; a
@@ -1212,6 +1213,9 @@ their answer ──▶ A's thread, and A starts with it, once
 - **The owner reads it first.** The message is in the question, up to 1,000 characters, with the
   answers to pick from. Only a plain yes sends it, exactly as read; "yes, but…" is an answer the bot
   reads. Ambient never says that yes for them.
+- **Why this person.** The bot has to say it in a few words (`why`). Its owner sees it with the
+  question, in Ambient; it isn't posted in the Slack or Teams thread the bot works in, and the person
+  doesn't get it (though a team bot's thread is open to everyone in the team). On "auto" the bot's thread keeps whom it asked what, and why.
 - **What the person gets** is a decision like their own bots' ("Decisions"), with the bot's face,
   whose bot it is and who can read the answer. They answer with a tap or in their own words, once.
   Their Ambient doesn't answer for them, and they don't get into the bot's thread.

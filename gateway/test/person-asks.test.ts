@@ -9,6 +9,7 @@ import { appCall, INVITE, mcpClient, signIn, startStack, text, type AppSession, 
 const needed = { every: "needed", time: "09:00", timezone: "Europe/Vienna" };
 const info = { hostname: "srv-people", os: "Linux 6.8", runner: "0.22.1", claude: "2.1.326 (Claude Code)" };
 const Q = "Did the customer in Graz want invoices monthly or per project? It isn't in the meeting note.";
+const WHY = "He led the call with the customer in Graz on 12 December.";
 const DAY = 24 * 60 * 60_000;
 
 type Json = Record<string, unknown>;
@@ -38,9 +39,9 @@ const finish = (r: Run) => hostCall(host, "POST", `/v1/host/runs/${r.runId}`, { 
 const requested = async () => ((await hostCall(host, "POST", "/v1/host/sync", { info })).json.routines as { name: string; runRequested: boolean }[]).filter((r) => r.runRequested).map((r) => r.name);
 const brain = (r: Run) => mcpClient(`${s.origin}/mcp`, r.token);
 const tools = async (r: Run) => (await (await brain(r)).listTools()).tools.map((t) => t.name);
-const ask = async (c: Client, person: string, question = Q, choices?: string[]) => text(await c.callTool({ name: "ask_person", arguments: { person, question, ...(choices ? { choices } : {}) } }));
+const ask = async (c: Client, person: string, question = Q, choices?: string[]) => text(await c.callTool({ name: "ask_person", arguments: { person, question, why: WHY, ...(choices ? { choices } : {}) } }));
 const reply = (said: string) => as(lena, "POST", `/v1/app/routines/${scout}/thread`, { text: said });
-const openQuestion = async () => ((await as(lena, "GET", `/v1/app/routines/${scout}/thread`)).json as { openQuestion: { id: string; text: string; choices: string[] } | null }).openQuestion;
+const openQuestion = async () => ((await as(lena, "GET", `/v1/app/routines/${scout}/thread`)).json as { openQuestion: { id: string; text: string; choices: string[]; details?: string | null } | null }).openQuestion;
 const waiting = async (who: AppSession) => (await as(who, "GET", "/v1/app/decisions")).json.decisions as Decision[];
 const states = () => s.t.run(async (ctx) => (await ctx.db.query("botPersonAsks").collect()).map((a) => a.status));
 const messageOf = (r: Run) => (r.json.resume as { message: string }).message;
@@ -119,6 +120,10 @@ describe("a bot asks someone in the team", () => {
     expect(q.text).toContain(Q);
     expect(q.text).toContain("Monthly / Per project");
     expect(q.choices).toEqual(["Send it", "Not now"]);
+    // Why him is for her: with the question, not in it (Slack and Teams show that), and not for him.
+    expect(q.text).not.toContain(WHY);
+    const hers = (await until(() => waiting(lena), (x) => x.length > 0))[0]!;
+    expect(hers.details).toBe(`Why Jonas Berg: ${WHY}`);
     await finish(run);
     await tick();
     expect(await waiting(jonas)).toEqual([]);
@@ -130,6 +135,7 @@ describe("a bot asks someone in the team", () => {
     expect(d!.details).toContain("Lena Vogel can read it");
     const chat = (await as(jonas, "GET", "/v1/app/ambient/chat")).json.messages as { text: string }[];
     expect(chat.at(-1)!.text).toContain("Scout, Lena Vogel's bot, asks you:");
+    expect(JSON.stringify([d, chat])).not.toContain(WHY);
     // A plain yes is dealt with: the bot has nothing to do until the answer.
     expect(await requested()).toEqual([]);
 
@@ -144,6 +150,19 @@ describe("a bot asks someone in the team", () => {
     // Answered once: not again, and it's no way into the bot's thread.
     expect((await as(jonas, "POST", `/v1/app/decisions/${d!.id}`, { option: "Monthly" })).status).toBe(409);
     expect((await as(jonas, "GET", `/v1/app/routines/${scout}/thread`)).status).toBe(404);
+  });
+
+  it("why this person isn't posted where the bot works (a Slack or Teams thread)", async () => {
+    const before = s.bots.onSaid;
+    const posted: unknown[] = [];
+    s.bots.onSaid = (...a) => void posted.push(a.slice(2));
+    try {
+      await ask(await brain(await start(scout)), "Jonas");
+    } finally {
+      s.bots.onSaid = before;
+    }
+    expect(JSON.stringify(posted)).toContain("Ask Jonas Berg this?");
+    expect(JSON.stringify(posted)).not.toContain(WHY);
   });
 
   it("the owner's no, or a yes with a but, sends nothing", async () => {
@@ -219,6 +238,9 @@ describe("the setting", () => {
     expect(await ask(await brain(run), "Jonas")).toContain("on its way to Jonas Berg");
     expect(await openQuestion()).toBeNull();
     expect((await waiting(jonas)).map((d) => d.question)).toEqual([Q]);
+    // She can read in its thread whom it asked what, and why.
+    const said = ((await as(lena, "GET", `/v1/app/routines/${scout}/thread`)).json.messages as { role: string; text: string }[]).map((m) => [m.role, m.text]);
+    expect(said).toEqual([["bot", `I asked Jonas Berg: ${Q}\n\nWhy Jonas Berg: ${WHY}`]]);
   });
 
   it('"off": it doesn\'t know them and can\'t ask; turned off after the yes, nothing goes out', async () => {
