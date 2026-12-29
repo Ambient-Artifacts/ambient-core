@@ -221,6 +221,8 @@ export class SlackApps implements ChannelReader {
       startNow?: (hostId: string, routineId: string) => void;
       /** A bot's conversation lanes: a thread's session, and how far it has read (bots/bot-lanes.ts). */
       lanes?: import("./bot-lanes.ts").BotLanes;
+      /** What was said before a message to a bot, for its run only (channels/earlier.ts). */
+      earlier: import("../channels/earlier.ts").EarlierMessages;
       /** Where files sent with a message are kept (the bot's thread). */
       attachments?: Attachments;
       fetchImpl?: typeof fetch;

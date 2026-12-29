@@ -373,7 +373,7 @@ export class BotService {
     for (const m of out.messages) {
       const body = await openMessage(this.d.routines.keys, owner, m.iv, m.ct).catch(() => null);
       // Files with it go along by reference: the runner fetches them with the run's token.
-      if (body?.text || body?.files?.length) messages.push({ text: body.text ?? "", who: m.authorName ?? (m.role === "ambient" ? "Ambient" : "Your owner"), at: m.createdAt, ...(body.files?.length ? { files: body.files } : {}) });
+      if (body?.text || body?.files?.length) messages.push({ text: await this.d.routines.textForRun(owner, runTokenHash, body), who: m.authorName ?? (m.role === "ambient" ? "Ambient" : "Your owner"), at: m.createdAt, ...(body.files?.length ? { files: body.files } : {}) });
     }
     // A Slack or Teams message among them: this run answers it there.
     if (this.onTookSlack && out.messages.some((m) => m.authorName === "Slack" || m.authorName === "Teams")) {

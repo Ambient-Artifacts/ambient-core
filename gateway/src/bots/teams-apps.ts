@@ -259,6 +259,8 @@ export class TeamsApps implements ChannelReader {
       emailOf?: (uid: string) => Promise<string | null>;
       /** A bot's conversation lanes: a thread's session, and how far it has read (bots/bot-lanes.ts). */
       lanes?: import("./bot-lanes.ts").BotLanes;
+      /** What was said before a message to a bot, for its run only (channels/earlier.ts). */
+      earlier: import("../channels/earlier.ts").EarlierMessages;
       /** Where files sent with a message are kept (the bot's thread), and read back for a link. */
       attachments?: Attachments;
       /** Answers a bot's open question as `uid` (a click on its card, or a reply); "gone" when it isn't open any more. */

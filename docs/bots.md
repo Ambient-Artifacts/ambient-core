@@ -1567,6 +1567,14 @@ serves depends on where it's written to, decided in code, never by the model:
   again). Graph lists threads by their last answer and takes no dates, so a range is found by
   reading up to 6 pages of 50 threads, and a thread answered in the range counts. What a card says
   is read too. Group chats can't be read: that consent covers a team's channels only.
+- **What it read isn't kept** (`gateway/src/channels/earlier.ts`). A bot's thread in Ambient shows
+  what was asked and what the bot answered, never the channel's or thread's earlier messages: a team
+  bot's thread is read by the whole team, also by people who aren't in that (private) channel. They
+  go to the run that takes the message, in a sealed record of their own that's deleted when that run
+  ends (kept while Claude's limit holds the run, since it starts again with them; what a gateway
+  restart left goes when the bot's next run ends). Every channel is treated alike, so nothing asks
+  whether one is private. The answer itself is kept and can repeat what the bot read. Amb's channel
+  turns were never kept with it.
 - **A read that fails is said.** When the platform refuses the thread or the channel, the message
   says so and why (e.g. its owner has to tap Allow again), and the gateway logs it; before, a
   refused thread looked like an empty one.

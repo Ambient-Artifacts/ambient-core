@@ -282,12 +282,15 @@ describe("a bot's own Slack app", () => {
     await sendEvent({ type: "event_callback", event_id: "EvPin1", event: { type: "app_mention", user: "U_LENA", text: "<@U_BOT> is *the export* ok? <https://x.dev/e|log>", channel: "C9", ts: "1700000000.0101" } });
     await s.folders.slack!.idle();
     const thread = (await call("GET", `/v1/app/routines/${bot}/thread`)).json.messages as { author: string | null; text: string }[];
-    expect(thread.filter((m) => m.author === "Slack").at(-1)!.text).toMatchInlineSnapshot(`
+    expect(thread.filter((m) => m.author === "Slack").at(-1)!.text).toMatchInlineSnapshot(`"Lena (your owner) wrote to you on Slack (in a channel): is *the export* ok? log (https://x.dev/e)"`);
+    const start = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string }; resume: { message: string } };
+    expect(start.resume.message.replace(/It's now [^,]+, \d\d:\d\d in /, "It's now <time> in ")).toMatchInlineSnapshot(`
       "Lena (your owner) wrote to you on Slack (in a channel): is *the export* ok? log (https://x.dev/e)
 
-      (Your answer goes back to that Slack thread on its own. Write like a colleague in chat: short, a few lines at most, one message. No headings, no apologies or explanations of your setup unless asked; ask one question if you need something.)"
+      (Your answer goes back to that Slack thread on its own. Write like a colleague in chat: short, a few lines at most, one message. No headings, no apologies or explanations of your setup unless asked; ask one question if you need something.)
+
+      It's now <time> in Europe/Vienna, where your wake-ups' times are. You have no wake-ups booked."
     `);
-    const start = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string } };
     await hostCall(host, "POST", `/v1/host/runs/${start.run.id}`, { status: "succeeded", summary: "**No**: it [failed](https://x.dev/run/7) at 03:10.\n\n- retry at 04:00" });
     await s.folders.slack!.idle();
     expect(effects(from)).toMatchInlineSnapshot(`
@@ -329,7 +332,12 @@ describe("a bot's own Slack app", () => {
           "label": "Slack › the export is broken again",
           "url": "https://acme.slack.example/archives/C7/p17000000004",
         },
-        "text": "Lena (your owner) wrote to you on Slack (in a channel): and now?
+        "text": "Lena (your owner) wrote to you on Slack (in a channel): and now?",
+      }
+    `);
+    const drain = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string }; resume: { message: string } };
+    expect(drain.resume.message.replace(/It's now [^,]+, \d\d:\d\d in /, "It's now <time> in ")).toMatchInlineSnapshot(`
+      "Lena (your owner) wrote to you on Slack (in a channel): and now?
 
       The thread so far (oldest first):
       - Max: the export is broken again
@@ -337,10 +345,10 @@ describe("a bot's own Slack app", () => {
       - you: I looked at it yesterday
       - Lena: @you can you check again?
 
-      (Your answer goes back to that Slack thread on its own. Write like a colleague in chat: short, a few lines at most, one message. No headings, no apologies or explanations of your setup unless asked; ask one question if you need something.)",
-      }
+      (Your answer goes back to that Slack thread on its own. Write like a colleague in chat: short, a few lines at most, one message. No headings, no apologies or explanations of your setup unless asked; ask one question if you need something.)
+
+      It's now <time> in Europe/Vienna, where your wake-ups' times are. You have no wake-ups booked."
     `);
-    const drain = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string } };
     await hostCall(host, "POST", `/v1/host/runs/${drain.run.id}`, { status: "succeeded", summary: "" });
     await s.folders.slack!.idle();
   });
@@ -354,12 +362,17 @@ describe("a bot's own Slack app", () => {
       {
         "lane": null,
         "place": null,
-        "text": "Lena (your owner) wrote to you on Slack (in a direct message): status?
-
-      (Your answer goes back to that Slack thread on its own. Write like a colleague in chat: short, a few lines at most, one message. No headings, no apologies or explanations of your setup unless asked; ask one question if you need something.)",
+        "text": "Lena (your owner) wrote to you on Slack (in a direct message): status?",
       }
     `);
-    const drain = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string } };
+    const drain = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string }; resume: { message: string } };
+    expect(drain.resume.message.replace(/It's now [^,]+, \d\d:\d\d in /, "It's now <time> in ")).toMatchInlineSnapshot(`
+      "Lena (your owner) wrote to you on Slack (in a direct message): status?
+
+      (Your answer goes back to that Slack thread on its own. Write like a colleague in chat: short, a few lines at most, one message. No headings, no apologies or explanations of your setup unless asked; ask one question if you need something.)
+
+      It's now <time> in Europe/Vienna, where your wake-ups' times are. You have no wake-ups booked."
+    `);
     await hostCall(host, "POST", `/v1/host/runs/${drain.run.id}`, { status: "succeeded", summary: "" });
     await s.folders.slack!.idle();
   });
@@ -591,12 +604,13 @@ describe("a bot's own Slack app", () => {
   it("reads the thread it's tagged in: what people said before, also to each other", async () => {
     await sendEvent({ type: "event_callback", event_id: "EvT1", event: { type: "app_mention", user: "U_LENA", text: "<@U_BOT> can you check again?", channel: "C7", ts: "1700000000.7", thread_ts: "1700000000.5" } });
     await s.folders.slack!.idle();
+    // Its thread in Ambient shows what was asked; what was said before it is for its run only.
     const thread = (await call("GET", `/v1/app/routines/${bot}/thread`)).json.messages as { text: string }[];
-    const last = thread.at(-1)!.text;
-    expect(last).toContain("Lena (your owner) wrote to you on Slack (in #anomalies): can you check again?");
+    expect(thread.at(-1)!.text).toBe("Lena (your owner) wrote to you on Slack (in #anomalies): can you check again?");
+    const drain = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string }; resume: { message: string } };
+    const last = drain.resume.message;
     expect(last).toContain("The thread so far (oldest first):\n- Max: the export is broken again\n- Lena: since this morning, see the screenshot [error.png]\n- you: I looked at it yesterday");
     expect(last).not.toContain("- Lena: @you can you check again?");
-    const drain = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string } };
     await hostCall(host, "POST", `/v1/host/runs/${drain.run.id}`, { status: "succeeded", summary: "Checked." });
     await s.folders.slack!.idle();
   });
@@ -611,7 +625,9 @@ describe("a bot's own Slack app", () => {
   it("tagged at the top of a channel, gets its last messages, and reads further back with read_channel", async () => {
     await sendEvent({ type: "event_callback", event_id: "EvC1", event: { type: "app_mention", user: "U_LENA", text: "<@U_BOT> given all these alerts, what do we need to do?", channel: "C8", ts: "1700190100.000100" } });
     await s.folders.slack!.idle();
-    const message = await lastMessage();
+    expect(await lastMessage()).toMatch(/^Lena \(your owner\) wrote to you on Slack \([^)]+\): given all these alerts, what do we need to do\?$/);
+    const start = await startRun();
+    const message = start.resume.message;
     expect(message).toContain("what do we need to do?\n\nLast said in this channel before that");
     expect(message).toContain("- 2023-11-17 03:00 Max: is this bad?");
     // Another app's post by its name, also when it's only attachments; 20 in all, the newest.
@@ -619,8 +635,6 @@ describe("a bot's own Slack app", () => {
     expect(message).toContain("Check 12 failed");
     expect(message).not.toContain("Check 11 failed");
 
-    const start = await startRun();
-    expect(start.resume.message).toContain("Check 30 failed");
     const mcp = await mcpClient(`${s.origin}/mcp`, start.runToken);
     const read = async (args: Record<string, unknown> = {}) => (await mcp.callTool({ name: "read_channel", arguments: args })) as { isError?: boolean; content: { text: string }[] };
     // The day before too: everything but the join, the alert with its thread's id.
@@ -645,14 +659,32 @@ describe("a bot's own Slack app", () => {
     expect(text(other)).toContain("only read a channel you were just asked in");
     await mcp.close();
     await endRun(start.run.id);
+    // Nor does it turn up in the thread afterwards.
+    expect(JSON.stringify((await call("GET", `/v1/app/routines/${bot}/thread`)).json)).not.toContain("Check 30 failed");
+  });
+
+  it("tagged while it works: the run gets the channel's last messages through its inbox, and the thread still shows only what was asked", async () => {
+    await sendEvent({ type: "event_callback", event_id: "EvI1", event: { type: "app_mention", user: "U_LENA", text: "<@U_BOT> look into it", channel: "C8", ts: "1700190110.000100" } });
+    await s.folders.slack!.idle();
+    const start = await startRun();
+    await new Promise((r) => setTimeout(r, 5));
+    await sendEvent({ type: "event_callback", event_id: "EvI2", event: { type: "app_mention", user: "U_LENA", text: "<@U_BOT> and this one too", channel: "C8", ts: "1700190120.000100" } });
+    await s.folders.slack!.idle();
+    // Asked for twice (the runner didn't get the first answer): the same both times.
+    for (let i = 0; i < 2; i++) {
+      const inbox = (await hostCall(start.runToken, "GET", "/v1/bot/inbox")).json as { messages: { text: string }[] };
+      expect(inbox.messages.at(-1)!.text).toMatch(/and this one too\n\nLast said in this channel before that[\s\S]*Check 30 failed[\s\S]*\(Your answer goes back/);
+    }
+    expect(await lastMessage()).toMatch(/: and this one too$/);
+    await endRun(start.run.id);
   });
 
   it("asked in a direct message, or by nobody, reads no channel", async () => {
     await sendEvent({ type: "event_callback", event_id: "EvC2", event: { type: "message", channel_type: "im", user: "U_LENA", text: "what's up in #ops?", channel: "D5", ts: "1700190200.000100" } });
     await s.folders.slack!.idle();
-    expect(await lastMessage()).not.toContain("Last said in this channel");
     for (let i = 0; i < 2; i++) {
       const start = await startRun();
+      expect(start.resume?.message ?? "").not.toContain("Last said in this channel");
       const mcp = await mcpClient(`${s.origin}/mcp`, start.runToken);
       const out = (await mcp.callTool({ name: "read_channel", arguments: {} })) as { isError?: boolean };
       expect(out.isError).toBe(true);
@@ -667,17 +699,20 @@ describe("a bot's own Slack app", () => {
     try {
       await sendEvent({ type: "event_callback", event_id: "EvC3", event: { type: "app_mention", user: "U_LENA", text: "<@U_BOT> and these?", channel: "C403", ts: "1700190300.000100" } });
       await s.folders.slack!.idle();
-      expect(await lastMessage()).toContain("in the channel couldn't be read: Slack hasn't allowed you to read this channel yet: your owner taps Allow again");
+      let start = await startRun();
+      expect(start.resume.message).toContain("in the channel couldn't be read: Slack hasn't allowed you to read this channel yet: your owner taps Allow again");
+      await endRun(start.run.id);
       await sendEvent({ type: "event_callback", event_id: "EvC4", event: { type: "app_mention", user: "U_LENA", text: "<@U_BOT> and this?", channel: "C403", ts: "1700190400.000100", thread_ts: "1700190000.000100" } });
       await s.folders.slack!.idle();
-      const inThread = await lastMessage();
+      start = await startRun();
+      const inThread = start.resume.message;
       expect(inThread).toContain("in the thread couldn't be read");
       expect(inThread).not.toContain("The thread so far");
       expect(warn.mock.calls.map((c) => String(c[0])).join("\n")).toContain("[slack] couldn't read the thread a message is in");
+      await endRun(start.run.id);
     } finally {
       warn.mockRestore();
     }
-    await endRun((await startRun()).run.id);
   });
 
   it("keeps a thread as a lane: the next mention there resumes that thread's session, with only what's new", async () => {
