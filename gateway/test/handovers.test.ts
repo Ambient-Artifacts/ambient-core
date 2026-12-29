@@ -242,9 +242,14 @@ describe("it stays calm", () => {
     expect(await handOver(c, "Builder")).toContain("proposed exactly this already");
     await handOver(c, "Keeper", "Write the bug down.");
     expect(await handOver(c, "Keeper", "Tidy the page on sign-in.")).toContain("already wait for your owner's yes");
+    // Left lying for 3 days, they don't hold it up any longer; and it hears what it has left.
+    await s.t.run(async (ctx) => { for (const h of await ctx.db.query("botHandovers").collect()) await ctx.db.patch(h._id, { createdAt: h.createdAt - 3 * 24 * 60 * 60_000 - 1000 }); });
+    const said = await handOver(c, "Keeper", "Tidy the page on sign-in.");
+    expect(said).toContain("Nothing has started yet");
+    expect(said).toContain("You can hand work over 4 more times today.");
     await s.t.run(async (ctx) => { for (const h of await ctx.db.query("botHandovers").collect()) await ctx.db.patch(h._id, { status: "done" }); });
-    for (const n of [3, 4, 5]) {
-      expect(await handOver(c, "Keeper", `Task ${n}.`)).toContain("Nothing has started yet");
+    for (const n of [2, 3, 4, 5]) {
+      expect(await handOver(c, "Keeper", `Task ${n}.`)).toContain(n === 5 ? "That was the last time you can hand work over today." : "Nothing has started yet");
       await s.t.run(async (ctx) => { for (const h of await ctx.db.query("botHandovers").collect()) await ctx.db.patch(h._id, { status: "done" }); });
     }
     expect(await handOver(c, "Keeper", "Task 6.")).toContain("5 handovers in the last 24 hours");

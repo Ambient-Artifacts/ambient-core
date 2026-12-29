@@ -1130,7 +1130,9 @@ Checked in code, on the server; the instructions only say it too.
 | 2 hours | a question nobody started on goes back unanswered, and so does one whose run went silent |
 | The same question while it waits | is the same question, not a second run |
 
-Every refusal says what to do instead: go on without it, or ask the owner.
+Every refusal says what to do instead: go on without it, or ask the owner. And each question says
+how many are left, for the piece of work or the day, whichever is fewer, so a bot can keep them for
+what matters. Handing work over does the same.
 
 ### What an answering run can't do
 
@@ -1188,7 +1190,7 @@ B's result ──▶ A's thread, and A starts with it, once
 | Limit | |
 |---|---|
 | Work that was handed over can't be handed on | not by the runs that go on with it either |
-| 2 waiting for the owner's yes, 5 proposed in 24 hours | per bot |
+| 2 waiting for the owner's yes, 5 proposed in 24 hours | per bot; one the owner left lying for 3 days doesn't hold up new ones, and they can still say yes to it |
 | The same owner's bots only, and `colleagues` | as for questions; a bot that A may not ask can't be given work by A either |
 
 ## Bots ask people
