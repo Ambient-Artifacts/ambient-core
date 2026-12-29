@@ -387,8 +387,8 @@ function registerAskPerson(server: McpServer, asks: PersonAsks, runTokenHash: st
     async ({ person, question, why, choices }: { person: string; question: string; why: string; choices?: string[] }) => {
       try {
         const q = await asks.propose(runTokenHash, person, question, why, choices);
-        const then = `Don't wait and don't ask anyone else the same: finish your own work without it, and say in your last message what you asked. You're started again when ${q.person} answers.`;
-        return { content: [{ type: "text" as const, text: q.questionId === null ? `It's on its way to ${q.person}: your owner lets you ask people by yourself. ${then}` : `Your owner is asked whether this may go to ${q.person}. Nothing has been sent yet. ${then}` }], structuredContent: { question: q.questionId } };
+        const then = `Don't wait and don't ask anyone else the same: finish your own work without it, and say in your last message what you asked. You're started again when ${q.person} answers. ${leftLine(q.left, "ask people")} today.`;
+        return { content: [{ type: "text" as const, text: q.questionId === null ? `It's on its way to ${q.person}: your owner lets you ask people by yourself. ${then}` : `Your owner is asked whether this may go to ${q.person}. Nothing has been sent yet. ${then}` }], structuredContent: { question: q.questionId, left: q.left } };
       } catch (err) {
         return { content: [{ type: "text" as const, text: (err as Error).message }], isError: true };
       }

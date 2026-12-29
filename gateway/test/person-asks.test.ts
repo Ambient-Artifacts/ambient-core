@@ -272,6 +272,9 @@ describe("nobody is asked too much", () => {
     const c = await brain(await start(scout));
     await ask(c, "Jonas");
     expect(await ask(c, "Jonas", "And another thing?")).toContain("already waiting");
+    // Left lying for 3 days it holds nothing up; and the bot hears what it has left.
+    await age(3 * DAY + 1000);
+    expect(await ask(c, "Jonas", "And another thing?")).toContain("You can ask people 4 more times today.");
     const clear = () => s.t.run(async (ctx) => { for (const a of await ctx.db.query("botPersonAsks").collect()) await ctx.db.delete(a._id); });
     for (const [n, status, says] of [[2, "proposed", "already wait for your owner's yes"], [3, "sent", "3 people already have a question"], [5, "answered", "5 times in the last 24 hours"]] as const) {
       await clear();

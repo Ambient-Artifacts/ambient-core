@@ -20,6 +20,8 @@ export const MAX_PERSON_DAY = 5;
 /** A question nobody answered by then is over. */
 export const EXPIRES_MS = 3 * 24 * 60 * 60_000;
 const DAY_MS = 24 * 60 * 60_000;
+/** A question its owner left lying this long doesn't hold up new ones any more (they can still say yes to it). */
+const HOLDS_MS = 3 * DAY_MS;
 /** What the owner said no to isn't asked again for this long; a person who said "Not now" isn't asked by that bot. */
 const NO_MEANS_NO_MS = 7 * DAY_MS;
 const KEEP_MS = 30 * DAY_MS;
@@ -119,19 +121,21 @@ export const propose = mutation({
     if (!(await peopleOf(ctx, r)).has(to)) return refuse("no_such_person");
     const recent = await ctx.db.query("botPersonAsks").withIndex("by_from", (q) => q.eq("fromId", r._id).gt("createdAt", now - KEEP_MS)).order("desc").take(200);
     const theirs = recent.filter((a) => a.toUid === to);
-    if (theirs.some(waits)) return refuse("person_waiting");
+    const holds = (a: PersonAsk) => waits(a) && !(a.status === "proposed" && a.createdAt <= now - HOLDS_MS);
+    if (theirs.some(holds)) return refuse("person_waiting");
     if (theirs.some((a) => a.status === "dismissed" && (a.finishedAt ?? 0) > now - NO_MEANS_NO_MS)) return refuse("person_said_no");
     if (theirs.some((a) => a.hash === hash && a.status === "declined" && (a.finishedAt ?? 0) > now - NO_MEANS_NO_MS)) return refuse("person_declined");
     // Read here, not taken from the caller: only the bot's settings let it ask by itself.
     const auto = r.bot?.people === "auto";
-    if (!auto && recent.filter((a) => a.status === "proposed").length >= MAX_PROPOSED) return refuse("person_proposed_limit");
+    if (!auto && recent.filter((a) => a.status === "proposed" && holds(a)).length >= MAX_PROPOSED) return refuse("person_proposed_limit");
     if (recent.filter((a) => a.status === "approved" || a.status === "sent").length >= MAX_OPEN) return refuse("person_open_limit");
-    if (recent.filter((a) => a.createdAt > now - DAY_MS).length >= MAX_DAY) return refuse("person_day_limit");
+    const today = recent.filter((a) => a.createdAt > now - DAY_MS).length;
+    if (today >= MAX_DAY) return refuse("person_day_limit");
     if (await full(ctx, to, now)) return refuse("person_full");
     const id = await ctx.db.insert("botPersonAsks", { fromId: r._id, toUid: to, fromRunId: run._id, chain: run.chain ?? String(run._id), hash, status: auto ? "approved" : "proposed", ...(auto ? { auto } : {}), iv, ct, ...(placeIv && placeCt ? { placeIv, placeCt } : {}), createdAt: now, expiresAt: now + (auto ? EXPIRES_MS : KEEP_MS) });
     for (const old of await ctx.db.query("botPersonAsks").withIndex("by_from", (q) => q.eq("fromId", r._id).lt("createdAt", now - KEEP_MS)).take(20)) if (old.status !== "approved" && old.status !== "sent") await ctx.db.delete(old._id);
     if (auto && noteIv && noteCt) await ctx.db.insert("botMessages", { routineId: r._id, teamId: r.teamId, role: "bot", kind: "message", iv: noteIv, ct: noteCt, runId: run._id, aside: true, createdAt: now });
-    return { ok: true as const, id, auto };
+    return { ok: true as const, id, auto, left: MAX_DAY - today - 1 };
   },
 });
 

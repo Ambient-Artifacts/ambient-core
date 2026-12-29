@@ -1231,7 +1231,7 @@ their answer ──▶ A's thread, and A starts with it, once
 | Limit | |
 |---|---|
 | One question to a person at a time | per bot |
-| 2 waiting for the owner's yes, 3 waiting for people, 5 in 24 hours | per bot |
+| 2 waiting for the owner's yes, 3 waiting for people, 5 in 24 hours | per bot, which hears after each question how many are left; one the owner left lying for 3 days doesn't hold up new ones |
 | 5 in 24 hours to one person | from all bots that aren't theirs together |
 | "Not now" from the person | that bot can't ask them for 7 days |
 | 3 days without an answer | the card goes, and the bot hears so |
