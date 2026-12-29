@@ -106,18 +106,38 @@ function apns(config: ApnsConfig, origins: typeof APNS_ORIGINS): Apns {
     });
     s.on("goaway", forget);
     s.on("close", forget);
-    s.unref();  // never what keeps the process running
+    // An idle connection never keeps the process running, but one with a push on the way does:
+    // the one-shot jobs (digest) would otherwise exit mid-send with an unsettled await (code 13).
+    s.unref();
     sessions.set(origin, s);
     return s;
+  };
+  const inFlight = new Map<ClientHttp2Session, number>();
+  const hold = (s: ClientHttp2Session) => {
+    inFlight.set(s, (inFlight.get(s) ?? 0) + 1);
+    s.ref();
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const left = (inFlight.get(s) ?? 1) - 1;
+      if (left > 0) return void inFlight.set(s, left);
+      inFlight.delete(s);
+      if (!s.destroyed) s.unref();
+    };
   };
 
   const post = (origin: string, token: string, headers: Record<string, string>, body: string) =>
     new Promise<{ status: number; reason?: string }>((resolve, reject) => {
-      const req = session(origin).request({ ":method": "POST", ":path": `/3/device/${token}`, "content-type": "application/json", ...headers });
+      const s = session(origin);
+      const release = hold(s);
+      const req = s.request({ ":method": "POST", ":path": `/3/device/${token}`, "content-type": "application/json", ...headers });
       let status = 0;
       let data = "";
+      req.on("close", release);
       req.setTimeout(TIMEOUT_MS, () => {
         req.close(constants.NGHTTP2_CANCEL);
+        release();
         reject(new Error("timed out"));
       });
       req.on("response", (h) => (status = Number(h[":status"])));
@@ -130,9 +150,13 @@ function apns(config: ApnsConfig, origins: typeof APNS_ORIGINS): Apns {
         } catch {
           // 200 has no body
         }
+        release();
         resolve({ status, reason });
       });
-      req.on("error", reject);
+      req.on("error", (err) => {
+        release();
+        reject(err);
+      });
       req.end(body);
     });
 
