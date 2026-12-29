@@ -73,6 +73,9 @@ async function describeVoice(voices: Voices, uid: string): Promise<{ line: strin
   return { line: `- Voice fingerprint (lets the apps name you in recordings): stored, updated ${data.updated_at!.slice(0, 10)}; ${teams}`, data };
 }
 
+/** (Their app says it the next time it opens; until then nothing about their bots is sent.) */
+const sharing = (on: boolean | null) => (on === null ? "not known yet (their app says it once it's updated)" : on ? "on" : "off");
+
 /**
  * `account`: the person's name, about you, computers, work-session routing and upkeep for
  * get_settings (account-tools.ts), on their own connection.
@@ -124,9 +127,9 @@ export function registerSettingsTools(server: McpServer, principal: Principal, s
       if (!team && principal.personal) {
         const [p, voice] = await Promise.all([settings.prefs(principal.uid), voices ? describeVoice(voices, principal.uid) : undefined]);
         parts.push(
-          `Your preferences\n- Keep my brain current with Claude: ${p.consolidate ? "on" : "off"}\n- What's waiting on you, each morning: ${p.digest ? "on" : "off"}\n- Write personal notes with Apple's Private Cloud Compute: ${p.pcc ? "on" : "off (on the device only)"}${voice ? `\n${voice.line}` : ""}`,
+          `Your preferences\n- Keep my brain current with Claude: ${p.consolidate ? "on" : "off"}\n- What's waiting on you, each morning: ${p.digest ? "on" : "off"}\n- Write personal notes with Apple's Private Cloud Compute: ${p.pcc ? "on" : "off (on the device only)"}\n- Share diagnostics: ${sharing(p.diagnostics)}${voice ? `\n${voice.line}` : ""}`,
         );
-        data.preferences = { keep_brain_current_with_claude: p.consolidate, morning_digest: p.digest, apple_private_cloud_compute: p.pcc };
+        data.preferences = { keep_brain_current_with_claude: p.consolidate, morning_digest: p.digest, apple_private_cloud_compute: p.pcc, share_diagnostics: p.diagnostics };
         if (voice) data.voice = voice.data;
         if (account) {
           const a = await account();
@@ -216,24 +219,25 @@ export function registerSettingsTools(server: McpServer, principal: Principal, s
     {
       title: "Change your preferences",
       description:
-        `Change the user's own Ambient preferences. ${ASKED} keep_brain_current_with_claude: Claude keeps their people and project pages and overview current from their notes (the notes' text goes to Anthropic). morning_digest: what's waiting on them, each morning. apple_private_cloud_compute: the notes of their personal recordings are written with Apple's Private Cloud Compute (the transcript goes to Apple's servers for that, which keep nothing) instead of only the model on their device.`,
+        `Change the user's own Ambient preferences. ${ASKED} keep_brain_current_with_claude: Claude keeps their people and project pages and overview current from their notes (the notes' text goes to Anthropic). morning_digest: what's waiting on them, each morning. apple_private_cloud_compute: the notes of their personal recordings are written with Apple's Private Cloud Compute (the transcript goes to Apple's servers for that, which keep nothing) instead of only the model on their device. share_diagnostics: Ambient may learn how its apps and the user's bots do (errors, steps, counts, times and costs; never texts, titles or names), to find and fix bugs.`,
       inputSchema: {
         keep_brain_current_with_claude: z.boolean().optional(),
         morning_digest: z.boolean().optional(),
         apple_private_cloud_compute: z.boolean().optional(),
+        share_diagnostics: z.boolean().optional(),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
     async (args) => {
-      const a = args as { keep_brain_current_with_claude?: boolean; morning_digest?: boolean; apple_private_cloud_compute?: boolean };
+      const a = args as { keep_brain_current_with_claude?: boolean; morning_digest?: boolean; apple_private_cloud_compute?: boolean; share_diagnostics?: boolean };
       if (!canChangeOwn) return result("This connection can't change your own preferences (it needs personal:write on the personal connection).", undefined, true);
-      if (a.keep_brain_current_with_claude === undefined && a.morning_digest === undefined && a.apple_private_cloud_compute === undefined) {
+      if (a.keep_brain_current_with_claude === undefined && a.morning_digest === undefined && a.apple_private_cloud_compute === undefined && a.share_diagnostics === undefined) {
         return result("Nothing to change: give at least one preference.", undefined, true);
       }
-      const p = await settings.prefs(principal.uid, { consolidate: a.keep_brain_current_with_claude, digest: a.morning_digest, pcc: a.apple_private_cloud_compute });
+      const p = await settings.prefs(principal.uid, { consolidate: a.keep_brain_current_with_claude, digest: a.morning_digest, pcc: a.apple_private_cloud_compute, diagnostics: a.share_diagnostics });
       return result(
-        `Changed.\n- Keep my brain current with Claude: ${p.consolidate ? "on" : "off"}\n- What's waiting on you, each morning: ${p.digest ? "on" : "off"}\n- Write personal notes with Apple's Private Cloud Compute: ${p.pcc ? "on" : "off (on the device only)"}`,
-        { preferences: { keep_brain_current_with_claude: p.consolidate, morning_digest: p.digest, apple_private_cloud_compute: p.pcc } },
+        `Changed.\n- Keep my brain current with Claude: ${p.consolidate ? "on" : "off"}\n- What's waiting on you, each morning: ${p.digest ? "on" : "off"}\n- Write personal notes with Apple's Private Cloud Compute: ${p.pcc ? "on" : "off (on the device only)"}\n- Share diagnostics: ${sharing(p.diagnostics)}`,
+        { preferences: { keep_brain_current_with_claude: p.consolidate, morning_digest: p.digest, apple_private_cloud_compute: p.pcc, share_diagnostics: p.diagnostics } },
       );
     },
   );

@@ -102,6 +102,11 @@ describe("settings over MCP", () => {
     expect(text(off)).toContain("Private Cloud Compute: off (on the device only)");
     expect((await appCall(s, lena, "GET", "/v1/app/me")).json.prefs).toMatchObject({ digest: false, pcc: false });
     expect((await appCall(s, lena, "POST", "/v1/app/me/prefs", { pcc: true })).json.prefs).toMatchObject({ pcc: true, digest: false });
+    // Share diagnostics: not known until the app says it.
+    expect(read).toContain("Share diagnostics: not known yet");
+    expect((await appCall(s, lena, "POST", "/v1/app/me/prefs", { diagnostics: true })).json.prefs).toMatchObject({ diagnostics: true, digest: false });
+    expect(text(await client.callTool({ name: "change_preferences", arguments: { share_diagnostics: false } }))).toContain("Share diagnostics: off");
+    expect((await appCall(s, lena, "GET", "/v1/app/me")).json.prefs).toMatchObject({ diagnostics: false, pcc: true });
     const team = await client.callTool({ name: "change_team_settings", arguments: { team: "acme", meeting_notes: "own_pipeline" } });
     expect(team.isError).toBe(true);
     expect(text(team)).toContain("no team:write");

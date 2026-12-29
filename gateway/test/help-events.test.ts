@@ -151,12 +151,56 @@ describe("what PostHog hears", () => {
 });
 
 describe("when it hears nothing", () => {
-  it("without a key, and with the switch on for every bot", async () => {
-    const ask = async () => use(await start("Scout"), "ask_bot", { bot: "Builder", question: `Anything new? ${Math.random()}` });
-    delete process.env.POSTHOG_KEY;
-    expect(await ask()).toContain("Builder is on it");
-    process.env.POSTHOG_KEY = "phc_test";
+  const ask = async () => use(await start("Scout"), "ask_bot", { bot: "Builder", question: `Anything new? ${Math.random()}` });
+  const shares = (on: boolean | undefined, name = "Lena Vogel") => s.t.run(async (ctx) => ctx.db.patch((await ctx.db.query("users").collect()).find((u) => u.name === name)!._id, { diagnostics: on }));
+
+  it("someone who doesn't share diagnostics, or whose app hasn't said, with the switch on for every bot", async () => {
     process.env.BOTS_TOGETHER = "on";
+    for (const on of [undefined, false]) {
+      await shares(on);
+      await ask();
+    }
+    expect(await steps(1)).toEqual([]);
+    await shares(true);
+    await ask();
+    expect(await steps(1)).toEqual(["bot asked"]);
+    // Off is off, also for a bot the switch names.
+    process.env.BOTS_TOGETHER = `${id.Scout},${id.Builder}`;
+    got.length = 0;
+    await shares(false);
+    await use(await start("Scout"), "ask_bot", { bot: "Nobody", question: "Hello?" });
+    expect(await steps(1)).toEqual([]);
+    await shares(undefined);
+  });
+
+  it("a teammate's bot is asked, and they don't share", async () => {
+    process.env.BOTS_TOGETHER = "on";
+    const makerIs = (name: string) => s.t.run(async (ctx) => ctx.db.patch(ctx.db.normalizeId("routines", id.Builder!)!, { userId: (await ctx.db.query("users").collect()).find((u) => u.name === name)!._id }));
+    const team = await s.t.run(async (ctx) => (await ctx.db.query("teams").first())!._id);
+    await s.t.run(async (ctx) => {
+      for (const x of ["Scout", "Builder"]) await ctx.db.patch(ctx.db.normalizeId("routines", id[x]!)!, { teamId: team });
+    });
+    await shares(true);
+    await makerIs("Jonas Berg");
+    const run = () => s.t.run(async (ctx) => {
+      const { track } = await import("../../control/convex/lib/helpEvents.ts");
+      const [fromId, toId] = ["Scout", "Builder"].map((x) => ctx.db.normalizeId("routines", id[x]!)!);
+      await track(ctx as never, "bot", "answered", fromId!, { _id: "x", createdAt: Date.now(), toId } as never, Date.now());
+    });
+    await run();
+    expect(await steps(1)).toEqual([]);
+    await shares(true, "Jonas Berg");
+    await run();
+    expect(await steps(1)).toEqual(["bot answered"]);
+    await makerIs("Lena Vogel");
+    await s.t.run(async (ctx) => {
+      for (const x of ["Scout", "Builder"]) await ctx.db.patch(ctx.db.normalizeId("routines", id[x]!)!, { teamId: undefined });
+    });
+    for (const n of ["Lena Vogel", "Jonas Berg"]) await shares(undefined, n);
+  });
+
+  it("without a key", async () => {
+    delete process.env.POSTHOG_KEY;
     expect(await ask()).toContain("Builder is on it");
     expect(await steps(1)).toEqual([]);
     expect(await s.t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((f) => f.state.kind === "pending").length)).toBe(0);

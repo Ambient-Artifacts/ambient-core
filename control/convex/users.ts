@@ -188,6 +188,7 @@ export const get = query({
       consolidateAsked: u.consolidate !== undefined,
       digest: u.digest !== false,
       pcc: u.pcc !== false,
+      diagnostics: u.diagnostics ?? null,
       personalBrain: u.personalBrain ?? null,
     };
   },
@@ -244,13 +245,14 @@ export const touchPersonal = mutation({
 
 /** The user's switches. `consolidate`: let Claude keep the personal wiki current (opt-in); `digest`: the morning push of open action items (on unless turned off). */
 export const setPrefs = mutation({
-  args: { ...secretArg, uid: v.id("users"), consolidate: v.optional(v.boolean()), digest: v.optional(v.boolean()), pcc: v.optional(v.boolean()) },
-  handler: async (ctx, { secret, uid, consolidate, digest, pcc }) => {
+  args: { ...secretArg, uid: v.id("users"), consolidate: v.optional(v.boolean()), digest: v.optional(v.boolean()), pcc: v.optional(v.boolean()), diagnostics: v.optional(v.boolean()) },
+  handler: async (ctx, { secret, uid, consolidate, digest, pcc, diagnostics }) => {
     assertService(secret);
     await ctx.db.patch(uid, {
       ...(consolidate !== undefined ? { consolidate } : {}),
       ...(digest !== undefined ? { digest } : {}),
       ...(pcc !== undefined ? { pcc } : {}),
+      ...(diagnostics !== undefined ? { diagnostics } : {}),
     });
   },
 });

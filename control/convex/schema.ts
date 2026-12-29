@@ -81,6 +81,11 @@ export default defineSchema({
      * the device: absent means on.
      */
     pcc: v.optional(v.boolean()),
+    /**
+     * "Share diagnostics" in the app, on unless turned off there: absent means their app hasn't said
+     * yet, and nothing about their bots is sent (lib/helpEvents.ts).
+     */
+    diagnostics: v.optional(v.boolean()),
     /** The user's local date (YYYY-MM-DD) the last morning push was considered, so it goes once a day. */
     digestSentOn: v.optional(v.string()),
     /** The user deleted their account: everything is refused while their data is removed. */

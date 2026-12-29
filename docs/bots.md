@@ -1285,8 +1285,10 @@ npx convex env set POSTHOG_HOST https://us.i.posthog.com   # only when it isn't 
 | `helped` | `yes`, `partly` or `no`: what the bot said about an answer it got (`rate_answer`, once per answer). Its own opinion, and it may forget to |
 
 - **Never in it:** a question, answer or task, a name, or the id of a person who was asked.
-- **Only for bots `BOTS_TOGETHER` names one by one.** With `on` nothing is sent: it would include
-  people who turned "Share diagnostics" off in the app, and the server doesn't know who did.
+- **Only about bots whose maker shares diagnostics** ("Share diagnostics" in the app, on unless
+  turned off; `users.diagnostics`), for a team's bot too: the one that asks and the one it asks. The
+  app tells the server; someone whose app hasn't yet (an older version) counts as no, unless
+  `BOTS_TOGETHER` names the bot. Off is off, named or not.
 - Convex sends them (`control/convex/helpEvents.ts`), queued in the step that changes the request, so
   each is counted once. PostHog down: three more tries within about 70 minutes, then it's lost. The
   bots don't wait for it.
