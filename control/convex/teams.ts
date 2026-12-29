@@ -15,7 +15,21 @@ function shape(team: Doc<"teams">, member?: Doc<"members">) {
     role: member?.role ?? null,
     peopleSlug: member?.peopleSlug ?? null,
     personalOnTeamComputer: member?.personalOnTeamComputer ?? false,
+    seats: team.seats ?? null,
   };
+}
+
+/**
+ * How many more people may join: the seats we gave the team, else the server's free size
+ * (`freeSeats`, BRAIN_FREE_SEATS); Infinity where neither is set (self-hosted). Checked when an
+ * invite is made and again when someone joins, since several codes can be out at once. A team
+ * already over it keeps its people; nobody new gets in.
+ */
+async function seatsLeft(ctx: QueryCtx, team: Doc<"teams">, freeSeats?: number): Promise<number> {
+  const limit = team.seats ?? freeSeats;
+  if (limit === undefined) return Infinity;
+  const members = await ctx.db.query("members").withIndex("by_team", (q) => q.eq("teamId", team._id)).collect();
+  return Math.max(limit - members.length, 0);
 }
 
 async function teamsOfUser(ctx: QueryCtx, userId: Id<"users">) {
@@ -90,8 +104,8 @@ export async function teamOfUser(ctx: { db: QueryCtx["db"] }, uid: Id<"users">, 
 }
 
 export const joinWithInvite = mutation({
-  args: { ...secretArg, uid: v.id("users"), codeHash: v.string(), peopleSlug: v.string(), now: v.number() },
-  handler: async (ctx, { secret, uid, codeHash, peopleSlug, now }) => {
+  args: { ...secretArg, uid: v.id("users"), codeHash: v.string(), peopleSlug: v.string(), now: v.number(), freeSeats: v.optional(v.number()) },
+  handler: async (ctx, { secret, uid, codeHash, peopleSlug, now, freeSeats }) => {
     assertService(secret);
     const invite = await ctx.db
       .query("invites")
@@ -118,6 +132,7 @@ export const joinWithInvite = mutation({
     if (existing) return { ok: true as const, team: shape(team, existing) };
     const other = await teamOfUser(ctx, uid, team._id);
     if (other) return { ok: false as const, error: "one_team", team: other.name };
+    if ((await seatsLeft(ctx, team, freeSeats)) < 1) return { ok: false as const, error: "team_full", team: team.name };
     // Keep people slugs unique inside a team (two "Anna Müller"s get -2), and never hand someone
     // a removed member's page by renaming themselves after them (their own comes back to them).
     const taken = new Set(
@@ -386,16 +401,20 @@ export const managers = query({
 
 /** A new invite code (hashed by the gateway), by an owner or admin. */
 export const invite = mutation({
-  args: { ...secretArg, uid: v.id("users"), slug: v.string(), codeHash: v.string(), role: v.optional(role), uses: v.number(), days: v.number(), now: v.number() },
-  handler: async (ctx, { secret, uid, slug, codeHash, role: r, uses, days, now }) => {
+  args: { ...secretArg, uid: v.id("users"), slug: v.string(), codeHash: v.string(), role: v.optional(role), uses: v.number(), days: v.number(), now: v.number(), freeSeats: v.optional(v.number()) },
+  handler: async (ctx, { secret, uid, slug, codeHash, role: r, uses, days, now, freeSeats }) => {
     assertService(secret);
     const m = await membership(ctx, uid, slug);
     if (!m) return { ok: false as const, error: "not_a_member" };
     if (!canManage(m.member.role)) return { ok: false as const, error: "forbidden" };
+    const left = await seatsLeft(ctx, m.team, freeSeats);
+    if (left < 1) return { ok: false as const, error: "team_full" };
+    // Never more uses than free seats, so the code doesn't promise a place there isn't.
+    const usesLeft = Math.min(Math.max(uses, 1), 100, left);
     const inviteRole = r === "admin" && m.member.role === "owner" ? "admin" : "member";
     const expiresAt = now + Math.min(Math.max(days, 1), 90) * 86_400_000;
-    await ctx.db.insert("invites", { teamId: m.team._id, codeHash, role: inviteRole, usesLeft: Math.min(Math.max(uses, 1), 100), expiresAt, createdAt: now, createdBy: uid });
-    return { ok: true as const, expiresAt, role: inviteRole };
+    await ctx.db.insert("invites", { teamId: m.team._id, codeHash, role: inviteRole, usesLeft, expiresAt, createdAt: now, createdBy: uid });
+    return { ok: true as const, expiresAt, role: inviteRole, uses: usesLeft };
   },
 });
 

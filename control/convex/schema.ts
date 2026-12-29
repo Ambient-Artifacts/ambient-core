@@ -213,6 +213,11 @@ export default defineSchema({
      * app. The gateway gets tokens for this tenant only and hands them to this team's server.
      */
     microsoftTenantId: v.optional(v.string()),
+    /**
+     * How many people the team may have, set by us once they pay (`admin team seats`). Absent: the
+     * server's free size (BRAIN_FREE_SEATS), or no limit where that isn't set.
+     */
+    seats: v.optional(v.number()),
     /** Its last member deleted their account: its rows are going (users.purgeBatch), nothing new is kept. */
     deletingAt: v.optional(v.number()),
     createdAt: v.number(),
