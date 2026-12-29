@@ -18,6 +18,8 @@ export const MAX_DAY = 5;
 /** Work nobody finished by then goes back. */
 export const EXPIRES_MS = 7 * 24 * 60 * 60_000;
 const DAY_MS = 24 * 60 * 60_000;
+/** A proposal its owner left lying this long doesn't hold up new ones any more (they can still say yes to it). */
+const HOLDS_MS = 3 * DAY_MS;
 /** What its owner said no to isn't proposed again for this long. */
 const NO_MEANS_NO_MS = 7 * DAY_MS;
 const KEEP_MS = 30 * DAY_MS;
@@ -159,12 +161,13 @@ export const propose = mutation({
     if (same.some((h) => h.status === "declined" && (h.finishedAt ?? 0) > now - NO_MEANS_NO_MS)) return refuse("declined");
     // Read here, not taken from the caller: only the bot's settings let it go without asking.
     const auto = r.bot?.handovers === "auto";
-    if (!auto && recent.filter((h) => h.status === "proposed").length >= MAX_PROPOSED) return refuse("proposed_limit");
-    if (recent.filter((h) => h.createdAt > now - DAY_MS).length >= MAX_DAY) return refuse("handover_day_limit");
+    if (!auto && recent.filter((h) => h.status === "proposed" && h.createdAt > now - HOLDS_MS).length >= MAX_PROPOSED) return refuse("proposed_limit");
+    const today = recent.filter((h) => h.createdAt > now - DAY_MS).length;
+    if (today >= MAX_DAY) return refuse("handover_day_limit");
     const id = await ctx.db.insert("botHandovers", { fromId: r._id, toId: t._id, fromRunId: run._id, chain: run.chain ?? String(run._id), hash, status: "proposed", ...(auto ? { auto } : {}), iv, ct, ...(placeIv && placeCt ? { placeIv, placeCt } : {}), createdAt: now, expiresAt: now + KEEP_MS });
     for (const old of await ctx.db.query("botHandovers").withIndex("by_from", (q) => q.eq("fromId", r._id).lt("createdAt", now - KEEP_MS)).take(20)) if (!waits(old) || old.status === "proposed") await ctx.db.delete(old._id);
     const given = auto ? await decide(ctx, (await ctx.db.get(id))!, "yes", now) : null;
-    return { ok: true as const, id, auto, given };
+    return { ok: true as const, id, auto, given, left: MAX_DAY - today - 1 };
   },
 });
 

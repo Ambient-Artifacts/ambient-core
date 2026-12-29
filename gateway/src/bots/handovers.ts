@@ -53,7 +53,7 @@ export class BotHandovers {
   }
 
   /** The run proposes it; its owner is asked. Returns the other bot's name, and whether it went there at once (its owner set it to). */
-  async propose(runTokenHash: string, bot: string, task: string): Promise<{ bot: string; questionId: string | null }> {
+  async propose(runTokenHash: string, bot: string, task: string): Promise<{ bot: string; questionId: string | null; left: number }> {
     const me = await this.d.asks.run(runTokenHash);
     const text = task.trim();
     if (!text) throw refused("bad_request", "Write what the other bot should do.");
@@ -69,7 +69,7 @@ export class BotHandovers {
     if (!out.ok) throw refused(out.error);
     if (out.auto) {
       if (out.given?.hostId) this.d.startNow?.(String(out.given.hostId), String(out.given.routineId));
-      return { bot: to.name, questionId: null };
+      return { bot: to.name, questionId: null, left: out.left };
     }
     let questionId: string | undefined;
     try {
@@ -78,7 +78,7 @@ export class BotHandovers {
       // Before anyone can have read it; without a question there's nothing to say yes to.
       await this.control.m(api.handovers.asked, { id: out.id, ...(questionId ? { questionId } : {}) });
     }
-    return { bot: to.name, questionId: questionId! };
+    return { bot: to.name, questionId: questionId!, left: out.left };
   }
 
   start(): void {
