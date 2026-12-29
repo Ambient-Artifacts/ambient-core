@@ -1,5 +1,6 @@
 // Push notifications: the APNs sender against a stand-in Apple (HTTP/2, cleartext), and the
 // whole path from an app registering its device to a failed routine run reaching it.
+import { spawn } from "node:child_process";
 import { createServer, type Http2Server, type IncomingHttpHeaders } from "node:http2";
 import type { AddressInfo } from "node:net";
 import { exportPKCS8, generateKeyPair, jwtVerify, decodeProtectedHeader } from "jose";
@@ -17,7 +18,7 @@ describe("the APNs sender", () => {
   let privateKey: string;
   const seen: { headers: IncomingHttpHeaders; body: string }[] = [];
   /** What the stand-in Apple answers next (then 200). */
-  const answers: { status: number; reason?: string }[] = [];
+  const answers: { status: number; reason?: string; delayMs?: number }[] = [];
 
   beforeAll(async () => {
     const pair = await generateKeyPair("ES256", { extractable: true });
@@ -30,8 +31,10 @@ describe("the APNs sender", () => {
       req.on("end", () => {
         seen.push({ headers: req.headers, body });
         const a = answers.shift() ?? { status: 200 };
-        res.writeHead(a.status, { "apns-id": "x" });
-        res.end(a.reason ? JSON.stringify({ reason: a.reason }) : "");
+        setTimeout(() => {
+          res.writeHead(a.status, { "apns-id": "x" });
+          res.end(a.reason ? JSON.stringify({ reason: a.reason }) : "");
+        }, a.delayMs ?? 0);
       });
     });
     await new Promise<void>((r) => apple.listen(0, "127.0.0.1", r));
@@ -74,6 +77,27 @@ describe("the APNs sender", () => {
     answers.push({ status: 503, reason: "ServiceUnavailable" });
     expect(await send({ token: TOKEN, sandbox: false }, message)).toBe("failed");
     expect(await apnsSender({ teamId: "T", keyId: "K", privateKey, topic: "x" }, { production: "http://127.0.0.1:1", sandbox: "http://127.0.0.1:1" })!({ token: TOKEN, sandbox: false }, message)).toBe("failed");
+  });
+
+  it("keeps a one-shot job running until its push is answered, and lets it end after", async () => {
+    // The digest job is a process of its own: with nothing else open, Node used to exit mid-send (code 13).
+    answers.push({ status: 200, delayMs: 300 });
+    const script = `
+      const { apnsSender } = await import(${JSON.stringify(new URL("../src/push.ts", import.meta.url).href)});
+      const send = apnsSender({ teamId: "TEAM123456", keyId: "KEY1234567", privateKey: process.env.KEY, topic: "com.example.brain" }, { production: process.env.ORIGIN, sandbox: process.env.ORIGIN });
+      console.log(await send({ token: ${JSON.stringify(TOKEN)}, sandbox: false }, { title: "t", body: "b" }));
+    `;
+    const out = await new Promise<{ code: number | null; stdout: string }>((resolve) => {
+      const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], { env: { ...process.env, KEY: privateKey, ORIGIN: origin } });
+      let stdout = "";
+      child.stdout.on("data", (c) => (stdout += c));
+      const timer = setTimeout(() => child.kill(), 10_000);
+      child.on("exit", (code) => {
+        clearTimeout(timer);
+        resolve({ code, stdout });
+      });
+    });
+    expect(out).toEqual({ code: 0, stdout: "sent\n" });
   });
 
   it("is off without a key", () => {
