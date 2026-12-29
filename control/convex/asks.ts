@@ -233,7 +233,7 @@ export const undelivered = query({
 });
 
 /** What another bot says to a bot, into its thread; it starts with it, unless it's paused or a message its owner left goes first. */
-export async function tellAsker(ctx: MutationCtx, id: Id<"routines">, said: { iv: string; ct: string; authorName: string; askId?: Id<"botAsks">; handoverId?: Id<"botHandovers"> }, now: number) {
+export async function tellAsker(ctx: MutationCtx, id: Id<"routines">, said: { iv: string; ct: string; authorName: string; askId?: Id<"botAsks">; handoverId?: Id<"botHandovers">; personAskId?: Id<"botPersonAsks"> }, now: number) {
   const r = await ctx.db.get(id);
   if (!r?.bot) return { ok: false as const, error: "no_such_bot" as const };
   const messageId = await ctx.db.insert("botMessages", { routineId: r._id, teamId: r.teamId, role: "user", kind: "message", ...said, createdAt: now });

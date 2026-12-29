@@ -6,6 +6,7 @@ import type { Doc, Id } from "./_generated/dataModel.js";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server.js";
 import { mayAsk } from "./asks.js";
 import { decide, handoverOf } from "./handovers.js";
+import { answerPersonAsk, decidePersonAsk, mayAskPeople, personAskOf } from "./personAsks.js";
 import { assertAccount } from "./lib/account.js";
 import { assertService, secretArg } from "./lib/service.js";
 import { routineFor, teamComputer } from "./routines.js";
@@ -175,7 +176,9 @@ export const post = mutation({
     if (asAmbient && String(uid) !== decider) return { ok: false as const, error: "not_yours" };
     // Handing work to another bot is the person's own yes or no: Ambient writing for them isn't one.
     const proposed = question ? await handoverOf(ctx, question._id) : null;
-    const kind = question && String(uid) === decider && !(proposed && asAmbient) ? ("answer" as const) : ("message" as const);
+    // So is what their bot asks someone else in their name.
+    const toPerson = question && !proposed ? await personAskOf(ctx, question._id) : null;
+    const kind = question && String(uid) === decider && !((proposed || toPerson) && asAmbient) ? ("answer" as const) : ("message" as const);
     // An older question's answer says which question it answers; the decision keeps the answer itself.
     const kept = kind === "answer" && older && olderIv && olderCt ? { iv: olderIv, ct: olderCt } : { iv, ct };
     const messageId = await ctx.db.insert("botMessages", {
@@ -196,7 +199,8 @@ export const post = mutation({
     if (r.teamId) await markRead(ctx, r._id, uid, now);
     const given = proposed && kind === "answer" ? await decide(ctx, proposed, handover ?? "other", now) : null;
     // A plain yes or no is dealt with here: the bot needn't start to hear it.
-    const settled = Boolean(proposed) && kind === "answer" && handover !== undefined && handover !== "other";
+    if (toPerson && kind === "answer") await decidePersonAsk(ctx, toPerson, handover ?? "other", now);
+    const settled = Boolean(proposed || toPerson) && kind === "answer" && handover !== undefined && handover !== "other";
     await ctx.db.patch(r._id, {
       // The open question stays open when an older one was answered.
       ...(kind === "answer" && !older ? { openQuestionId: undefined } : {}),
@@ -213,7 +217,7 @@ export const post = mutation({
     // A team's group chat: everyone else hears about it.
     const team = r.teamId ? await ctx.db.get(r.teamId) : null;
     const others = (await teamPeople(ctx, r.teamId)).filter((p) => p !== String(uid));
-    return { ok: true as const, settled, given, message: messageShape(m), group: team ? { team: team.name, others, bot: { name: r.name, face: r.bot.face, color: r.bot.color ?? null, wear: r.bot.wear ?? null } } : null };
+    return { ok: true as const, settled, given, ask: Boolean(toPerson) && settled && handover === "yes", message: messageShape(m), group: team ? { team: team.name, others, bot: { name: r.name, face: r.bot.face, color: r.bot.color ?? null, wear: r.bot.wear ?? null } } : null };
   },
 });
 
@@ -283,7 +287,7 @@ export const runOwner = query({
     assertService(secret);
     const found = await runByToken(ctx, runTokenHash);
     return found
-      ? { routineId: found.r._id, name: found.r.name, face: found.r.bot?.face ?? "classic", color: found.r.bot?.color ?? null, wear: found.r.bot?.wear ?? null, createdBy: found.r.userId, teamId: found.r.teamId ?? null, delegate: found.r.bot?.delegate ?? "brain", runId: found.run._id, chain: found.run.chain ?? String(found.run._id), answers: Boolean(found.run.askId), asks: await mayAsk(ctx, found.run, found.r), handed: Boolean(found.run.handoverId) }
+      ? { routineId: found.r._id, name: found.r.name, face: found.r.bot?.face ?? "classic", color: found.r.bot?.color ?? null, wear: found.r.bot?.wear ?? null, createdBy: found.r.userId, teamId: found.r.teamId ?? null, delegate: found.r.bot?.delegate ?? "brain", runId: found.run._id, chain: found.run.chain ?? String(found.run._id), answers: Boolean(found.run.askId), asks: await mayAsk(ctx, found.run, found.r), handed: Boolean(found.run.handoverId), people: await mayAskPeople(ctx, found.run, found.r) }
       : null;
   },
 });
@@ -542,6 +546,7 @@ function decisionShape(d: Doc<"decisions">) {
     id: d._id,
     routineId: d.routineId ?? null,
     questionId: d.questionId ?? null,
+    personAskId: d.personAskId ?? null,
     iv: d.iv,
     ct: d.ct,
     status: d.status,
@@ -593,14 +598,15 @@ export const decision = query({
 
 /** An answer that didn't go through a bot's thread (Ambient's own question, or a record). */
 export const resolveDecision = mutation({
-  args: { ...secretArg, uid: v.id("users"), id: v.string(), answerIv: v.string(), answerCt: v.string(), by: v.string(), via: v.string(), now: v.number() },
-  handler: async (ctx, { secret, uid, id, answerIv, answerCt, by, via, now }) => {
+  args: { ...secretArg, uid: v.id("users"), id: v.string(), answerIv: v.string(), answerCt: v.string(), by: v.string(), via: v.string(), forBot: v.optional(v.object({ iv: v.string(), ct: v.string(), dismissed: v.boolean() })), now: v.number() },
+  handler: async (ctx, { secret, uid, id, answerIv, answerCt, by, via, forBot, now }) => {
     assertService(secret);
     const did = ctx.db.normalizeId("decisions", id);
     const d = did ? await ctx.db.get(did) : null;
     if (!d || d.userId !== uid) return { ok: false as const, error: "no_such_decision" };
     if (d.status !== "open") return { ok: false as const, error: "already_answered" };
     await ctx.db.patch(d._id, { status: "answered", answerIv, answerCt, answeredBy: by, via, answeredAt: now });
+    if (d.personAskId && forBot) await answerPersonAsk(ctx, d.personAskId, forBot, now);
     return { ok: true as const, decision: decisionShape((await ctx.db.get(d._id))!) };
   },
 });

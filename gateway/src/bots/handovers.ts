@@ -24,12 +24,12 @@ export const HAND_OVER = "Hand it over";
 export const NOT_NOW = "Not now";
 
 /**
- * What the owner's answer means. Only a plain yes hands it over: "yes, but only the login page" is
+ * What the owner's answer means (to a question for a person too, person-asks.ts). Only a plain yes hands it over: "yes, but only the login page" is
  * not the task they were shown, so the bot reads that and proposes again.
  */
 export function saidTo(answer: string): "yes" | "no" | "other" {
   const a = answer.trim().toLowerCase().replace(/[.!\s]+$/, "").replace(/’/g, "'");
-  if (/^(hand it over|yes|yep|yeah|ja|jo|ok|okay|sure|do it|go|mach|passt|👍)$/.test(a)) return "yes";
+  if (/^(hand it over|send it|yes|yep|yeah|ja|jo|ok|okay|sure|do it|go|mach|passt|👍)$/.test(a)) return "yes";
   if (/^(not now|no|nope|nein|nicht jetzt|don't)$/.test(a)) return "no";
   return "other";
 }

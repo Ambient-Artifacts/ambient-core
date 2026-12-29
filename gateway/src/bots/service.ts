@@ -87,6 +87,9 @@ export class BotService {
   /** The run (its token's hash) took Slack messages mid-run: they're its to answer. */
   onTookSlack?: (owner: Owner, routineId: string, tokenHash: string) => Promise<void>;
 
+  /** A bot's owner said yes to a question for someone in the team (bots/person-asks.ts). */
+  onPersonYes?: () => void;
+
   constructor(
     private d: {
       routines: RoutineService;
@@ -215,7 +218,7 @@ export class BotService {
       ...(opts.asAmbient ? { asAmbient: true } : {}),
       ...(opts.question ? { questionId: opts.question } : {}),
       ...(older ? { olderIv: older.iv, olderCt: older.ct } : {}),
-      // (Only matters when the question is a bot's to hand work over; files with it are more than a yes.)
+      // (Only matters when the question is a bot's to hand work over or ask someone; files with it are more than a yes.)
       handover: files.length ? "other" : saidTo(body),
     });
     if (!out.ok) {
@@ -238,6 +241,8 @@ export class BotService {
     if (routine.computer && !out.settled) this.d.startNow?.(routine.computer.id, id);
     // Its owner said yes to handing work over: the other bot starts with it.
     if (out.given?.hostId) this.d.startNow?.(String(out.given.hostId), String(out.given.routineId));
+    // …or to asking someone in the team: it goes to them.
+    if (out.ask) this.onPersonYes?.();
     // Everyone else in the group chat hears it, as in any group chat.
     const group = (out as { group?: { team: string; others: string[]; bot: { name: string; face: string; color: string | null; wear: string[] | null } } | null }).group;
     if (group?.others.length) {

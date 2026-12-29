@@ -478,6 +478,8 @@ export const purgeBatch = mutation({
       await drop((await byUser(table)).slice(0, left).map((r) => r._id));
     }
     if (left > 0) await drop((await ctx.db.query("approvals").withIndex("by_user", (q) => q.eq("uid", uid)).take(left)).map((r) => r._id));
+    // What bots asked them, with their answers.
+    if (left > 0) await drop((await ctx.db.query("botPersonAsks").withIndex("by_to", (q) => q.eq("toUid", uid)).take(left)).map((r) => r._id));
     if (left > 0) await purgeRoutines(ctx, uid, (n) => (left -= n), () => left);
     if (left <= 0) return { done: false };
 
@@ -564,6 +566,7 @@ async function purgeRoutine(ctx: MutationCtx, r: Doc<"routines">, spent: (n: num
     () => ctx.db.query("botWakes").withIndex("by_routine", (q) => q.eq("routineId", r._id)).take(left()),
     () => ctx.db.query("botAsks").withIndex("by_from", (q) => q.eq("fromId", r._id)).take(left()),
     () => ctx.db.query("botHandovers").withIndex("by_from", (q) => q.eq("fromId", r._id)).take(left()),
+    () => ctx.db.query("botPersonAsks").withIndex("by_from", (q) => q.eq("fromId", r._id)).take(left()),
     () => ctx.db.query("botReads").withIndex("by_routine_user", (q) => q.eq("routineId", r._id)).take(left()),
     () => ctx.db.query("githubApps").withIndex("by_routine", (q) => q.eq("routineId", r._id)).take(left()),
   ]) {

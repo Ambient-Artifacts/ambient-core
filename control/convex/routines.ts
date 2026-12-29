@@ -9,6 +9,7 @@ import type { Doc, Id } from "./_generated/dataModel.js";
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server.js";
 import { answersNext, dropAsks, keepAsked, nextAsk, settle } from "./asks.js";
 import { dropHandovers, endHanded, handedNext, handedWork, keepHanded, nextHanded, requeueHanded } from "./handovers.js";
+import { dropPersonAsks } from "./personAsks.js";
 import { assertOwner } from "./lib/account.js";
 import { assertService, secretArg } from "./lib/service.js";
 import { botSettings, modelChoice, routineSchedule, runStatus } from "./schema.js";
@@ -369,6 +370,7 @@ export const remove = mutation({
     for (const w of await ctx.db.query("botWakes").withIndex("by_routine", (q) => q.eq("routineId", r._id)).take(500)) await ctx.db.delete(w._id);
     await dropAsks(ctx, r._id, Date.now());
     await dropHandovers(ctx, r._id, Date.now());
+    await dropPersonAsks(ctx, r._id, Date.now());
     for (const read of await ctx.db.query("botReads").withIndex("by_routine_user", (q) => q.eq("routineId", r._id)).take(500)) await ctx.db.delete(read._id);
     // Its own GitHub App's record (the App itself stays on GitHub until someone deletes it there).
     for (const g of await ctx.db.query("githubApps").withIndex("by_routine", (q) => q.eq("routineId", r._id)).take(10)) await ctx.db.delete(g._id);
@@ -849,7 +851,7 @@ export const startRun = mutation({
     // How work it handed over went: the same work goes on.
     const back = pending?.handoverId && !work ? await ctx.db.get(pending.handoverId) : null;
     // Another bot's answer: the run goes on with the work that asked for it (its limits too).
-    const asked = pending?.askId ? await ctx.db.get(pending.askId) : null;
+    const asked = pending?.askId ? await ctx.db.get(pending.askId) : pending?.personAskId ? await ctx.db.get(pending.personAskId) : null;
     if (pending) await ctx.db.patch(runId, { messageId: pending._id, ...(asked ?? work ?? back ? { chain: (asked ?? work ?? back)!.chain } : {}), ...(work ? { handoverId: work._id } : {}) });
     // What the gateway needs to wake a bot (docs/bots.md, "How a bot wakes up"): its last session,
     // and when its last run started and ended (what's new in its thread since).
@@ -859,7 +861,7 @@ export const startRun = mutation({
     await pruneRuns(ctx, r._id);
     // A bot gets only the secrets granted to it; a loop (or a bot from before grants) all of its owner's.
     const secrets = (await secretRows(ctx, r.userId, r.teamId)).filter((s) => getsSecret(r, s.name)).map((s) => ({ name: s.name, iv: s.valueIv, ct: s.valueCt }));
-    const resume = pending ? { id: pending._id, sessionId: r.lastSessionId ?? null, kind: pending.kind, iv: pending.iv, ct: pending.ct, authorName: pending.authorName ?? null, authorId: pending.authorId ?? null, fromBot: Boolean(pending.askId || back), handed: Boolean(pending.handoverId && work), auto: work?.auto ?? false, placeIv: work?.placeIv ?? null, placeCt: work?.placeCt ?? null } : null;
+    const resume = pending ? { id: pending._id, sessionId: r.lastSessionId ?? null, kind: pending.kind, iv: pending.iv, ct: pending.ct, authorName: pending.authorName ?? null, authorId: pending.authorId ?? null, fromBot: Boolean(pending.askId || back), fromPerson: Boolean(pending.personAskId), handed: Boolean(pending.handoverId && work), auto: work?.auto ?? false, placeIv: work?.placeIv ?? null, placeCt: work?.placeCt ?? null } : null;
     return { ok: true as const, runId, trigger, routine: routineShape(r), secrets, resume, previous, ask: null };
   },
 });

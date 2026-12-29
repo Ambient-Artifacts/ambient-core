@@ -66,7 +66,7 @@ interface BotRow {
   promptCt: string;
   schedule: unknown;
   enabled: boolean;
-  bot: { face: string; color?: string; wear?: string[]; runtime: string; isolation: string; secrets?: string[]; report: string; model?: unknown; delegate?: string; browser?: boolean; colleagues?: boolean; handovers?: string };
+  bot: { face: string; color?: string; wear?: string[]; runtime: string; isolation: string; secrets?: string[]; report: string; model?: unknown; delegate?: string; browser?: boolean; colleagues?: boolean; handovers?: string; people?: string };
   createdAt: number;
 }
 
@@ -235,6 +235,7 @@ export class BotMirror {
         browser: b.bot.browser === true,
         colleagues: b.bot.colleagues ?? null,
         handovers: b.bot.handovers ?? "ask",
+        people: b.bot.people ?? "ask",
         mirroredFrom: "Ambient",
       };
       bots.push({

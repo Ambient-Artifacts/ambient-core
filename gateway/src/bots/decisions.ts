@@ -14,6 +14,8 @@ import type { AmbReach } from "../channels/reach.ts";
 import type { RoutineKeys } from "../routines/keys.ts";
 import { RoutineError, type Actor, type RoutineService } from "../routines/service.ts";
 import type { AmbientChat } from "./ambient.ts";
+import { sealMessage } from "./messages.ts";
+import type { PersonQuestion } from "./person-asks.ts";
 import type { BotService } from "./service.ts";
 
 const PURPOSE = "decision";
@@ -76,6 +78,8 @@ export interface DecisionRow {
   id: string;
   routineId: string | null;
   questionId: string | null;
+  /** A question from someone else's bot (bots/person-asks.ts). */
+  personAskId?: string | null;
   iv: string;
   ct: string;
   status: "open" | "answered" | "expired";
@@ -333,6 +337,26 @@ export class DecisionService {
     }
   }
 
+  /**
+   * Someone else's bot (a teammate's, or the team's) asks this person something its owner said yes
+   * to (bots/person-asks.ts). Straight to them: their Ambient doesn't answer it for them.
+   */
+  async askPerson(q: PersonQuestion): Promise<void> {
+    const body: Sealed = { q: q.question, o: q.choices, d: q.note, bot: q.bot };
+    const sealed = await this.d.keys.seal(this.owner(q.to), PURPOSE, JSON.stringify(body));
+    const out = await this.d.control.m(api.personAsks.send, { id: q.id as never, iv: sealed.iv, ct: sealed.ciphertext, now: this.now() });
+    if (!out.ok) return;
+    const text = `${q.who} asks you: ${q.question}\n\n${q.note}`;
+    // It's theirs from here on ("Needs you"), whether or not a message about it gets through.
+    await this.d.ambient.say(q.to, text, String(out.decisionId)).catch((err: Error) => console.warn(`[decisions] a bot's question isn't in the chat: ${err.message}`));
+    const push = { ...ambientQuestionPush(q.question), title: `${q.bot.name} asks you`, collapseId: `person-ask-${q.id}` };
+    if (this.d.reach) void this.d.reach.tell(q.to, text, push, { decisionId: String(out.decisionId), choices: q.choices }).catch(() => undefined);
+    else for (const channel of this.d.channels) void channel.deliver({ speaker: { kind: "ambient" }, to: q.to, kind: "question", text: q.question, ...(q.choices.length ? { choices: q.choices } : {}) }).catch(() => undefined);
+  }
+
+  /** A person answered someone else's bot: it's brought there. */
+  onPersonAnswered?: () => void;
+
   /** Applies a proposed change for the person (set by the automations; docs/bots.md, "Automations"). */
   applyChange?: (actor: Actor, change: ProposedChange) => Promise<string>;
 
@@ -380,10 +404,14 @@ export class DecisionService {
       if (!this.applyChange) throw new RoutineError("cannot_apply", "That change can't be applied here.", 400);
       outcome = `${answer} → ${await this.applyChange(actor, proposed)}`;
     }
+    // Someone else's bot asked: the answer is sealed for its owner too, and brought to it.
+    const asker = row.personAskId ? await this.d.control.q(api.personAsks.asker, { id: String(row.personAskId) }) : null;
+    const forBot = asker ? { ...(await sealMessage(this.d.keys, asker.teamId ? { kind: "team", teamId: String(asker.teamId) } : { kind: "user", uid: String(asker.createdBy) }, { text: answer })), dismissed: via === "dismissed" } : null;
     const sealed = await this.d.keys.seal(this.owner(actor.uid), ANSWER_PURPOSE, outcome);
     const name = await this.d.ambient.nameOf(actor.uid);
-    const out = await this.d.control.m(api.bots.resolveDecision, { uid: actor.uid as never, id, answerIv: sealed.iv, answerCt: sealed.ciphertext, by: name, via, now: this.now() });
+    const out = await this.d.control.m(api.bots.resolveDecision, { uid: actor.uid as never, id, answerIv: sealed.iv, answerCt: sealed.ciphertext, by: name, via, ...(forBot ? { forBot } : {}), now: this.now() });
     if (!out.ok) throw new RoutineError(out.error, "It's already answered.", 409);
+    if (forBot) this.onPersonAnswered?.();
     return this.view(actor.uid, out.decision as unknown as DecisionRow);
   }
 }
