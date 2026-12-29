@@ -8,7 +8,7 @@
 //   their answer, in words or a tap ──▶ tick() ──▶ A's thread, and A starts with it, once
 //
 // People aren't bots: nobody waits for them in a run, they get few questions, and "Not now" keeps
-// the bot away for a week (personAsks.ts in control/convex). Their own Ambient never answers for
+// the bot away for two days (personAsks.ts in control/convex). Their own Ambient never answers for
 // them: what it knows of them is theirs to share.
 import { api } from "../control.ts";
 import { openMessage, resultHash, sealMessage, type MessageBody } from "./messages.ts";
@@ -196,7 +196,7 @@ export class PersonAsks {
         : a.status === "dismissed"
           ? `${name} said "Not now" to your question${about}. Don't ask them again, or someone else in their place; go on without it, or tell your owner what's missing.`
           : a.status === "expired"
-            ? `${name} didn't answer your question${about} within 3 days. Go on without it, or tell your owner what's missing.`
+            ? `${name} didn't answer your question${about} within 5 days. Go on without it, or tell your owner what's missing.`
             : `Your question${about} couldn't be put to ${name}. Go on without it, or tell your owner what's missing.`;
     const sealed = owner ? await sealMessage(this.keys, owner, { text, ...(place?.lane ? { lane: place.lane } : {}), ...(place?.place ? { place: place.place } : {}) }) : { iv: "", ct: "" };
     const out = await this.control.m(api.personAsks.deliver, { id: a.id as never, iv: sealed.iv, ct: sealed.ct, authorName: name, now: this.now() });

@@ -18,12 +18,14 @@ export const MAX_DAY = 5;
 /** What one person gets in 24 hours from bots that aren't theirs, all together. */
 export const MAX_PERSON_DAY = 5;
 /** A question nobody answered by then is over. */
-export const EXPIRES_MS = 3 * 24 * 60 * 60_000;
+export const EXPIRES_MS = 5 * 24 * 60 * 60_000;
 const DAY_MS = 24 * 60 * 60_000;
 /** A question its owner left lying this long doesn't hold up new ones any more (they can still say yes to it). */
 const HOLDS_MS = 3 * DAY_MS;
-/** What the owner said no to isn't asked again for this long; a person who said "Not now" isn't asked by that bot. */
+/** What the owner said no to isn't asked again for this long. */
 const NO_MEANS_NO_MS = 7 * DAY_MS;
+/** A person who said "Not now" isn't asked by that bot for this long: often they're only busy. */
+const NOT_NOW_MS = 2 * DAY_MS;
 const KEEP_MS = 30 * DAY_MS;
 
 type Ctx = { db: QueryCtx["db"] };
@@ -123,7 +125,7 @@ export const propose = mutation({
     const theirs = recent.filter((a) => a.toUid === to);
     const holds = (a: PersonAsk) => waits(a) && !(a.status === "proposed" && a.createdAt <= now - HOLDS_MS);
     if (theirs.some(holds)) return refuse("person_waiting");
-    if (theirs.some((a) => a.status === "dismissed" && (a.finishedAt ?? 0) > now - NO_MEANS_NO_MS)) return refuse("person_said_no");
+    if (theirs.some((a) => a.status === "dismissed" && (a.finishedAt ?? 0) > now - NOT_NOW_MS)) return refuse("person_said_no");
     if (theirs.some((a) => a.hash === hash && a.status === "declined" && (a.finishedAt ?? 0) > now - NO_MEANS_NO_MS)) return refuse("person_declined");
     // Read here, not taken from the caller: only the bot's settings let it ask by itself.
     const auto = r.bot?.people === "auto";

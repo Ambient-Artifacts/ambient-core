@@ -190,21 +190,24 @@ describe("a bot asks someone in the team", () => {
     expect(await waiting(jonas)).toEqual([]);
   });
 
-  it('"Not now" from the person ends it, and keeps the bot away for a week', async () => {
+  it('"Not now" from the person ends it, and keeps the bot away for two days', async () => {
     const d = await sent();
     expect((await as(jonas, "POST", `/v1/app/decisions/${d.id}/dismiss`)).status).toBe(200);
     await until(states, (x) => x[0] === "dismissed");
     const next = await start(scout);
     expect(messageOf(next)).toContain('Jonas Berg said "Not now"');
     const c = await brain(next);
-    expect(await ask(c, "Jonas", "Something else?")).toContain('said "Not now" to you in the last 7 days');
-    await age(8 * DAY);
+    expect(await ask(c, "Jonas", "Something else?")).toContain('said "Not now" to you in the last 2 days');
+    await age(2 * DAY + 1000);
     expect(await ask(c, "Jonas", "Something else?")).toContain("Nothing has been sent yet");
   });
 
-  it("nobody answers for 3 days: the card goes, and the bot hears it", async () => {
+  it("nobody answers for 5 days: the card goes, and the bot hears it", async () => {
     await sent();
-    await age(3 * DAY + 1);
+    await age(4 * DAY);
+    await tick();
+    expect(await waiting(jonas)).toHaveLength(1);
+    await age(DAY + 1);
     await tick();
     expect(await waiting(jonas)).toEqual([]);
     expect(messageOf(await start(scout))).toContain("didn't answer your question");
