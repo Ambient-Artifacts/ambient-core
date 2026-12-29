@@ -30,6 +30,7 @@ export const ACCOUNT_DATA: Record<TableNames, "deleted" | { stays: string }> = {
   botReads: "deleted",
   botWakes: "deleted",
   botAsks: "deleted",
+  botHandovers: "deleted",
   approvals: "deleted",
   turns: "deleted",
   sessionBackups: "deleted",

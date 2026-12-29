@@ -6,6 +6,7 @@
 //
 // Who may do what is the loops' rule: whoever sees a bot reads its thread, whoever may change it
 // writes to it (a team bot's thread: everyone in the team). Every routine is a bot, for everyone.
+import { saidTo } from "./handovers.ts";
 import type { LiveEvent, LiveText } from "./live.ts";
 import { botLook } from "@brain/spec";
 import { api } from "../control.ts";
@@ -214,6 +215,8 @@ export class BotService {
       ...(opts.asAmbient ? { asAmbient: true } : {}),
       ...(opts.question ? { questionId: opts.question } : {}),
       ...(older ? { olderIv: older.iv, olderCt: older.ct } : {}),
+      // (Only matters when the question is a bot's to hand work over; files with it are more than a yes.)
+      handover: files.length ? "other" : saidTo(body),
     });
     if (!out.ok) {
       const messages: Record<string, [string, number]> = {
@@ -232,7 +235,9 @@ export class BotService {
       await this.proposals!.settleProposal(actor, id, offer, body).catch((err: Error) => console.warn(`[bots] an offer to change files wasn't settled: ${err.message}`));
     }
     const routine = await this.d.routines.get(actor, id);
-    if (routine.computer) this.d.startNow?.(routine.computer.id, id);
+    if (routine.computer && !out.settled) this.d.startNow?.(routine.computer.id, id);
+    // Its owner said yes to handing work over: the other bot starts with it.
+    if (out.given?.hostId) this.d.startNow?.(String(out.given.hostId), String(out.given.routineId));
     // Everyone else in the group chat hears it, as in any group chat.
     const group = (out as { group?: { team: string; others: string[]; bot: { name: string; face: string; color: string | null; wear: string[] | null } } | null }).group;
     if (group?.others.length) {

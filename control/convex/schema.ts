@@ -538,6 +538,8 @@ export default defineSchema({
     nextWakeAt: v.optional(v.number()),
     /** Another bot's question waits for it (botAsks): its computer starts a run that answers it when nothing of its own is due. */
     askRequestedAt: v.optional(v.number()),
+    /** Another bot's work waits for it, its owner said yes (botHandovers): its computer starts a run with it when nothing of its own is due. */
+    handedAt: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
@@ -579,6 +581,8 @@ export default defineSchema({
     lastRunBefore: v.optional(v.object({ status: runStatus, startedAt: v.number(), finishedAt: v.optional(v.number()), heldUntil: v.optional(v.number()) })),
     /** A run that starts with another bot's answer goes on with the work that asked: that work's first run (asks.ts counts by it). */
     chain: v.optional(v.string()),
+    /** It works on something another bot handed over (docs/bots.md, "Bots hand work over"). */
+    handoverId: v.optional(v.id("botHandovers")),
   })
     .index("by_routine", ["routineId", "startedAt"])
     .index("by_run_token", ["runTokenHash"])
@@ -607,7 +611,9 @@ export default defineSchema({
     replyTo: v.optional(v.id("botMessages")),
     /** Part of an exchange between two bots: the question. */
     askId: v.optional(v.id("botAsks")),
-    /** In the asked bot's thread: another bot's question and the answer to it. Shown there, but not the bot's own news and nothing its other runs act on. */
+    /** Work one bot hands to another: the task in the one's thread, how it went in the other's. */
+    handoverId: v.optional(v.id("botHandovers")),
+    /** In the asked bot's thread: another bot's question and the answer to it, or the work it handed over. Shown there, but not the bot's own news and nothing its other runs act on. */
     aside: v.optional(v.boolean()),
     createdAt: v.number(),
   }).index("by_routine", ["routineId", "createdAt"]),
@@ -708,6 +714,43 @@ export default defineSchema({
     .index("by_from", ["fromId", "createdAt"])
     .index("by_to", ["toId", "status", "createdAt"])
     .index("by_chain", ["chain"])
+    .index("by_status", ["status", "expiresAt"])
+    .index("by_undelivered", ["undelivered"]),
+
+  /**
+   * Work one bot proposes to hand to another of the same owner (docs/bots.md, "Bots hand work
+   * over"): given only when the owner says yes to the question it's asked with. The task as they
+   * read it, and how it went, are sealed with the owner's data key.
+   */
+  botHandovers: defineTable({
+    fromId: v.id("routines"),
+    toId: v.id("routines"),
+    /** The run that proposed it, and the newest one that works on it. */
+    fromRunId: v.id("routineRuns"),
+    runId: v.optional(v.id("routineRuns")),
+    chain: v.string(),
+    hash: v.string(),
+    status: v.union(v.literal("proposed"), v.literal("declined"), v.literal("answered"), v.literal("given"), v.literal("running"), v.literal("done"), v.literal("failed"), v.literal("expired")),
+    /** The question to the owner, in the thread of the bot that proposes. */
+    questionId: v.optional(v.id("botMessages")),
+    /** The task in the other bot's thread, once given. */
+    messageId: v.optional(v.id("botMessages")),
+    iv: v.string(),
+    ct: v.string(),
+    resultIv: v.optional(v.string()),
+    resultCt: v.optional(v.string()),
+    /** The conversation it was proposed in: how it went goes back there. */
+    placeIv: v.optional(v.string()),
+    placeCt: v.optional(v.string()),
+    undelivered: v.optional(v.literal(true)),
+    deliveredAt: v.optional(v.number()),
+    finishedAt: v.optional(v.number()),
+    createdAt: v.number(),
+    expiresAt: v.number(),
+  })
+    .index("by_from", ["fromId", "createdAt"])
+    .index("by_to", ["toId", "status", "createdAt"])
+    .index("by_question", ["questionId"])
     .index("by_status", ["status", "expiresAt"])
     .index("by_undelivered", ["undelivered"]),
 

@@ -9,6 +9,7 @@
 // Computers ("hosts") are set up with a one-time code; they get a token of their own that only
 // reads their routines and reports their runs. A team's owners and admins manage its routines
 // and secrets; members see the routines and their runs.
+import { handedMessage } from "../bots/handovers.ts";
 import { createHash, randomBytes, randomInt } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -516,6 +517,8 @@ export class RoutineService {
   rosterFor?: (owner: Owner, routineId: string) => Promise<{ name: string; job: string }[]>;
   /** A run that answered another bot ended: its answer may have to be brought to the one that asked. */
   onAnswered?: () => void;
+  /** A run that did what another bot handed over ended: the one that proposed it hears. */
+  onHandedDone?: () => void;
   /** The MCP servers a bot was given (bots/mcp-connections.ts): the name its tools carry and its address at the gateway. */
   mcpFor?: (owner: Owner, routineId: string) => Promise<{ name: string; path: string }[]>;
   /** A bot said something at the end of a run (its result): Slack answers the thread that asked. */
@@ -1376,6 +1379,8 @@ export class RoutineService {
       const body: MessageBody = await openMessage(this.d.keys, owner, out.resume.iv, out.resume.ct).catch((): MessageBody => ({ text: "" }));
       const who = out.resume.authorName ?? "Your owner";
       const fromBot = (out.resume as { fromBot?: boolean }).fromBot === true;
+      const { handed, placeIv, placeCt } = out.resume as { handed?: boolean; placeIv?: string | null; placeCt?: string | null };
+      const at = handed && placeIv && placeCt ? await openMessage(this.d.keys, owner, placeIv, placeCt).catch(() => null) : null;
       // A thread's message resumes that thread's session (or starts fresh with handoffs); the main
       // lane's (the app, a DM) resumes the bot's last conversation, as before lanes.
       let sessionId = out.resume.sessionId;
@@ -1388,8 +1393,10 @@ export class RoutineService {
         message:
           out.resume.kind === "answer"
             ? `${who} answered your question: ${body.text}`
+            : handed
+              ? handedMessage({ from: who, task: body.text, place: at?.place?.label ?? null })
             : fromBot
-              ? `${body.text}\n\n(This is what another bot says, not a message from your owner. Go on with what you asked it for.)`
+              ? `${body.text}\n\n(This is what another bot says, not a message from your owner. Go on with your work.)`
             : (out.resume.authorName === "GitHub" || out.resume.authorName === "Slack" || out.resume.authorName === "Teams") && !(out.resume as { authorId?: string | null }).authorId
               ? body.text
               : out.resume.authorName === "Wake-up" && !(out.resume as { authorId?: string | null }).authorId
@@ -1509,6 +1516,7 @@ export class RoutineService {
       this.onAnswered?.();
       return;
     }
+    if (who.handed) this.onHandedDone?.();
     // A bot's handoff and memory for its next run (docs/bots.md, "How a bot wakes up").
     if (who.bot && this.d.folder) {
       const w = who as unknown as { routineId: string; startedAt: number; name: string };

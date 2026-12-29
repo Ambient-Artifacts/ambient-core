@@ -22,7 +22,7 @@ events in Ambient's own shape, and a channel interface with the app as its first
 | `secrets` | names, or `null` | The secrets its runs get. `null` (loops from before): all of its owner's. |
 | `report` | `news`, `every_run` | `news`: the thread gets a run's result only when it failed, asked something or said something new; `every_run`: every result. |
 | `browser` | `true`, `false` | A headless Chromium in its runs, to open sites, click through them, fill forms and take screenshots (see "A browser"). In its own container only, Claude Code or Codex. Default: `true` for a new bot in its own container, `false` otherwise. |
-| `colleagues` | `true`, `false`, `null` | Whether it asks its owner's other bots and they ask it (see "Bots ask each other"). `null` (default): yes, but a bot only picked people may ask isn't asked by a bot that more people may ask; `true`: by that one too; `false`: neither. |
+| `colleagues` | `true`, `false`, `null` | Whether it asks its owner's other bots and they ask it (see "Bots ask each other"), and whether they may propose work for each other ("Bots hand work over"). `null` (default): yes, but a bot only picked people may ask isn't asked by a bot that more people may ask; `true`: by that one too; `false`: neither. |
 
 State, worked out by the gateway (never stored). It shows only in the face and how it moves; the
 colour never changes:
@@ -1152,12 +1152,42 @@ The owner reads each exchange in the asked bot's thread as a conversation of its
 asked"), and its cost with the run in the bot's history. The setting: `bot.colleagues` in the app's
 API and in `create_routine` / `update_routine`.
 
+## Bots hand work over
+
+A bot that finds something another of its owner's bots should do proposes it (`hand_over`), and the
+owner decides each time (`gateway/src/bots/handovers.ts`, `control/convex/handovers.ts`).
+
+```
+A's run ──hand_over──▶ a question in A's thread, with the whole task: "Hand it over" / "Not now"
+the owner's yes ──▶ the task in B's thread ──▶ a run of B that does it, with B's tools
+B's result ──▶ A's thread, and A starts with it, once
+```
+
+- **The owner reads all of it.** The task is in the question itself, up to 1,500 characters, so it
+  shows wherever they answer: the app, a decision, Slack, Teams. B gets exactly that text.
+- **Only a plain yes** ("Hand it over", "yes", "ok", "ja") hands it over. "Yes, but only on staging"
+  is an answer A reads, and it can propose again. "Not now" ends it, and exactly the same task isn't
+  taken again for 7 days. Neither a plain yes nor a plain no starts a run of A.
+- **Only the owner's.** It's the bot's owner who answers (a team's bot: its maker), never Ambient for
+  them, whatever `delegate` says.
+- **B does it in a run of its own,** after its owner's messages, its schedule and other bots'
+  questions, never inside a run that's going. It's B's work like any other: its result, memory and
+  handoff. When it has to ask its owner or a bot, the work goes on in the run that starts with the
+  answer, and A hears when that's done.
+- **A failed run, a removed bot, or 7 days without a result** go back to A as such.
+
+| Limit | |
+|---|---|
+| Work that was handed over can't be handed on | not by the runs that go on with it either |
+| 2 waiting for the owner's yes, 5 proposed in 24 hours | per bot |
+| The same owner's bots only, and `colleagues` | as for questions; a bot that A may not ask can't be given work by A either |
+
 ## The brain for bots
 
 Every bot's run reads the brain, the way an employee's AI app does (gateway/src/mcp/bot-principal.ts). Its MCP config has Ambient's MCP next to `ambient-bot` (ask_owner, search_history), signed in with the run's token, so it works only while the run goes (`mcp__ambient` in `--allowedTools`; for Codex `mcp_servers.ambient.url` with `bearer_token_env_var = "AMBIENT_RUN_TOKEN"`).
 
 - **What it reads:** what its owner may read. A personal bot gets the owner's wiki and their teams'; a team bot gets that team's only, never a member's personal wiki.
-- **What it may do:** `index`, `search`, `fetch`, `brief`, `get_entity`, `list_recent`, `list_decisions`, `list_action_items` and `transcript` to read; `ask_bot` and `wait_for_bot` to ask another bot ("Bots ask each other"); `suggest_correction` and `log_work` to write, as anyone may, `read_my_files` to read its own GOAL.md, AGENTS.md, SOUL.md and skills, `update_my_file` to change one when its owner asks outright in its thread, and `propose_my_change` to offer new versions when something the owner said changes its goal, job or tone for good: one question in its thread with **Update** / **Not now** and each file in full; Update saves exactly those files as the owner's change, anything else drops the offer (one offer at a time). Each change is a version the owner can undo; memory.md stays the run's out-folder file. A team bot changes its own files on its run token, whatever its maker's role in the team (`BOT_TOOLS`). It can't change pages, save notes in someone's name or share them, and none of the settings, bots, computers, accounts or secrets tools exist for it. Amb keeps all of them; it acts for the person.
+- **What it may do:** `index`, `search`, `fetch`, `brief`, `get_entity`, `list_recent`, `list_decisions`, `list_action_items` and `transcript` to read; `ask_bot` and `wait_for_bot` to ask another bot ("Bots ask each other"), `hand_over` to propose work for one ("Bots hand work over"); `suggest_correction` and `log_work` to write, as anyone may, `read_my_files` to read its own GOAL.md, AGENTS.md, SOUL.md and skills, `update_my_file` to change one when its owner asks outright in its thread, and `propose_my_change` to offer new versions when something the owner said changes its goal, job or tone for good: one question in its thread with **Update** / **Not now** and each file in full; Update saves exactly those files as the owner's change, anything else drops the offer (one offer at a time). Each change is a version the owner can undo; memory.md stays the run's out-folder file. A team bot changes its own files on its run token, whatever its maker's role in the team (`BOT_TOOLS`). It can't change pages, save notes in someone's name or share them, and none of the settings, bots, computers, accounts or secrets tools exist for it. Amb keeps all of them; it acts for the person.
 - **Who wrote it:** a correction says "the bot <name>", a work log's tool is "<name> (bot)"; both carry the owner as the person they're from.
 - **Its instructions** tell it to look in the brain before it answers or decides anything about people, projects, customers or earlier decisions.
 

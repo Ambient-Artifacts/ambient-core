@@ -8,6 +8,7 @@ import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server.js";
 import { answersNext, dropAsks, keepAsked, nextAsk, settle } from "./asks.js";
+import { dropHandovers, endHanded, handedNext, handedWork, keepHanded, nextHanded, requeueHanded } from "./handovers.js";
 import { assertOwner } from "./lib/account.js";
 import { assertService, secretArg } from "./lib/service.js";
 import { botSettings, modelChoice, routineSchedule, runStatus } from "./schema.js";
@@ -49,8 +50,8 @@ function routineShape(r: Doc<"routines">) {
     openQuestionId: r.openQuestionId ?? null,
     seenAt: r.seenAt ?? null,
     nextWakeAt: r.nextWakeAt ?? null,
-    /** Another bot's question may start a run (asks.ts); the app's "run requested" is runRequestedAt alone. */
-    askWaiting: answersNext(r),
+    /** Another bot's question or work may start a run (asks.ts, handovers.ts); the app's "run requested" is runRequestedAt alone. */
+    askWaiting: answersNext(r) || handedNext(r),
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
   };
@@ -367,6 +368,7 @@ export const remove = mutation({
     for (const m of messages) await ctx.db.delete(m._id);
     for (const w of await ctx.db.query("botWakes").withIndex("by_routine", (q) => q.eq("routineId", r._id)).take(500)) await ctx.db.delete(w._id);
     await dropAsks(ctx, r._id, Date.now());
+    await dropHandovers(ctx, r._id, Date.now());
     for (const read of await ctx.db.query("botReads").withIndex("by_routine_user", (q) => q.eq("routineId", r._id)).take(500)) await ctx.db.delete(read._id);
     // Its own GitHub App's record (the App itself stays on GitHub until someone deletes it there).
     for (const g of await ctx.db.query("githubApps").withIndex("by_routine", (q) => q.eq("routineId", r._id)).take(10)) await ctx.db.delete(g._id);
@@ -779,7 +781,8 @@ async function pruneRuns(ctx: MutationCtx, routineId: Id<"routines">) {
  *
  * With nothing of its own to do (no message, no "Run now", its schedule not due: the gateway knows,
  * and is asked for `scheduleDue` when it matters), a bot answers the next question another bot has for it: a run that
- * leaves the bot's own conversation, last run and news as they were (asks.ts).
+ * leaves the bot's own conversation, last run and news as they were (asks.ts). After those comes
+ * work another bot handed over with its owner's yes: a run like any other of the bot's (handovers.ts).
  */
 export const startRun = mutation({
   args: { ...secretArg, hostId: v.id("routineHosts"), id: v.string(), runTokenHash: v.optional(v.string()), scheduleDue: v.optional(v.boolean()), now: v.number() },
@@ -789,16 +792,17 @@ export const startRun = mutation({
     const routineId = ctx.db.normalizeId("routines", id);
     const r = routineId ? await ctx.db.get(routineId) : null;
     if (!h || !r || !(await runsOn(ctx, h, r))) return { ok: false as const, error: "no_such_routine" };
-    const idle = answersNext(r) && !r.runRequestedAt && !r.pendingMessageId;
+    const idle = (answersNext(r) || handedNext(r)) && !r.runRequestedAt && !r.pendingMessageId;
     if (idle && scheduleDue === undefined) {
       const runs = await ctx.db.query("routineRuns").withIndex("by_routine", (q) => q.eq("routineId", r._id)).order("desc").take(20);
       return { ok: false as const, error: "schedule_or_ask", schedule: r.schedule, lastRunAt: runs.find((x) => !x.askId)?.startedAt ?? 0 };
     }
-    const answers = idle && !scheduleDue;
+    const answers = idle && !scheduleDue && answersNext(r);
+    const handed = idle && !scheduleDue && !answers;
     // The computer's Claude account is over its limit: the run waits for it, asked for, so it starts
     // once the limit is over instead of failing now (a scheduled one would be lost till next time).
     if (claudeHeld(h, now) && runsClaude(r)) {
-      if (!r.runRequestedAt && !answers) await ctx.db.patch(r._id, { runRequestedAt: now, runRequestedBy: r.runRequestedBy ?? "After Claude's limit" });
+      if (!r.runRequestedAt && !answers && !handed) await ctx.db.patch(r._id, { runRequestedAt: now, runRequestedBy: r.runRequestedBy ?? "After Claude's limit" });
       return { ok: false as const, error: "claude_held", until: h.claudeHeldUntil! };
     }
     const stale = await ctx.db
@@ -811,14 +815,21 @@ export const startRun = mutation({
     for (const run of stale) {
       if (run.status !== "running") continue;
       await ctx.db.patch(run._id, { status: "failed", finishedAt: now });
+      await endHanded(ctx, run, false, undefined, now);
       if (!run.askId) continue;
       if (last?.startedAt === run.startedAt) last = run.lastRunBefore;
       const cut = await ctx.db.get(run.askId);
       if (cut?.status === "running") await settle(ctx, cut, "failed", now);
     }
     if (answers) return startAnswer(ctx, r, hostId, last, runTokenHash, now);
-    const trigger = r.runRequestedAt ? ("manual" as const) : ("schedule" as const);
-    const startedByName = trigger === "manual" ? r.runRequestedBy : undefined;
+    const next = handed ? await nextHanded(ctx, r._id) : null;
+    const task = next?.messageId ? await ctx.db.get(next.messageId) : null;
+    if (handed && !task) {
+      await ctx.db.patch(r._id, { handedAt: undefined });
+      return { ok: false as const, error: "nothing_to_run" };
+    }
+    const trigger = r.runRequestedAt || task ? ("manual" as const) : ("schedule" as const);
+    const startedByName = task ? task.authorName : trigger === "manual" ? r.runRequestedBy : undefined;
     const runId = await ctx.db.insert("routineRuns", {
       routineId: r._id,
       userId: r.userId,
@@ -831,18 +842,24 @@ export const startRun = mutation({
       ...(r.bot && runTokenHash ? { runTokenHash } : {}),
     });
     // A bot's run that starts with an answer or a message continues its last session with it.
-    const pending = r.bot && r.pendingMessageId ? await ctx.db.get(r.pendingMessageId) : null;
+    const pending = task ?? (r.bot && r.pendingMessageId ? await ctx.db.get(r.pendingMessageId) : null);
+    if (next) await ctx.db.patch(next._id, { status: "running", runId });
+    const work = await handedWork(ctx, r, pending);
+    if (work) await ctx.db.patch(work._id, { runId });
+    // How work it handed over went: the same work goes on.
+    const back = pending?.handoverId && !work ? await ctx.db.get(pending.handoverId) : null;
     // Another bot's answer: the run goes on with the work that asked for it (its limits too).
     const asked = pending?.askId ? await ctx.db.get(pending.askId) : null;
-    if (pending) await ctx.db.patch(runId, { messageId: pending._id, ...(asked ? { chain: asked.chain } : {}) });
+    if (pending) await ctx.db.patch(runId, { messageId: pending._id, ...(asked ?? work ?? back ? { chain: (asked ?? work ?? back)!.chain } : {}), ...(work ? { handoverId: work._id } : {}) });
     // What the gateway needs to wake a bot (docs/bots.md, "How a bot wakes up"): its last session,
     // and when its last run started and ended (what's new in its thread since).
     const previous = r.bot ? { session: r.lastSessionId ?? null, startedAt: last?.startedAt ?? null, finishedAt: last?.finishedAt ?? null, status: last?.status ?? null } : null;
     await ctx.db.patch(r._id, { runRequestedAt: undefined, runRequestedBy: undefined, pendingMessageId: undefined, lastRun: { status: "running", startedAt: now } });
+    if (next) await keepHanded(ctx, r._id, now);
     await pruneRuns(ctx, r._id);
     // A bot gets only the secrets granted to it; a loop (or a bot from before grants) all of its owner's.
     const secrets = (await secretRows(ctx, r.userId, r.teamId)).filter((s) => getsSecret(r, s.name)).map((s) => ({ name: s.name, iv: s.valueIv, ct: s.valueCt }));
-    const resume = pending ? { id: pending._id, sessionId: r.lastSessionId ?? null, kind: pending.kind, iv: pending.iv, ct: pending.ct, authorName: pending.authorName ?? null, authorId: pending.authorId ?? null, fromBot: Boolean(pending.askId) } : null;
+    const resume = pending ? { id: pending._id, sessionId: r.lastSessionId ?? null, kind: pending.kind, iv: pending.iv, ct: pending.ct, authorName: pending.authorName ?? null, authorId: pending.authorId ?? null, fromBot: Boolean(pending.askId || back), handed: Boolean(pending.handoverId && work), placeIv: work?.placeIv ?? null, placeCt: work?.placeCt ?? null } : null;
     return { ok: true as const, runId, trigger, routine: routineShape(r), secrets, resume, previous, ask: null };
   },
 });
@@ -956,6 +973,7 @@ export const finishRun = mutation({
       // It starts again once the limit is over, with the message it started with (unless a newer one waits).
       const waiting = r.pendingMessageId ? await ctx.db.get(r.pendingMessageId) : null;
       await ctx.db.patch(r._id, { runRequestedAt: r.runRequestedAt ?? now, runRequestedBy: r.runRequestedBy ?? run.startedByName ?? "After Claude's limit", ...(!waiting && run.messageId ? { pendingMessageId: run.messageId } : {}) });
+      if (waiting) await requeueHanded(ctx, run, now);
     } else if (fields.status === "succeeded" && h?.claudeHeldUntil && r && runsClaude(r)) {
       // Claude answered on this computer again (a bigger plan, an early reset): nothing waits any more.
       await ctx.db.patch(hostId, { claudeHeldUntil: undefined });
@@ -965,6 +983,7 @@ export const finishRun = mutation({
       return { ok: true as const, notice: null, replied: null };
     }
     const replied = r?.bot ? await botRunMessage(ctx, r, run, fields.status, fields.sessionId, message, now, held) : null;
+    if (run.handoverId && !held && fields.status !== "running") await endHanded(ctx, run, fields.status === "succeeded", message ? { iv: message.iv, ct: message.ct } : undefined, now);
     const notice = fields.status === "failed" && !held && r ? await failureNotice(ctx, run, r, now) : null;
     return { ok: true as const, notice, replied };
   },
@@ -1112,7 +1131,7 @@ export const runOwner = query({
     const run = id ? await ctx.db.get(id) : null;
     if (!run || run.hostId !== hostId) return null;
     const r = await ctx.db.get(run.routineId);
-    return { uid: run.userId, teamId: r?.teamId ?? null, bot: Boolean(r?.bot), routineId: run.routineId, startedAt: run.startedAt, name: r?.name ?? "", timezone: r?.schedule.timezone ?? "UTC", schedule: r?.schedule ?? null, answers: Boolean(run.askId) };
+    return { uid: run.userId, teamId: r?.teamId ?? null, bot: Boolean(r?.bot), routineId: run.routineId, startedAt: run.startedAt, name: r?.name ?? "", timezone: r?.schedule.timezone ?? "UTC", schedule: r?.schedule ?? null, answers: Boolean(run.askId), handed: Boolean(run.handoverId) };
   },
 });
 

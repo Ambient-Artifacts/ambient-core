@@ -42,6 +42,7 @@ import { GitHubApps } from "./bots/github-apps.ts";
 import { SlackApps } from "./bots/slack-apps.ts";
 import { BotAskers } from "./bots/askers.ts";
 import { BotAsks } from "./bots/asks.ts";
+import { BotHandovers } from "./bots/handovers.ts";
 import { TeamsApps } from "./bots/teams-apps.ts";
 import { TeamAmb } from "./bots/team-amb.ts";
 import { sameName, TeamCorrections } from "./channels/teams-corrections.ts";
@@ -250,7 +251,11 @@ export function createApp(deps: AppDeps) {
   const asks = new BotAsks({ routines, askers: () => folders.askers, startNow: (hostId, routineId) => startNow?.(hostId, routineId) ?? false });
   folders.asks = asks;
   routines.rosterFor = (owner, id) => asks.roster(owner, id);
+  // …and hand each other work, each time with their owner's yes (bots/handovers.ts).
+  const handovers = new BotHandovers({ routines, asks, bots: () => bots, startNow: (hostId, routineId) => startNow?.(hostId, routineId) ?? false });
+  folders.handovers = handovers;
   routines.onAnswered = () => void asks.tick();
+  routines.onHandedDone = () => void handovers.tick();
   const userName = async (uid: string) => (await directory.user(uid))?.name;
   const readers: ReaderSource = {
     personal: (uid) => wiki.reader(uid),
@@ -635,6 +640,7 @@ export function createApp(deps: AppDeps) {
     automations.start();
     wakes.start();
     asks.start();
+    handovers.start();
     learning.start();
     // Runs whose computer went away mid-run end with a note (routines/service.ts, endLostRuns).
     routines.startLostRuns();
