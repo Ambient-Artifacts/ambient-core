@@ -628,7 +628,12 @@ export function slackLines(s: { handle: string; workspace: string | null; news: 
 }
 
 /** What a bot with a Teams app is told each run: that it's there, and where its own news goes. */
-export function teamsLines(t: { handle: string; news: string | null }): string {
+export function teamsLines(t: { handle: string; news: string | null; writes?: boolean }): string {
+  // Its owner has it write to them there (bots/bot-reach.ts): what it says on its own is a message to them.
+  if (t.writes) {
+    const channel = t.news ? ` News for everyone in ${t.news}, the one channel your owner chose, you post there yourself with the post_to_teams tool.` : "";
+    return `You're in Microsoft Teams as ${t.handle}. When someone writes to you there, your answer goes back to that chat or thread on its own (Teams shows Markdown). What you say on your own, a run's result or a question to your owner (ask_owner), reaches your owner as a direct message from you in Teams, on its own: write it as a message to them, and say only what they'd want to be told.${channel}`;
+  }
   const where = t.news
     ? `When you have news worth a channel (an alert, a result people wait for), post it there yourself with the post_to_teams tool: it goes to ${t.news}, the one channel your owner chose. Not for a routine "nothing new", a question to your owner (ask_owner) or a failure: those stay here.`
     : "No Teams channel is chosen for news of your own, so what you report stays in the Ambient app.";

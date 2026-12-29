@@ -78,6 +78,10 @@ export class BotService {
   /** The bot said something while it runs (a reply, a question): Slack answers the thread that asked. */
   /** With `question`: the run asks its owner (ask_owner); its id and choices (Teams shows a card). */
   onSaid?: (owner: Owner, routineId: string, text: string, tokenHash: string, question?: { id: string; text: string; choices: string[]; details?: string }, files?: { ref: FileRef; data: string; name: string; type: string }[]) => void;
+  /** A person's own bot said something mid-run that nobody in the app asked for (bots/bot-reach.ts). */
+  onOwnWords?: (owner: Owner, routineId: string, bot: string, runId: string, text: string, files: { ref: FileRef; data: string }[]) => void;
+  /** A question of its was answered (in the app, by Ambient, in a channel): where it's still shown says so. */
+  onAnswered?: (owner: Owner, routineId: string, questionId: string, answer: string, by: string) => void;
   /** The run (its token's hash) took Slack messages mid-run: they're its to answer. */
   onTookSlack?: (owner: Owner, routineId: string, tokenHash: string) => Promise<void>;
 
@@ -226,6 +230,8 @@ export class BotService {
     if (offer && answering === offer.questionId && (out.message as unknown as MessageRow).kind === "answer") {
       await this.proposals!.settleProposal(actor, id, offer, body).catch((err: Error) => console.warn(`[bots] an offer to change files wasn't settled: ${err.message}`));
     }
+    const answered = (out as { answered?: string | null }).answered;
+    if (answered) this.onAnswered?.(owner, id, String(answered), body || "(files)", (out.message as unknown as MessageRow).authorName ?? "you");
     const routine = await this.d.routines.get(actor, id);
     if (routine.computer) this.d.startNow?.(routine.computer.id, id);
     // Everyone else in the group chat hears it, as in any group chat.
@@ -396,6 +402,8 @@ export class BotService {
     // Its files go where its words go (Slack, Teams), with their bytes so nothing is fetched again.
     const sent = files.map((ref, i) => ({ ref, data: incoming[i]!.data, name: ref.name, type: ref.type }));
     if (text.trim() || sent.length) this.onSaid?.(owner, String(who.routineId), text.trim().slice(0, MESSAGE_MAX), runTokenHash, undefined, sent);
+    const own = out as { own?: boolean; runId?: string };
+    if (own.own && own.runId && (text.trim() || sent.length)) this.onOwnWords?.(owner, String(who.routineId), who.name, String(own.runId), text.trim().slice(0, MESSAGE_MAX), sent.map((f) => ({ ref: f.ref, data: f.data })));
   }
 }
 

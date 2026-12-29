@@ -22,6 +22,7 @@ import { page as githubPage, type GitHubApps } from "./github-apps.ts";
 import { SlackError, type SlackApps } from "./slack-apps.ts";
 import { TeamsError, type TeamsApps } from "./teams-apps.ts";
 import { askersPage, PEOPLE_MAX, type BotAskers } from "./askers.ts";
+import { BOT_REACH, type BotReach } from "./bot-reach.ts";
 import type { Activity } from "../msteams/botframework.ts";
 import { IMessageError, type IMessageChannel } from "../channels/imessage.ts";
 import type { AmbReach } from "../channels/reach.ts";
@@ -79,6 +80,7 @@ export function botAppRoutes(
     slack?: () => SlackApps | undefined;
     teams?: () => TeamsApps | undefined;
     askers?: () => BotAskers | undefined;
+    botReach?: () => BotReach | undefined;
     learning?: () => BotLearning | undefined;
     ambSettings?: () => AmbSettings | undefined;
     imessage?: () => IMessageChannel | undefined;
@@ -287,7 +289,11 @@ export function botAppRoutes(
     const limit = Number.isInteger(asked) ? Math.min(Math.max(asked, 1), 100) : 50;
     try {
       // Opening the thread reads it; `?seen=0` for a fetch ahead that nobody looks at yet.
-      res.json(await d.bots.thread(await actor(res), id(req), limit, { markSeen: req.query.seen !== "0" }));
+      const a = await actor(res);
+      const thread = await d.bots.thread(a, id(req), limit, { markSeen: req.query.seen !== "0" });
+      // It's on their screen: what the bot says now is seen here, so no channel is rung.
+      if (req.query.seen !== "0") d.botReach?.()?.appActive(a.uid, id(req));
+      res.json(thread);
     } catch (err) {
       fail(res, err);
     }
@@ -570,6 +576,30 @@ export function botAppRoutes(
       res.json(await askersPage(ak, d.slack?.(), d.teams?.(), f.owner, f.routineId));
     } catch (err) {
       slackFail(res, err);
+    }
+  });
+  // Where a person's own bot writes to them first: the app, or their direct chat with it in Teams
+  // (docs/bots.md, "Where a bot writes to you").
+  r.get("/v1/app/routines/:id/reach", d.auth, async (req, res) => {
+    const br = d.botReach?.();
+    if (!br) return notEnabled(res);
+    try {
+      const f = await d.routines.folderOf(await actor(res), id(req), false);
+      res.json(await br.view(f.owner, f.routineId));
+    } catch (err) {
+      fail(res, err);
+    }
+  });
+  r.put("/v1/app/routines/:id/reach", d.auth, d.json, async (req, res) => {
+    const br = d.botReach?.();
+    if (!br) return notEnabled(res);
+    const body = z.object({ reach: z.enum(BOT_REACH) }).safeParse(req.body);
+    if (!body.success) return res.status(400).json({ error: "bad_request", message: `Send reach: ${BOT_REACH.join(" or ")}.` });
+    try {
+      const f = await d.routines.folderOf(await actor(res), id(req), true);
+      res.json(await br.set(f.owner, { id: f.routineId, name: f.name }, body.data.reach));
+    } catch (err) {
+      fail(res, err);
     }
   });
   r.get("/v1/app/routines/:id/slack", d.auth, async (req, res) => {
