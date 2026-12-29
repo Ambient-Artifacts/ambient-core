@@ -23,6 +23,7 @@ import { registerSettingsTools } from "./settings-tools.ts";
 import { ANSWER_TOOLS, BOT_TOOLS } from "./bot-principal.ts";
 import { leftLine, QUESTION_MAX as ASK_MAX, type AskResult, type BotAsks } from "../bots/asks.ts";
 import { TASK_MAX, type BotHandovers } from "../bots/handovers.ts";
+import { PERSON_CHOICES_MAX, PERSON_QUESTION_MAX, WHY_MAX, type PersonAsks } from "../bots/person-asks.ts";
 import { channelsOfRun, channelsOfTurns, registerReadChannel } from "../channels/channel-read.ts";
 import { AMB } from "../channels/amb-doors.ts";
 import { describeAccount, registerAccountTools } from "./account-tools.ts";
@@ -368,6 +369,33 @@ function registerHandOver(server: McpServer, handovers: BotHandovers, runTokenHa
   );
 }
 
+function registerAskPerson(server: McpServer, asks: PersonAsks, runTokenHash: string): void {
+  server.registerTool(
+    "ask_person",
+    {
+      title: "Ask someone in the team",
+      description:
+        "Ask one person in your owner's team one question, when what you need is in their head and nowhere else, or is theirs to judge. Not your owner (ask_owner), not for what you can look up or a bot knows (ask_bot), not for a decision or go-ahead that's your owner's, and not to report or remind. Your owner reads it and says yes before it goes out (unless they set you to ask by yourself: the answer says so). It reaches the person in Ambient or their chat app. An answer takes hours or days: don't wait for it, finish your run; you're started again once with it.",
+      inputSchema: {
+        person: z.string().min(1).max(100).describe("Their name, as your instructions list it."),
+        question: z.string().min(1).max(PERSON_QUESTION_MAX).describe("One question, friendly and short, that makes sense to someone who knows nothing of your run: what it's about, what you need to know, and why, with links. In the language they work in. No secrets, and nothing private about your owner or others that they needn't know."),
+        why: z.string().min(1).max(WHY_MAX).describe("Why this person, in a few words, with where you know it from (\"led the call with Graz on 12 Dec\", \"you told me\"). It isn't sent to them; your owner reads it, and for a team's bot anyone in the team can."),
+        choices: z.array(z.string().min(1).max(80)).max(PERSON_CHOICES_MAX).optional().describe("Answers to pick from with a tap, when there are a few clear ones. They can always answer in their own words."),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    async ({ person, question, why, choices }: { person: string; question: string; why: string; choices?: string[] }) => {
+      try {
+        const q = await asks.propose(runTokenHash, person, question, why, choices);
+        const then = `Don't wait and don't ask anyone else the same: finish your own work without it, and say in your last message what you asked. You're started again when ${q.person} answers. ${leftLine(q.left, "ask people")} today.`;
+        return { content: [{ type: "text" as const, text: q.questionId === null ? `It's on its way to ${q.person}: your owner lets you ask people by yourself. ${then}` : `Your owner is asked whether this may go to ${q.person}. Nothing has been sent yet. ${then}` }], structuredContent: { question: q.questionId, left: q.left } };
+      } catch (err) {
+        return { content: [{ type: "text" as const, text: (err as Error).message }], isError: true };
+      }
+    },
+  );
+}
+
 /** Round-robin merge so one scope cannot crowd out the other. */
 function interleave<T>(lists: T[][], limit: number): T[] {
   const out: T[] = [];
@@ -425,6 +453,7 @@ export function buildMcpServer({ principal, readers, routines, bots, admin, deci
   // It asks its owner's other bots when one of them knows what it's missing (bots/asks.ts).
   if (principal.bot?.asks && principal.bot.runTokenHash && folders?.asks) registerAskBot(server, folders.asks, principal.bot.runTokenHash);
   if (principal.bot?.asks && !principal.bot.handed && principal.bot.runTokenHash && folders?.handovers) registerHandOver(server, folders.handovers, principal.bot.runTokenHash);
+  if (principal.bot?.people && principal.bot.runTokenHash && folders?.personAsks) registerAskPerson(server, folders.personAsks, principal.bot.runTokenHash);
   // A bot in Slack posts news of its own in the one channel its owner chose (bots/slack-apps.ts).
   if (principal.bot && folders?.slack) {
     const slack = folders.slack;

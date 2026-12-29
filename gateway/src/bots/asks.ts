@@ -66,6 +66,17 @@ const REFUSALS: Record<string, [string, number]> = {
   declined: ["Your owner said no to exactly this in the last 7 days. Don't propose it again, in other words either.", 409],
   proposed_limit: ["5 things you want to hand over already wait for your owner's yes. Don't propose more: finish, and say what else you'd hand over.", 429],
   handover_day_limit: ["You've proposed 5 handovers in the last 24 hours, which is the most. Say in your last message what else should be done and by whom.", 429],
+  // Asking people (bots/person-asks.ts).
+  handed_person: ["This work was handed to you, so you don't ask people about it. Ask your owner (ask_owner), or say in your last message what's missing and who'd know.", 409],
+  people_off: ["Your owner turned asking people off for you. Ask your owner (ask_owner) if you can't go on.", 403],
+  no_such_person: ["That person isn't in your owner's team.", 404],
+  person_waiting: ["A question of yours to that person is already waiting. Don't ask again: you'll hear how it goes.", 409],
+  person_said_no: ["That person said \"Not now\" to you in the last 2 days. Don't ask them, or someone else in their place; go on without it, or tell your owner what's missing.", 409],
+  person_declined: ["Your owner said no to asking them exactly this in the last 7 days. Don't propose it again, in other words either.", 409],
+  person_proposed_limit: ["2 questions to people already wait for your owner's yes. Don't propose more: finish, and say what else you'd ask and whom.", 429],
+  person_open_limit: ["3 people already have a question of yours. Wait for their answers before you ask anyone else: finish, you'll be started with them.", 429],
+  person_day_limit: ["You've asked people 5 times in the last 24 hours, which is the most. Say in your last message what else you'd need to know and from whom.", 429],
+  person_full: ["That person got enough questions from bots today. Don't ask someone else in their place; go on without it, or tell your owner what's missing.", 429],
   no_such_ask: ["You asked no question with that id.", 404],
 };
 

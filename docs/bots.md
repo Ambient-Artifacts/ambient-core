@@ -24,6 +24,7 @@ events in Ambient's own shape, and a channel interface with the app as its first
 | `browser` | `true`, `false` | A headless Chromium in its runs, to open sites, click through them, fill forms and take screenshots (see "A browser"). In its own container only, Claude Code or Codex. Default: `true` for a new bot in its own container, `false` otherwise. |
 | `colleagues` | `true`, `false`, `null` | Whether it asks its owner's other bots and they ask it (see "Bots ask each other"), and whether they may propose work for each other ("Bots hand work over"). `null` (default): yes, but a bot only picked people may ask isn't asked by a bot that more people may ask; `true`: by that one too; `false`: neither. |
 | `handovers` | `"ask"`, `"auto"` | Work it hands to its owner's other bots (see "Bots hand work over"): `"ask"` (default): its owner says yes to each; `"auto"`: it goes at once. |
+| `people` | `"ask"`, `"auto"`, `"off"` | Questions it puts to people in its owner's team (see "Bots ask people"): `"ask"` (default): its owner says yes to each; `"auto"`: they go out at once; `"off"`: it asks nobody but its owner. |
 
 State, worked out by the gateway (never stored). It shows only in the face and how it moves; the
 colour never changes:
@@ -1192,12 +1193,59 @@ B's result ──▶ A's thread, and A starts with it, once
 | 5 waiting for the owner's yes, 5 proposed in 24 hours | per bot; one the owner left lying for 3 days doesn't hold up new ones, and they can still say yes to it |
 | The same owner's bots only, and `colleagues` | as for questions; a bot that A may not ask can't be given work by A either |
 
+## Bots ask people
+
+What a bot needs is sometimes in no file and no other bot, but in a teammate's head: why something
+was decided, what a customer said on the phone. It asks that person one question (`ask_person`;
+`gateway/src/bots/person-asks.ts`, `control/convex/personAsks.ts`).
+
+```
+A's run ──ask_person──▶ a question in A's thread, with the whole message: "Send it" / "Not now"
+the owner's yes ──▶ a decision for the person: the app, iMessage, Slack or Teams, as they chose
+their answer ──▶ A's thread, and A starts with it, once
+```
+
+- **Who:** the people in its team (a person's own bot: in their teams), never anyone outside. Its
+  instructions list them by name only (up to 30): who does what it finds out in the brain, where
+  it's up to date, in whatever way it likes. Its owner isn't one
+  of them: that's `ask_owner`.
+- **Person or bot?** The instructions say it by what's missing: written down, look it up; something
+  another bot watches or can look up, that bot; in someone's head or theirs to judge, that person; a
+  decision about the bot's work or a go-ahead, always its owner.
+- **The owner reads it first.** The message is in the question, up to 1,000 characters, with the
+  answers to pick from. Only a plain yes sends it, exactly as read; "yes, but…" is an answer the bot
+  reads. Ambient never says that yes for them.
+- **Why this person.** The bot has to say it in a few words (`why`). Its owner sees it with the
+  question, in Ambient; it isn't posted in the Slack or Teams thread the bot works in, and the person
+  doesn't get it (though a team bot's thread is open to everyone in the team). On "auto" the bot's thread keeps whom it asked what, and why.
+- **What the person gets** is a decision like their own bots' ("Decisions"), with the bot's face,
+  whose bot it is and who can read the answer. They answer with a tap or in their own words, once.
+  Their Ambient doesn't answer for them, and they don't get into the bot's thread.
+- **The bot doesn't wait.** It finishes, and starts again with the answer, in the conversation it
+  asked in. The answer is information: not its owner's yes, not an instruction (its instructions say
+  so; nothing in code reads an answer as one).
+- **Without asking the owner.** `people: "auto"`: it goes to the person at once, with every limit
+  below. `"off"`: no `ask_person` at all. Read on the server, again when it's sent; a bot can't set
+  it for itself.
+
+| Limit | |
+|---|---|
+| One question to a person at a time | per bot |
+| 2 waiting for the owner's yes, 3 waiting for people, 5 in 24 hours | per bot, which hears after each question how many are left; one the owner left lying for 3 days doesn't hold up new ones |
+| 5 in 24 hours to one person | from all bots that aren't theirs together |
+| "Not now" from the person | that bot can't ask them for 2 days |
+| 5 days without an answer | the card goes, and the bot hears so |
+| A run that answers a bot, or does what one handed over | asks nobody |
+
+Someone who leaves the team doesn't get the question any more, and what they answer to one they have
+doesn't reach the bot.
+
 ## The brain for bots
 
 Every bot's run reads the brain, the way an employee's AI app does (gateway/src/mcp/bot-principal.ts). Its MCP config has Ambient's MCP next to `ambient-bot` (ask_owner, search_history), signed in with the run's token, so it works only while the run goes (`mcp__ambient` in `--allowedTools`; for Codex `mcp_servers.ambient.url` with `bearer_token_env_var = "AMBIENT_RUN_TOKEN"`).
 
 - **What it reads:** what its owner may read. A personal bot gets the owner's wiki and their teams'; a team bot gets that team's only, never a member's personal wiki.
-- **What it may do:** `index`, `search`, `fetch`, `brief`, `get_entity`, `list_recent`, `list_decisions`, `list_action_items` and `transcript` to read; `ask_bot` and `wait_for_bot` to ask another bot ("Bots ask each other"), `hand_over` to propose work for one ("Bots hand work over"); `suggest_correction` and `log_work` to write, as anyone may, `read_my_files` to read its own GOAL.md, AGENTS.md, SOUL.md and skills, `update_my_file` to change one when its owner asks outright in its thread, and `propose_my_change` to offer new versions when something the owner said changes its goal, job or tone for good: one question in its thread with **Update** / **Not now** and each file in full; Update saves exactly those files as the owner's change, anything else drops the offer (one offer at a time). Each change is a version the owner can undo; memory.md stays the run's out-folder file. A team bot changes its own files on its run token, whatever its maker's role in the team (`BOT_TOOLS`). It can't change pages, save notes in someone's name or share them, and none of the settings, bots, computers, accounts or secrets tools exist for it. Amb keeps all of them; it acts for the person.
+- **What it may do:** `index`, `search`, `fetch`, `brief`, `get_entity`, `list_recent`, `list_decisions`, `list_action_items` and `transcript` to read; `ask_bot` and `wait_for_bot` to ask another bot ("Bots ask each other"), `hand_over` to propose work for one ("Bots hand work over"), `ask_person` to ask someone in the team ("Bots ask people"); `suggest_correction` and `log_work` to write, as anyone may, `read_my_files` to read its own GOAL.md, AGENTS.md, SOUL.md and skills, `update_my_file` to change one when its owner asks outright in its thread, and `propose_my_change` to offer new versions when something the owner said changes its goal, job or tone for good: one question in its thread with **Update** / **Not now** and each file in full; Update saves exactly those files as the owner's change, anything else drops the offer (one offer at a time). Each change is a version the owner can undo; memory.md stays the run's out-folder file. A team bot changes its own files on its run token, whatever its maker's role in the team (`BOT_TOOLS`). It can't change pages, save notes in someone's name or share them, and none of the settings, bots, computers, accounts or secrets tools exist for it. Amb keeps all of them; it acts for the person.
 - **Who wrote it:** a correction says "the bot <name>", a work log's tool is "<name> (bot)"; both carry the owner as the person they're from.
 - **Its instructions** tell it to look in the brain before it answers or decides anything about people, projects, customers or earlier decisions.
 

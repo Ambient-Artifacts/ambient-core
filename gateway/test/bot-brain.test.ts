@@ -46,7 +46,7 @@ describe("a bot's run", () => {
     const tools = (await mcp.listTools()).tools.map((t) => t.name).sort();
     // post_to_teams only where Teams is set up (this server has no setup app), asking other bots
     // only with another bot to ask (asks.test.ts).
-    expect(tools).toEqual([...BOT_TOOLS].filter((t) => !["post_to_teams", "ask_bot", "wait_for_bot", "hand_over"].includes(t)).sort());
+    expect(tools).toEqual([...BOT_TOOLS].filter((t) => !["post_to_teams", "ask_bot", "wait_for_bot", "hand_over", "ask_person"].includes(t)).sort());
     expect(tools).not.toContain("save_note");
     expect(tools).not.toContain("change_team_settings");
     expect(tools).not.toContain("write_bot_file");

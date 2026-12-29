@@ -680,6 +680,7 @@ export const ProposedSettings = z
         browser: z.boolean().optional(),
         colleagues: z.boolean().nullable().optional(),
         handovers: z.enum(["ask", "auto"]).optional(),
+        people: z.enum(["ask", "auto", "off"]).optional(),
         model: z.unknown().optional(),
         runtime: z.string().max(40).optional(),
       })

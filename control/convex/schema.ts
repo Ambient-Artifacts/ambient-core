@@ -38,6 +38,8 @@ export const botSettings = v.object({
   colleagues: v.optional(v.boolean()),
   /** Work it hands to its owner's other bots (docs/bots.md, "Bots hand work over"): "ask" its owner each time, or "auto"; absent: ask. */
   handovers: v.optional(v.union(v.literal("ask"), v.literal("auto"))),
+  /** Questions to people in the team (docs/bots.md, "Bots ask people"): "ask" its owner each time, "auto", or "off"; absent: ask. */
+  people: v.optional(v.union(v.literal("ask"), v.literal("auto"), v.literal("off"))),
 });
 /** A model choice: the model, its effort, and a model to fall back to (docs/bots.md). */
 export const modelChoice = v.object({ model: v.string(), effort: v.optional(v.string()), fallback: v.optional(v.string()) });
@@ -615,6 +617,8 @@ export default defineSchema({
     askId: v.optional(v.id("botAsks")),
     /** Work one bot hands to another: the task in the one's thread, how it went in the other's. */
     handoverId: v.optional(v.id("botHandovers")),
+    /** What a person it asked said: that question. */
+    personAskId: v.optional(v.id("botPersonAsks")),
     /** In the asked bot's thread: another bot's question and the answer to it, or the work it handed over. Shown there, but not the bot's own news and nothing its other runs act on. */
     aside: v.optional(v.boolean()),
     createdAt: v.number(),
@@ -760,6 +764,44 @@ export default defineSchema({
     .index("by_undelivered", ["undelivered"]),
 
   /**
+   * A bot's question to a person in its owner's team (docs/bots.md, "Bots ask people"). `proposed`
+   * until its owner says yes to it, `approved` until it's with the person as a decision of theirs.
+   * The question and the answer are sealed with the bot's owner's data key.
+   */
+  botPersonAsks: defineTable({
+    fromId: v.id("routines"),
+    toUid: v.id("users"),
+    fromRunId: v.id("routineRuns"),
+    chain: v.string(),
+    hash: v.string(),
+    /** Asked without its owner's yes: they set the bot to (botSettings.people). */
+    auto: v.optional(v.boolean()),
+    /** changed: its owner answered with something else than yes or no; dismissed: the person said "Not now". */
+    status: v.union(v.literal("proposed"), v.literal("declined"), v.literal("changed"), v.literal("approved"), v.literal("sent"), v.literal("answered"), v.literal("dismissed"), v.literal("expired"), v.literal("failed")),
+    /** The question to the owner, in the bot's thread. */
+    questionId: v.optional(v.id("botMessages")),
+    decisionId: v.optional(v.id("decisions")),
+    iv: v.string(),
+    ct: v.string(),
+    /** The conversation the bot was in (a Slack thread): the answer goes on there. */
+    placeIv: v.optional(v.string()),
+    placeCt: v.optional(v.string()),
+    answerIv: v.optional(v.string()),
+    answerCt: v.optional(v.string()),
+    undelivered: v.optional(v.boolean()),
+    createdAt: v.number(),
+    sentAt: v.optional(v.number()),
+    expiresAt: v.number(),
+    finishedAt: v.optional(v.number()),
+    deliveredAt: v.optional(v.number()),
+  })
+    .index("by_from", ["fromId", "createdAt"])
+    .index("by_to", ["toUid", "sentAt"])
+    .index("by_question", ["questionId"])
+    .index("by_status", ["status", "expiresAt"])
+    .index("by_undelivered", ["undelivered"]),
+
+  /**
    * A root command Ambient asked to run on a computer, waiting for the person who asked (or who
    * may change the computer) to allow it. The command and why are sealed with the computer's
    * owner's key.
@@ -844,6 +886,8 @@ export default defineSchema({
     userId: v.id("users"),
     routineId: v.optional(v.id("routines")),
     questionId: v.optional(v.id("botMessages")),
+    /** A question from a teammate's or the team's bot (docs/bots.md, "Bots ask people"): the answer goes to that bot. */
+    personAskId: v.optional(v.id("botPersonAsks")),
     iv: v.string(),
     ct: v.string(),
     status: v.union(v.literal("open"), v.literal("answered"), v.literal("expired")),

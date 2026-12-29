@@ -43,6 +43,7 @@ import { SlackApps } from "./bots/slack-apps.ts";
 import { BotAskers } from "./bots/askers.ts";
 import { BotAsks } from "./bots/asks.ts";
 import { BotHandovers } from "./bots/handovers.ts";
+import { PersonAsks } from "./bots/person-asks.ts";
 import { TeamsApps } from "./bots/teams-apps.ts";
 import { TeamAmb } from "./bots/team-amb.ts";
 import { sameName, TeamCorrections } from "./channels/teams-corrections.ts";
@@ -254,6 +255,11 @@ export function createApp(deps: AppDeps) {
   // …and hand each other work, each time with their owner's yes (bots/handovers.ts).
   const handovers = new BotHandovers({ routines, asks, bots: () => bots, startNow: (hostId, routineId) => startNow?.(hostId, routineId) ?? false });
   folders.handovers = handovers;
+  // …and ask people in the team, as a decision of theirs (bots/person-asks.ts).
+  const personAsks = new PersonAsks({ routines, asks, bots: () => bots, bring: (q) => decisions.askPerson(q), startNow: (hostId, routineId) => startNow?.(hostId, routineId) ?? false });
+  folders.personAsks = personAsks;
+  routines.peopleFor = async (id) => (await personAsks.people(id)).map((p) => p.name);
+  bots.onPersonYes = () => void personAsks.tick();
   routines.onAnswered = () => void asks.tick();
   routines.onHandedDone = () => void handovers.tick();
   const userName = async (uid: string) => (await directory.user(uid))?.name;
@@ -433,6 +439,7 @@ export function createApp(deps: AppDeps) {
   ambient.decisionView = (uid, row) => decisions.view(uid, row);
   answerDecision = async (uid, id, answer, via = "imessage") => void (await decisions.answer(await actorFor(uid), id, answer, via));
   onQuestion = (q) => void decisions.onBotQuestion(q);
+  decisions.onPersonAnswered = () => void personAsks.tick();
   // Who Ambient's background work is for: everyone with bots or a chat with Ambient. Bots are
   // everyone's; with BRAIN_BOTS=all this was nobody (the "*" was dropped before asking Convex), so
   // the heartbeat, Amb's nightly memory and automations didn't run (2026-11-20).
@@ -641,6 +648,7 @@ export function createApp(deps: AppDeps) {
     wakes.start();
     asks.start();
     handovers.start();
+    personAsks.start();
     learning.start();
     // Runs whose computer went away mid-run end with a note (routines/service.ts, endLostRuns).
     routines.startLostRuns();

@@ -129,6 +129,8 @@ export const BotSettings = z.object({
   colleagues: z.boolean().optional(),
   /** Work it hands to its owner's other bots (docs/bots.md, "Bots hand work over"): "ask" its owner each time, or "auto"; absent: ask. */
   handovers: z.enum(["ask", "auto"]).optional(),
+  /** Questions to people in the team (docs/bots.md, "Bots ask people"): "ask" its owner each time, "auto", or "off"; absent: ask. */
+  people: z.enum(["ask", "auto", "off"]).optional(),
 });
 export type BotSettings = z.infer<typeof BotSettings>;
 
@@ -152,6 +154,8 @@ export const BotInput = z.object({
   colleagues: z.boolean().nullable().optional(),
   /** "ask" or "auto": whether its owner says yes to each piece of work it hands to another bot. */
   handovers: z.enum(["ask", "auto"]).optional(),
+  /** "ask", "auto" or "off": whether it asks people in the team, and its owner says yes to each question. */
+  people: z.enum(["ask", "auto", "off"]).optional(),
 });
 export type BotInput = z.infer<typeof BotInput>;
 
@@ -183,6 +187,7 @@ export function botSettings(input: BotInput, current?: BotSettings): BotSettings
     ...(colleagues !== undefined ? { colleagues } : {}),
     // (Only stored when on: asking is what a bot does anyway.)
     ...((input.handovers ?? base.handovers) === "auto" ? { handovers: "auto" as const } : {}),
+    ...((input.people ?? base.people ?? "ask") !== "ask" ? { people: input.people ?? base.people } : {}),
   };
 }
 

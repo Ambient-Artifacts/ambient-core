@@ -208,4 +208,6 @@ export interface Folders {
   asks?: import("./asks.ts").BotAsks;
   /** Work bots hand to each other (docs/bots.md, "Bots hand work over"). */
   handovers?: import("./handovers.ts").BotHandovers;
+  /** Bots' questions to people in the team (docs/bots.md, "Bots ask people"). */
+  personAsks?: import("./person-asks.ts").PersonAsks;
 }

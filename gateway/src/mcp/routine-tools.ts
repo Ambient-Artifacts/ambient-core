@@ -84,7 +84,7 @@ const LOOKS_LINE = Object.entries(BOT_LOOKS).map(([job, wear]) => `${job}: ${wea
 function botLine(r: Routine): string | null {
   if (!r.bot) return null;
   const b = r.bot;
-  const parts = [`Bot: ${STATE_WORDS[b.state] ?? b.state}`, `a ${b.color} ${b.face}${b.wear.length ? ` wearing ${b.wear.join(", ")}` : ""}`, b.runtime === "codex" ? "runs on Codex" : "runs on Claude Code", b.isolation === "container" ? "own container" : "runs on the computer itself", ...(b.browser ? ["has a browser"] : []), ...(b.colleagues === false ? ["doesn't ask or answer other bots"] : b.colleagues ? ["asks and answers other bots"] : []), ...(b.handovers === "auto" ? ["hands work to other bots without asking"] : []), `secrets: ${b.secrets === null ? "all of its owner's" : b.secrets.join(", ") || "none"}`, `reports ${b.report === "news" ? "news only" : "every run"}`];
+  const parts = [`Bot: ${STATE_WORDS[b.state] ?? b.state}`, `a ${b.color} ${b.face}${b.wear.length ? ` wearing ${b.wear.join(", ")}` : ""}`, b.runtime === "codex" ? "runs on Codex" : "runs on Claude Code", b.isolation === "container" ? "own container" : "runs on the computer itself", ...(b.browser ? ["has a browser"] : []), ...(b.colleagues === false ? ["doesn't ask or answer other bots"] : b.colleagues ? ["asks and answers other bots"] : []), ...(b.handovers === "auto" ? ["hands work to other bots without asking"] : []), ...(b.people === "auto" ? ["asks people in the team without asking the user first"] : b.people === "off" ? ["asks nobody but the user"] : []), `secrets: ${b.secrets === null ? "all of its owner's" : b.secrets.join(", ") || "none"}`, `reports ${b.report === "news" ? "news only" : "every run"}`];
   const q = b.openQuestion ? `\n  Asked ${new Date(b.openQuestion.askedAt).toISOString().slice(0, 16).replace("T", " ")} UTC: ${b.openQuestion.text}${b.openQuestion.choices ? ` (choices: ${b.openQuestion.choices.join(" / ")})` : ""}` : "";
   return `  ${parts.join(" · ")}${q}`;
 }
@@ -170,6 +170,7 @@ const BotArg = z
     browser: z.boolean().optional().describe("A headless browser (Chromium) in its runs, to open sites, click through them, fill forms and take screenshots: testing a web app, checking a page. Only in its own container (Claude Code or Codex). Default: on for a new bot in its own container."),
     colleagues: z.boolean().nullable().optional().describe("Whether it can ask the same owner's other bots a question when it's stuck (ask_bot), and they can ask it, and whether they can propose work for each other (hand_over; see handovers). An answer comes from a run that only reads. null (default): yes, except that a bot only picked people may ask isn't asked by a bot that more people may ask; true: by that one too; false: neither."),
     handovers: z.enum(["ask", "auto"]).optional().describe('Work this bot hands to the user\'s other bots (hand_over): "ask" (default): the user reads each task and says yes or no; "auto": it goes to the other bot at once. Set "auto" only when the user asks for it, and tell them what it means: whatever this bot reads can then lead to another bot acting with its own tools.'),
+    people: z.enum(["ask", "auto", "off"]).optional().describe('Questions this bot puts to people in the user\'s team (ask_person): "ask" (default): the user reads each one and says yes or no; "auto": it goes to the person at once; "off": it asks nobody but the user. Set "auto" only when the user asks for it, and tell them what it means: teammates get messages from this bot the user hasn\'t read, up to 5 a day.'),
   })
   .describe("The bot's settings. Every routine is a bot: it has a face and a thread, and can ask the user while it runs.");
 
@@ -1028,7 +1029,7 @@ function registerAutomationTools(server: McpServer, actor: Actor, auto: import("
     {
       title: "Propose a change to a bot",
       description:
-        "Propose a change to one of the user's bots instead of making it: a new AGENTS.md (or other file), or settings (schedule, enabled, bot: isolation, secrets, report, delegate, model, runtime, browser, colleagues, handovers). The user gets it as a decision in the chat with Apply / Not now; it's made only when they say yes. Use it for anything beyond a bot's memory.md and skills when they didn't ask for the change themselves.",
+        "Propose a change to one of the user's bots instead of making it: a new AGENTS.md (or other file), or settings (schedule, enabled, bot: isolation, secrets, report, delegate, model, runtime, browser, colleagues, handovers, people). The user gets it as a decision in the chat with Apply / Not now; it's made only when they say yes. Use it for anything beyond a bot's memory.md and skills when they didn't ask for the change themselves.",
       inputSchema: {
         id: z.string().max(64).describe("The bot's id."),
         path: z.string().max(200).optional().describe("The file to change, e.g. AGENTS.md."),

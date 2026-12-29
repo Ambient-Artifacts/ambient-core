@@ -87,6 +87,9 @@ export class BotService {
   /** The run (its token's hash) took Slack messages mid-run: they're its to answer. */
   onTookSlack?: (owner: Owner, routineId: string, tokenHash: string) => Promise<void>;
 
+  /** A bot's owner said yes to a question for someone in the team (bots/person-asks.ts). */
+  onPersonYes?: () => void;
+
   constructor(
     private d: {
       routines: RoutineService;
@@ -215,7 +218,7 @@ export class BotService {
       ...(opts.asAmbient ? { asAmbient: true } : {}),
       ...(opts.question ? { questionId: opts.question } : {}),
       ...(older ? { olderIv: older.iv, olderCt: older.ct } : {}),
-      // (Only matters when the question is a bot's to hand work over; files with it are more than a yes.)
+      // (Only matters when the question is a bot's to hand work over or ask someone; files with it are more than a yes.)
       handover: files.length ? "other" : saidTo(body),
     });
     if (!out.ok) {
@@ -238,6 +241,8 @@ export class BotService {
     if (routine.computer && !out.settled) this.d.startNow?.(routine.computer.id, id);
     // Its owner said yes to handing work over: the other bot starts with it.
     if (out.given?.hostId) this.d.startNow?.(String(out.given.hostId), String(out.given.routineId));
+    // …or to asking someone in the team: it goes to them.
+    if (out.ask) this.onPersonYes?.();
     // Everyone else in the group chat hears it, as in any group chat.
     const group = (out as { group?: { team: string; others: string[]; bot: { name: string; face: string; color: string | null; wear: string[] | null } } | null }).group;
     if (group?.others.length) {
@@ -299,7 +304,7 @@ export class BotService {
    * The same, for a run already known by its token's hash (its MCP tools). `ownerOnly`: Ambient
    * doesn't answer it for the owner (a bot's offer to change its own files is theirs to accept).
    */
-  async askAs(runTokenHash: string, question: string, choices: string[] = [], details?: string, incoming: IncomingFile[] = [], opts: { ownerOnly?: boolean } = {}): Promise<{ id: string }> {
+  async askAs(runTokenHash: string, question: string, choices: string[] = [], details?: string, incoming: IncomingFile[] = [], opts: { ownerOnly?: boolean; /** The details stay in Ambient: not in the Slack or Teams thread the run works in. */ detailsInside?: boolean } = {}): Promise<{ id: string }> {
     const who = await this.d.routines.control.q(api.bots.runOwner, { runTokenHash });
     if (!who || who.answers) throw runRefusal(who ? "answering" : "run_over", "This run is over; it can't ask anything anymore.");
     const owner = this.ownerOf({ teamId: who.teamId ? String(who.teamId) : null, createdBy: String(who.createdBy) });
@@ -311,7 +316,7 @@ export class BotService {
     const sealed = await sealMessage(this.d.routines.keys, owner, { text, choices: picks, ...(work ? { details: work } : {}), files });
     const out = await this.d.routines.control.m(api.bots.ask, { runTokenHash, iv: sealed.iv, ct: sealed.ct, now: this.now() });
     if (!out.ok) throw runRefusal(out.error, "This run is over; it can't ask anything anymore.");
-    this.onSaid?.(owner, String(out.routineId), [text, ...(picks.length ? [picks.map((p) => `• ${p}`).join("\n")] : []), "(Answer here or in Ambient.)"].join("\n\n"), runTokenHash, { id: String(out.questionId), text, choices: picks, ...(work ? { details: work } : {}) });
+    this.onSaid?.(owner, String(out.routineId), [text, ...(picks.length ? [picks.map((p) => `• ${p}`).join("\n")] : []), "(Answer here or in Ambient.)"].join("\n\n"), runTokenHash, { id: String(out.questionId), text, choices: picks, ...(work && !opts.detailsInside ? { details: work } : {}) });
     this.onEvent?.({ kind: "bot_asked", uid: String(out.notify), routineId: String(out.routineId), bot: who.name, text, questionId: String(out.questionId) });
     // Ambient looks first (DecisionService): it answers for the owner, or brings it to them.
     if (this.d.onQuestion) {
