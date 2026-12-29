@@ -67,6 +67,7 @@ beforeEach(async () => {
     for (const h of await ctx.db.query("routineHosts").collect()) await ctx.db.patch(h._id, { claudeHeldUntil: undefined });
   });
   await app("PATCH", `/v1/app/routines/${builder}`, { enabled: true, bot: { colleagues: null } });
+  await app("PATCH", `/v1/app/routines/${scout}`, { bot: { handovers: "ask" } });
 });
 afterAll(() => s.close());
 
@@ -142,6 +143,61 @@ describe("the owner decides", () => {
     for (const yes of ["Hand it over", "hand it over.", "Yes", "ja", "OK!", "👍"]) expect(saidTo(yes)).toBe("yes");
     for (const no of ["Not now", "Not now.", "no", "Nein", "Don’t"]) expect(saidTo(no)).toBe("no");
     for (const other of ["yes, but later", "Hand it over to Keeper", "ok and also the docs", "What does it cost?", ""]) expect(saidTo(other)).toBe("other");
+  });
+});
+
+describe("without asking, when the owner set it to", () => {
+  const auto = () => app("PATCH", `/v1/app/routines/${scout}`, { bot: { handovers: "auto" } });
+
+  it("the other bot starts at once, knows its owner hasn't read it, and the first hears once", async () => {
+    await auto();
+    const run = await start(scout);
+    expect(await handOver(await brain(run), "Builder")).toContain("Builder has it");
+    expect((await thread(scout)).openQuestion).toBeNull();
+    expect(await requested()).toEqual(["Builder"]);
+    await finish(run, "Handed the bug to Builder.");
+    const work = await start(builder);
+    expect(messageOf(work)).toContain(TASK);
+    expect(messageOf(work)).toContain("they haven't read this");
+    expect(messageOf(work)).not.toContain("said yes");
+    await finish(work, "Fixed.");
+    await tick();
+    expect(await states()).toEqual(["done"]);
+    expect(messageOf(await start(scout))).toContain("Builder finished what you handed over");
+  });
+
+  it("keeps every other limit", async () => {
+    await auto();
+    const run = await start(scout);
+    const c = await brain(run);
+    for (const n of [1, 2, 3, 4, 5]) expect(await handOver(c, "Keeper", `Task ${n}.`)).toContain("Keeper has it");
+    expect(await handOver(c, "Keeper", "Task 5.")).toContain("proposed exactly this already");
+    expect(await handOver(c, "Keeper", "Task 6.")).toContain("5 handovers in the last 24 hours");
+    // The one that got it can't hand it on, even when it's set to auto itself.
+    await app("PATCH", `/v1/app/routines/${keeper}`, { bot: { handovers: "auto" } });
+    const work = await start(keeper);
+    expect((await (await brain(work)).listTools()).tools.map((t) => t.name)).not.toContain("hand_over");
+    const { api } = await import("../src/control.ts");
+    const { sha256Hex } = await import("../src/crypto.ts");
+    expect(await s.control.m(api.handovers.propose, { runTokenHash: sha256Hex(work.token), to: builder, iv: "iv", ct: "ct", hash: "h", now: Date.now() })).toEqual({ ok: false, error: "handed" });
+    await app("PATCH", `/v1/app/routines/${keeper}`, { bot: { handovers: "ask" } });
+  });
+
+  it("is the owner's setting, in the app and over MCP, off by default, and only for the bot it's set on", async () => {
+    const setting = async (id: string) => ((await app("GET", "/v1/app/routines")).json.routines as { id: string; bot: { handovers: string } }[]).find((r) => r.id === id)!.bot.handovers;
+    expect(await setting(scout)).toBe("ask");
+    await auto();
+    expect(await setting(scout)).toBe("auto");
+    expect(await setting(builder)).toBe("ask");
+    // Another setting changed leaves it.
+    await app("PATCH", `/v1/app/routines/${scout}`, { bot: { report: "news" } });
+    expect(await setting(scout)).toBe("auto");
+    expect(await handOver(await brain(await start(builder)), "Scout", "Test the fix.")).toContain("Nothing has started yet");
+    const mcp = await mcpClient(`${s.origin}/mcp`, String((await app("POST", "/v1/app/pats", { label: "Claude" })).json.token));
+    await mcp.callTool({ name: "update_routine", arguments: { id: scout, bot: { handovers: "ask" } } });
+    expect(await setting(scout)).toBe("ask");
+    expect(text(await mcp.callTool({ name: "update_routine", arguments: { id: scout, bot: { handovers: "auto" } } }))).toContain("hands work to other bots without asking");
+    expect(await setting(scout)).toBe("auto");
   });
 });
 

@@ -397,6 +397,8 @@ export interface BotView {
   browser: boolean;
   /** Whether it asks its owner's other bots and they ask it; null: the default (yes, but not by one that more people may ask). */
   colleagues: boolean | null;
+  /** Work it hands to its owner's other bots: its owner says yes to each ("ask"), or it goes at once ("auto"). */
+  handovers: "ask" | "auto";
   state: BotState;
   openQuestion: { id: string; text: string; choices: string[] | null; askedAt: number } | null;
   /** The newest thing it said: a result, a failure or a question; `fix` for a Claude account problem. */
@@ -675,6 +677,7 @@ export class RoutineService {
       delegate: r.bot.delegate ?? "brain",
       browser: r.bot.browser === true,
       colleagues: r.bot.colleagues ?? null,
+      handovers: r.bot.handovers ?? "ask",
       state: botState({ enabled: r.enabled, ready, lastRunStatus: r.lastRun?.status ?? null, openQuestion: r.openQuestionId !== null, news, held: Boolean(r.lastRun?.heldUntil) }),
       openQuestion: q ? { id: String(q.m.id), text: q.body.text, choices: q.body.choices ?? null, askedAt: q.m.createdAt } : null,
       lastMessage: last ? { text: last.body.text, kind: last.m.kind, at: last.m.createdAt, fix: claudeFix(last.m.kind, last.body.text, computer) } : null,
@@ -1379,7 +1382,7 @@ export class RoutineService {
       const body: MessageBody = await openMessage(this.d.keys, owner, out.resume.iv, out.resume.ct).catch((): MessageBody => ({ text: "" }));
       const who = out.resume.authorName ?? "Your owner";
       const fromBot = (out.resume as { fromBot?: boolean }).fromBot === true;
-      const { handed, placeIv, placeCt } = out.resume as { handed?: boolean; placeIv?: string | null; placeCt?: string | null };
+      const { handed, auto, placeIv, placeCt } = out.resume as { handed?: boolean; auto?: boolean; placeIv?: string | null; placeCt?: string | null };
       const at = handed && placeIv && placeCt ? await openMessage(this.d.keys, owner, placeIv, placeCt).catch(() => null) : null;
       // A thread's message resumes that thread's session (or starts fresh with handoffs); the main
       // lane's (the app, a DM) resumes the bot's last conversation, as before lanes.
@@ -1394,7 +1397,7 @@ export class RoutineService {
           out.resume.kind === "answer"
             ? `${who} answered your question: ${body.text}`
             : handed
-              ? handedMessage({ from: who, task: body.text, place: at?.place?.label ?? null })
+              ? handedMessage({ from: who, task: body.text, place: at?.place?.label ?? null, auto: auto === true })
             : fromBot
               ? `${body.text}\n\n(This is what another bot says, not a message from your owner. Go on with your work.)`
             : (out.resume.authorName === "GitHub" || out.resume.authorName === "Slack" || out.resume.authorName === "Teams") && !(out.resume as { authorId?: string | null }).authorId

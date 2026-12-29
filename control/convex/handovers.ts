@@ -1,6 +1,7 @@
 // A bot hands work to another bot of the same owner (docs/bots.md, "Bots hand work over"). Its
 // owner says yes to each one, reading the whole task; that yes and the handover are one step here,
-// so nothing is given that wasn't agreed to. The other bot does it in a run of its own and can't
+// so nothing is given that wasn't agreed to. An owner can set a bot to do it without asking
+// (botSettings.handovers); every limit here holds then too. The other bot does it in a run of its own and can't
 // hand it on; the bot that proposed it hears once how it went. Text is sealed by the gateway
 // (gateway/src/bots/handovers.ts).
 import { v } from "convex/values";
@@ -156,11 +157,14 @@ export const propose = mutation({
     const same = recent.filter((h) => h.toId === t._id && h.hash === hash);
     if (same.some(waits)) return refuse("already_proposed");
     if (same.some((h) => h.status === "declined" && (h.finishedAt ?? 0) > now - NO_MEANS_NO_MS)) return refuse("declined");
-    if (recent.filter((h) => h.status === "proposed").length >= MAX_PROPOSED) return refuse("proposed_limit");
+    // Read here, not taken from the caller: only the bot's settings let it go without asking.
+    const auto = r.bot?.handovers === "auto";
+    if (!auto && recent.filter((h) => h.status === "proposed").length >= MAX_PROPOSED) return refuse("proposed_limit");
     if (recent.filter((h) => h.createdAt > now - DAY_MS).length >= MAX_DAY) return refuse("handover_day_limit");
-    const id = await ctx.db.insert("botHandovers", { fromId: r._id, toId: t._id, fromRunId: run._id, chain: run.chain ?? String(run._id), hash, status: "proposed", iv, ct, ...(placeIv && placeCt ? { placeIv, placeCt } : {}), createdAt: now, expiresAt: now + KEEP_MS });
+    const id = await ctx.db.insert("botHandovers", { fromId: r._id, toId: t._id, fromRunId: run._id, chain: run.chain ?? String(run._id), hash, status: "proposed", ...(auto ? { auto } : {}), iv, ct, ...(placeIv && placeCt ? { placeIv, placeCt } : {}), createdAt: now, expiresAt: now + KEEP_MS });
     for (const old of await ctx.db.query("botHandovers").withIndex("by_from", (q) => q.eq("fromId", r._id).lt("createdAt", now - KEEP_MS)).take(20)) if (!waits(old) || old.status === "proposed") await ctx.db.delete(old._id);
-    return { ok: true as const, id };
+    const given = auto ? await decide(ctx, (await ctx.db.get(id))!, "yes", now) : null;
+    return { ok: true as const, id, auto, given };
   },
 });
 

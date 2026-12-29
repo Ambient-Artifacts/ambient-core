@@ -859,7 +859,7 @@ export const startRun = mutation({
     await pruneRuns(ctx, r._id);
     // A bot gets only the secrets granted to it; a loop (or a bot from before grants) all of its owner's.
     const secrets = (await secretRows(ctx, r.userId, r.teamId)).filter((s) => getsSecret(r, s.name)).map((s) => ({ name: s.name, iv: s.valueIv, ct: s.valueCt }));
-    const resume = pending ? { id: pending._id, sessionId: r.lastSessionId ?? null, kind: pending.kind, iv: pending.iv, ct: pending.ct, authorName: pending.authorName ?? null, authorId: pending.authorId ?? null, fromBot: Boolean(pending.askId || back), handed: Boolean(pending.handoverId && work), placeIv: work?.placeIv ?? null, placeCt: work?.placeCt ?? null } : null;
+    const resume = pending ? { id: pending._id, sessionId: r.lastSessionId ?? null, kind: pending.kind, iv: pending.iv, ct: pending.ct, authorName: pending.authorName ?? null, authorId: pending.authorId ?? null, fromBot: Boolean(pending.askId || back), handed: Boolean(pending.handoverId && work), auto: work?.auto ?? false, placeIv: work?.placeIv ?? null, placeCt: work?.placeCt ?? null } : null;
     return { ok: true as const, runId, trigger, routine: routineShape(r), secrets, resume, previous, ask: null };
   },
 });

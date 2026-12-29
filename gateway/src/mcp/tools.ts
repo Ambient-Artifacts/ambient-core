@@ -349,7 +349,7 @@ function registerHandOver(server: McpServer, handovers: BotHandovers, runTokenHa
     {
       title: "Propose work for another bot",
       description:
-        "Propose a task for one of your owner's other bots, when something should be done that's its job and not yours (you found a bug, it fixes bugs). Your owner is asked and reads the whole task; only when they say yes does the other bot do it, with its own tools. Don't wait for it: finish your run. If they say yes you're started again once with how it went. Not to get an answer (ask_bot), not for your own work, and not for something your owner turned down.",
+        "Propose a task for one of your owner's other bots, when something should be done that's its job and not yours (you found a bug, it fixes bugs). Your owner is asked and reads the whole task; only when they say yes does the other bot do it, with its own tools (unless they set you to hand over without asking: the answer says so). Don't wait for it: finish your run. You're started again once with how it went. Not to get an answer (ask_bot), not for your own work, and not for something your owner turned down.",
       inputSchema: {
         bot: z.string().min(1).max(100).describe("The bot's name, as your instructions list it."),
         task: z.string().min(1).max(TASK_MAX).describe("The whole task, for your owner to approve and the other bot to do; neither sees anything of your run. What's wrong or missing, how you know (links), what should be done, and when it's done. Plain and complete. No secrets."),
@@ -359,7 +359,7 @@ function registerHandOver(server: McpServer, handovers: BotHandovers, runTokenHa
     async ({ bot, task }: { bot: string; task: string }) => {
       try {
         const h = await handovers.propose(runTokenHash, bot, task);
-        return { content: [{ type: "text" as const, text: `Your owner is asked whether ${h.bot} should do this. Nothing has started yet. Don't wait and don't do it yourself: finish your own work. If they say yes, you're started again when ${h.bot} is done.` }], structuredContent: { question: h.questionId } };
+        return { content: [{ type: "text" as const, text: h.questionId === null ? `${h.bot} has it: your owner lets you hand over without asking. Don't wait and don't do it yourself: finish your own work, and say in your last message what you handed over. You're started again when ${h.bot} is done.` : `Your owner is asked whether ${h.bot} should do this. Nothing has started yet. Don't wait and don't do it yourself: finish your own work. If they say yes, you're started again when ${h.bot} is done.` }], structuredContent: { question: h.questionId } };
       } catch (err) {
         return { content: [{ type: "text" as const, text: (err as Error).message }], isError: true };
       }

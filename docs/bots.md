@@ -23,6 +23,7 @@ events in Ambient's own shape, and a channel interface with the app as its first
 | `report` | `news`, `every_run` | `news`: the thread gets a run's result only when it failed, asked something or said something new; `every_run`: every result. |
 | `browser` | `true`, `false` | A headless Chromium in its runs, to open sites, click through them, fill forms and take screenshots (see "A browser"). In its own container only, Claude Code or Codex. Default: `true` for a new bot in its own container, `false` otherwise. |
 | `colleagues` | `true`, `false`, `null` | Whether it asks its owner's other bots and they ask it (see "Bots ask each other"), and whether they may propose work for each other ("Bots hand work over"). `null` (default): yes, but a bot only picked people may ask isn't asked by a bot that more people may ask; `true`: by that one too; `false`: neither. |
+| `handovers` | `"ask"`, `"auto"` | Work it hands to its owner's other bots (see "Bots hand work over"): `"ask"` (default): its owner says yes to each; `"auto"`: it goes at once. |
 
 State, worked out by the gateway (never stored). It shows only in the face and how it moves; the
 colour never changes:
@@ -103,6 +104,7 @@ routine is a bot):
   "report": "news",
   "browser": false,
   "colleagues": null,
+  "handovers": "ask",
   "state": "needs_you",
   "openQuestion": { "id": "…", "text": "Which repo?", "choices": ["ambient-core", "ambient-ios"], "askedAt": 1763380000000 },
   "lastMessage": { "text": "Opened PR #41 …", "kind": "result", "at": 1763380000000 }
@@ -110,7 +112,7 @@ routine is a bot):
 ```
 
 `POST /v1/app/routines` and `PATCH /v1/app/routines/:id` take `bot` as input:
-`{ "face"?, "color"?, "wear"?: [..], "isolation"?, "secrets"?: [names] | null, "report"?, "browser"?, "colleagues"? }` (all optional; `runtime` may be
+`{ "face"?, "color"?, "wear"?: [..], "isolation"?, "secrets"?: [names] | null, "report"?, "browser"?, "colleagues"?, "handovers"? }` (all optional; `runtime` may be
 sent and must be `claude-code` or `codex`). Without it a new routine gets a bot's defaults;
 `"bot": null` on PATCH is refused (`bots_only`).
 
@@ -1155,7 +1157,7 @@ API and in `create_routine` / `update_routine`.
 ## Bots hand work over
 
 A bot that finds something another of its owner's bots should do proposes it (`hand_over`), and the
-owner decides each time (`gateway/src/bots/handovers.ts`, `control/convex/handovers.ts`).
+owner decides each time, unless they set the bot to do it without asking (`gateway/src/bots/handovers.ts`, `control/convex/handovers.ts`).
 
 ```
 A's run ──hand_over──▶ a question in A's thread, with the whole task: "Hand it over" / "Not now"
@@ -1174,6 +1176,12 @@ B's result ──▶ A's thread, and A starts with it, once
   questions, never inside a run that's going. It's B's work like any other: its result, memory and
   handoff. When it has to ask its owner or a bot, the work goes on in the run that starts with the
   answer, and A hears when that's done.
+- **Without asking.** `handovers: "auto"` on the bot that hands over: the task goes to B at once.
+  Everything else stays: no handing on, 5 in 24 hours, the same owner's bots, one result back. B is
+  told its owner hasn't read it, and to ask first when it isn't its job, can't be undone, goes out
+  to people or costs money (an instruction, not a lock). What A reads can then lead to B acting with
+  B's tools, so it's for a bot whose sources can be trusted. Read when it's handed over, on the
+  server; a bot can't set it for itself. Questions that already wait keep waiting for an answer.
 - **A failed run, a removed bot, or 7 days without a result** go back to A as such.
 
 | Limit | |

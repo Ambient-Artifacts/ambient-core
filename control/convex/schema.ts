@@ -36,6 +36,8 @@ export const botSettings = v.object({
   browser: v.optional(v.boolean()),
   /** Whether it asks its owner's other bots and they ask it (docs/bots.md, "Bots ask each other"); absent: yes, but not by one that more people may ask. */
   colleagues: v.optional(v.boolean()),
+  /** Work it hands to its owner's other bots (docs/bots.md, "Bots hand work over"): "ask" its owner each time, or "auto"; absent: ask. */
+  handovers: v.optional(v.union(v.literal("ask"), v.literal("auto"))),
 });
 /** A model choice: the model, its effort, and a model to fall back to (docs/bots.md). */
 export const modelChoice = v.object({ model: v.string(), effort: v.optional(v.string()), fallback: v.optional(v.string()) });
@@ -719,7 +721,8 @@ export default defineSchema({
 
   /**
    * Work one bot proposes to hand to another of the same owner (docs/bots.md, "Bots hand work
-   * over"): given only when the owner says yes to the question it's asked with. The task as they
+   * over"): given when the owner says yes to the question it's asked with, or at once when they
+   * set the bot to. The task as they
    * read it, and how it went, are sealed with the owner's data key.
    */
   botHandovers: defineTable({
@@ -730,6 +733,8 @@ export default defineSchema({
     runId: v.optional(v.id("routineRuns")),
     chain: v.string(),
     hash: v.string(),
+    /** Given without asking: the bot's owner set it to (botSettings.handovers). */
+    auto: v.optional(v.boolean()),
     status: v.union(v.literal("proposed"), v.literal("declined"), v.literal("answered"), v.literal("given"), v.literal("running"), v.literal("done"), v.literal("failed"), v.literal("expired")),
     /** The question to the owner, in the thread of the bot that proposes. */
     questionId: v.optional(v.id("botMessages")),
