@@ -8,6 +8,7 @@ import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server.js";
 import { runByToken } from "./bots.js";
+import { track } from "./lib/helpEvents.js";
 import { assertService, secretArg } from "./lib/service.js";
 import { together } from "./lib/together.js";
 import { teamComputer } from "./routines.js";
@@ -69,6 +70,7 @@ export async function keepAsked(ctx: MutationCtx, routineId: Id<"routines">, now
 /** A question is over: answered, failed or expired. The one who asked still has to hear it. */
 export async function settle(ctx: MutationCtx, a: Doc<"botAsks">, status: "answered" | "failed" | "expired", now: number, answerId?: Id<"botMessages">): Promise<void> {
   await ctx.db.patch(a._id, { status, finishedAt: now, undelivered: true, ...(answerId ? { answerId } : {}) });
+  await track(ctx, "bot", status, a.fromId, a, now);
 }
 
 /** A bot goes: its questions with it; those waiting for it go back to the bots that asked. */
@@ -147,6 +149,7 @@ export const create = mutation({
     const questionId = await ctx.db.insert("botMessages", { routineId: t._id, teamId: t.teamId, role: "user", kind: "message", iv, ct, authorName: r.name, askId, aside: true, createdAt: now });
     await ctx.db.patch(askId, { questionId });
     await ctx.db.patch(t._id, { askRequestedAt: now });
+    await track(ctx, "bot", "asked", r._id, await ctx.db.get(askId), now);
     for (const old of await ctx.db.query("botAsks").withIndex("by_from", (q) => q.eq("fromId", r._id).lt("createdAt", now - KEEP_MS)).take(20)) await ctx.db.delete(old._id);
     return { ok: true as const, ask: askShape((await ctx.db.get(askId))!), name: t.name, hostId, again: false, left: { work: MAX_PER_CHAIN - asked - 1, day: MAX_DAY - today.length - 1 } };
   },

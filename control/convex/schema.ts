@@ -714,6 +714,8 @@ export default defineSchema({
     undelivered: v.optional(v.literal(true)),
     deliveredAt: v.optional(v.number()),
     finishedAt: v.optional(v.number()),
+    /** What the bot that asked said about the answer (rate_answer), once. */
+    helped: v.optional(v.union(v.literal("yes"), v.literal("partly"), v.literal("no"))),
     createdAt: v.number(),
     expiresAt: v.number(),
   })
@@ -794,6 +796,8 @@ export default defineSchema({
     expiresAt: v.number(),
     finishedAt: v.optional(v.number()),
     deliveredAt: v.optional(v.number()),
+    /** What the bot that asked said about the answer (rate_answer), once. */
+    helped: v.optional(v.union(v.literal("yes"), v.literal("partly"), v.literal("no"))),
   })
     .index("by_from", ["fromId", "createdAt"])
     .index("by_to", ["toUid", "sentAt"])

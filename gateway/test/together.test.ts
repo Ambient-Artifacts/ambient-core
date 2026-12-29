@@ -5,7 +5,7 @@ import { appCall, INVITE, mcpClient, signIn, startStack, text, type AppSession, 
 
 const needed = { every: "needed", time: "09:00", timezone: "Europe/Vienna" };
 const info = { hostname: "srv-switch", os: "Linux 6.8", runner: "0.22.1", claude: "2.1.326 (Claude Code)" };
-const TOOLS = ["ask_bot", "ask_person", "hand_over", "wait_for_bot"];
+const TOOLS = ["ask_bot", "ask_person", "hand_over", "rate_answer", "wait_for_bot"];
 type Json = Record<string, unknown>;
 type Run = { token: string; runId: string; json: Json };
 

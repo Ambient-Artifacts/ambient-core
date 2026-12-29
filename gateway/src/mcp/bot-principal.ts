@@ -33,6 +33,7 @@ export const BOT_TOOLS = new Set([
   "wait_for_bot",
   "hand_over",
   "ask_person",
+  "rate_answer",
 ]);
 
 /** What a run may use that only answers another bot's question (bots/asks.ts): reading, nothing that stays or goes out. */

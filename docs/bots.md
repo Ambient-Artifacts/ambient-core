@@ -1262,6 +1262,36 @@ npx convex env set BOTS_TOGETHER off                 # none (also when it isn't 
 - The bots' own settings (`colleagues`, `handovers`, `people`) count only while it's on. A bot's id is
   in `list_routines` and in the app's API.
 
+## Watching it
+
+To see after some days whether bots asking each other is worth it, each step can go to PostHog as an
+event, `bot_help` (`control/convex/lib/helpEvents.ts`). Off until Convex has a project token:
+
+```
+npx convex env set POSTHOG_KEY <project token>
+npx convex env set POSTHOG_HOST https://us.i.posthog.com   # only when it isn't the EU
+```
+
+| Property | |
+|---|---|
+| `kind` | `bot` (a question to a bot), `handover`, `person` (a question to a person) |
+| `step` | `asked`; the owner's `approved`, `declined` or `changed` (an answer in their own words); `sent` to the person; `answered`, `done`, `dismissed` ("Not now"), `expired`, `failed`; `refused`; `run`; `rated` |
+| `request` | The question or handover, the same in all its steps; none when it was refused |
+| `distinct_id`, `to_bot` | The bot that asks, and the one it asks. For a person only that it was one |
+| `seconds` | Since it was asked |
+| `auto` | The owner lets the bot do it without asking them |
+| `reason` | Why it was refused: `day_limit`, `no_such_bot` … (`gateway/src/bots/asks.ts`) |
+| `ok`, `cost_usd`, `turns`, `run_seconds` | A run that answered or did what was handed over (`run`) |
+| `helped` | `yes`, `partly` or `no`: what the bot said about an answer it got (`rate_answer`, once per answer). Its own opinion, and it may forget to |
+
+- **Never in it:** a question, answer or task, a name, or the id of a person who was asked.
+- **Only for bots `BOTS_TOGETHER` names one by one.** With `on` nothing is sent: it would include
+  people who turned "Share diagnostics" off in the app, and the server doesn't know who did.
+- Convex sends them (`control/convex/helpEvents.ts`), queued in the step that changes the request, so
+  each is counted once. PostHog down: three more tries within about 70 minutes, then it's lost. The
+  bots don't wait for it.
+- A proposal its owner never answered has no last step: it's `asked` without a yes or no.
+
 ## The brain for bots
 
 Every bot's run reads the brain, the way an employee's AI app does (gateway/src/mcp/bot-principal.ts). Its MCP config has Ambient's MCP next to `ambient-bot` (ask_owner, search_history), signed in with the run's token, so it works only while the run goes (`mcp__ambient` in `--allowedTools`; for Codex `mcp_servers.ambient.url` with `bearer_token_env_var = "AMBIENT_RUN_TOKEN"`).

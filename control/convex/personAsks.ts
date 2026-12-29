@@ -9,6 +9,7 @@ import type { Doc, Id } from "./_generated/dataModel.js";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server.js";
 import { tellAsker } from "./asks.js";
 import { runByToken } from "./bots.js";
+import { track } from "./lib/helpEvents.js";
 import { assertService, secretArg } from "./lib/service.js";
 import { together } from "./lib/together.js";
 
@@ -56,6 +57,7 @@ export async function mayAskPeople(ctx: Ctx, run: Doc<"routineRuns">, r: Doc<"ro
 /** It's over, and the bot hears how it went; a card the person still has is settled. */
 async function close(ctx: MutationCtx, a: PersonAsk, status: "answered" | "dismissed" | "expired" | "failed", now: number, answer?: { iv: string; ct: string }): Promise<void> {
   await ctx.db.patch(a._id, { status, finishedAt: now, undelivered: true, ...(answer ? { answerIv: answer.iv, answerCt: answer.ct } : {}) });
+  await track(ctx, "person", status, a.fromId, a, now);
   await retire(ctx, a, now);
 }
 
@@ -82,6 +84,7 @@ export async function personAskOf(ctx: Ctx, questionId: Id<"botMessages">): Prom
 /** Only a plain yes sends it, as they read it; anything but a plain no goes to the bot as their answer. */
 export async function decidePersonAsk(ctx: MutationCtx, a: PersonAsk, said: "yes" | "no" | "other", now: number): Promise<void> {
   await ctx.db.patch(a._id, said === "yes" ? { status: "approved", expiresAt: now + EXPIRES_MS } : { status: said === "no" ? "declined" : "changed", finishedAt: now });
+  await track(ctx, "person", said === "yes" ? "approved" : said === "no" ? "declined" : "changed", a.fromId, a, now);
 }
 
 // ---- the person's answer (bots.resolveDecision) ----
@@ -138,6 +141,7 @@ export const propose = mutation({
     if (await full(ctx, to, now)) return refuse("person_full");
     const id = await ctx.db.insert("botPersonAsks", { fromId: r._id, toUid: to, fromRunId: run._id, chain: run.chain ?? String(run._id), hash, status: auto ? "approved" : "proposed", ...(auto ? { auto } : {}), iv, ct, ...(placeIv && placeCt ? { placeIv, placeCt } : {}), createdAt: now, expiresAt: now + (auto ? EXPIRES_MS : KEEP_MS) });
     for (const old of await ctx.db.query("botPersonAsks").withIndex("by_from", (q) => q.eq("fromId", r._id).lt("createdAt", now - KEEP_MS)).take(20)) if (old.status !== "approved" && old.status !== "sent") await ctx.db.delete(old._id);
+    if (auto) await track(ctx, "person", "asked", r._id, await ctx.db.get(id), now);
     if (auto && noteIv && noteCt) await ctx.db.insert("botMessages", { routineId: r._id, teamId: r.teamId, role: "bot", kind: "message", iv: noteIv, ct: noteCt, runId: run._id, aside: true, createdAt: now });
     return { ok: true as const, id, auto, left: MAX_DAY - today - 1 };
   },
@@ -154,8 +158,10 @@ export const asked = mutation({
   handler: async (ctx, { secret, id, questionId }) => {
     assertService(secret);
     const qid = questionId ? ctx.db.normalizeId("botMessages", questionId) : null;
+    const a = await ctx.db.get(id);
     if (qid) await ctx.db.patch(id, { questionId: qid });
     else await ctx.db.delete(id);
+    if (qid && a) await track(ctx, "person", "asked", a.fromId, a, a.createdAt);
   },
 });
 
@@ -194,6 +200,7 @@ export const send = mutation({
     }
     const decisionId = await ctx.db.insert("decisions", { userId: a.toUid, personAskId: a._id, iv, ct, status: "open", urgent: false, createdAt: now });
     await ctx.db.patch(a._id, { status: "sent", decisionId, sentAt: now, expiresAt: now + EXPIRES_MS });
+    await track(ctx, "person", "sent", a.fromId, a, now);
     return { ok: true as const, decisionId };
   },
 });

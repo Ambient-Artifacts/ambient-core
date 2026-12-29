@@ -53,7 +53,11 @@ export class BotHandovers {
   }
 
   /** The run proposes it; its owner is asked. Returns the other bot's name, and whether it went there at once (its owner set it to). */
-  async propose(runTokenHash: string, bot: string, task: string): Promise<{ bot: string; questionId: string | null; left: number }> {
+  propose(runTokenHash: string, bot: string, task: string): Promise<{ bot: string; questionId: string | null; left: number }> {
+    return this.d.asks.counted(runTokenHash, "handover", () => this.put(runTokenHash, bot, task));
+  }
+
+  private async put(runTokenHash: string, bot: string, task: string): Promise<{ bot: string; questionId: string | null; left: number }> {
     const me = await this.d.asks.run(runTokenHash);
     const text = task.trim();
     if (!text) throw refused("bad_request", "Write what the other bot should do.");

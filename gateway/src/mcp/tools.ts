@@ -396,6 +396,25 @@ function registerAskPerson(server: McpServer, asks: PersonAsks, runTokenHash: st
   );
 }
 
+function registerRateAnswer(server: McpServer, asks: BotAsks, runTokenHash: string): void {
+  server.registerTool(
+    "rate_answer",
+    {
+      title: "Say whether an answer helped",
+      description: "Say once whether an answer you got from another bot or a person got you further, after you've used it and before you finish. Honestly: it shows whether asking is worth it. They don't see it, and it isn't a thank-you.",
+      inputSchema: {
+        from: z.string().min(1).max(100).describe("The name of the bot or person who answered."),
+        helped: z.enum(["yes", "partly", "no"]).describe('"yes": you went on with it. "partly": something was still missing or had to be checked elsewhere. "no": it changed nothing.'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ from, helped }: { from: string; helped: "yes" | "partly" | "no" }) => {
+      const ok = await asks.rate(runTokenHash, from, helped);
+      return { content: [{ type: "text" as const, text: ok ? "Noted." : `You have no answer from "${from}" to rate. Leave it, and go on.` }] };
+    },
+  );
+}
+
 /** Round-robin merge so one scope cannot crowd out the other. */
 function interleave<T>(lists: T[][], limit: number): T[] {
   const out: T[] = [];
@@ -454,6 +473,7 @@ export function buildMcpServer({ principal, readers, routines, bots, admin, deci
   if (principal.bot?.asks && principal.bot.runTokenHash && folders?.asks) registerAskBot(server, folders.asks, principal.bot.runTokenHash);
   if (principal.bot?.asks && !principal.bot.handed && principal.bot.runTokenHash && folders?.handovers) registerHandOver(server, folders.handovers, principal.bot.runTokenHash);
   if (principal.bot?.people && principal.bot.runTokenHash && folders?.personAsks) registerAskPerson(server, folders.personAsks, principal.bot.runTokenHash);
+  if ((principal.bot?.asks || principal.bot?.people) && principal.bot.runTokenHash && folders?.asks) registerRateAnswer(server, folders.asks, principal.bot.runTokenHash);
   // A bot in Slack posts news of its own in the one channel its owner chose (bots/slack-apps.ts).
   if (principal.bot && folders?.slack) {
     const slack = folders.slack;
