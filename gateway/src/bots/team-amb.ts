@@ -17,7 +17,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { toolLoop, type Turn } from "../ai/loop.ts";
 import type { Team } from "../directory.ts";
 import type { IncomingFile } from "./attachments.ts";
-import { threadSoFar, type ThreadMessage } from "../channels/channel-files.ts";
+import { threadForLane, threadSoFar, type ThreadMessage } from "../channels/channel-files.ts";
 import { sha256Hex } from "../crypto.ts";
 import type { AmbientComputers } from "./computer.ts";
 
@@ -95,22 +95,24 @@ export class TeamAmb {
    * One turn in a thread. `conversation` names the thread; `thread` is what was said in it before
    * this message (with when), of which the lane takes only what it hasn't read. `context` goes with
    * this question only (the channel's last messages): it isn't kept with the thread's turns.
+   * `unread`: the thread couldn't be read, so nothing in it counts as read.
    */
-  async turn(teamId: string, asker: { uid: string; name: string }, conversation: string, text: string, files: IncomingFile[] = [], thread: ThreadMessage[] = [], context = ""): Promise<{ text: string; noComputer?: true }> {
+  async turn(teamId: string, asker: { uid: string; name: string }, conversation: string, text: string, files: IncomingFile[] = [], thread: ThreadMessage[] = [], context = "", unread = false): Promise<{ text: string; noComputer?: true }> {
     const team = (await this.d.teamsOf(asker.uid)).find((t) => t.id === teamId && t.status === "active");
     if (!team) return { text: `${asker.name}, you're not in this team in Ambient, so I can't answer from its brain for you.` };
     const where = conversation.startsWith("slack:") ? "Slack" : "Microsoft Teams";
     const instructions = teamAmbInstructions({ team: team.name, asker: asker.name, where });
     const rec = await this.load(teamId, conversation);
     const asked = `${asker.name}: ${text}`;
-    const newest = thread.reduce((m, x) => Math.max(m, x.at), rec.seen ?? 0);
+    // Up to now, not up to its answer: what's said while it works is new next time.
+    const seen = unread ? rec.seen : thread.reduce((m, x) => Math.max(m, x.at), Math.max(rec.seen ?? 0, this.now()));
     let answer: string;
     let session = rec.session;
     const host = (await this.d.computersOf(asker.uid).catch(() => [])).find((h) => h.teamId === teamId && this.d.computers.connected(h.id));
     if (host) {
       // Warm: only what people said in the thread since it last answered. Cold (no session yet):
       // the whole thread; the runner adds the turns so far when it has no session to resume.
-      const since = rec.session ? threadSoFar(thread.filter((m) => m.at > (rec.seen ?? 0) && m.who !== "you"), "Said in the thread since you last answered:") : threadSoFar(thread);
+      const since = threadForLane(thread, rec);
       const out = await this.d.computers.askWithFiles(
         { id: host.id, uid: asker.uid, name: host.name },
         { text: `${asked}${since}${context}`, name: asker.name, instructions, mode: "chat", fresh: false, history: rec.turns.slice(-HISTORY_TURNS), lane: laneOf(teamId, conversation), ambient: `/t/${team.slug}/mcp`, ...(rec.session ? { session: rec.session } : {}), ...(files.length ? { attachments: files } : {}) },
@@ -125,7 +127,7 @@ export class TeamAmb {
       return { text: `No computer runs ${team.name}'s Ambient yet. An owner or admin connects one on the team's page in the Ambient app (Computers); then I answer here.`, noComputer: true };
     }
     answer = answer.trim() || "I don't have an answer to that.";
-    await this.save(teamId, conversation, { turns: [...rec.turns, { role: "user" as const, text: asked }, { role: "assistant" as const, text: answer }], at: this.now(), ...(session ? { session } : {}), seen: Math.max(newest, this.now()) });
+    await this.save(teamId, conversation, { turns: [...rec.turns, { role: "user" as const, text: asked }, { role: "assistant" as const, text: answer }], at: this.now(), ...(session ? { session } : {}), ...(seen !== undefined ? { seen } : {}) });
     return { text: answer };
   }
 }
