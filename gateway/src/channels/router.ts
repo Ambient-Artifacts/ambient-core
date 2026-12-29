@@ -8,8 +8,8 @@
 //
 // Nothing here imports a platform or branches on one: `kind` and `label` are for logs only.
 //
-//   to a bot           ──▶ its files kept, its message written (who, where, the thread so far, in
-//                           the thread's lane) ──▶ the reply's place remembered ──▶ the bot woken
+//   to a bot           ──▶ its files kept, its message written (who, where, what they asked, in
+//                           the thread's lane; what was said before goes to its run only) ──▶ the reply's place remembered ──▶ the bot woken
 //                           (or "paused" said in the thread)
 //
 //   a bot's run speaks  ──▶ the threads that run is answering ──▶ its words (once), its files, or its
@@ -27,6 +27,7 @@ import type { Owner, RoutineKeys } from "../routines/keys.ts";
 import type { AmbDoorDeps, TeamTurnPayload } from "./amb-doors.ts";
 import { leftLine, snippet, takeFiles, threadSoFar, type EarlierRead, type OfferedFile, type ThreadMessage } from "./channel-files.ts";
 import { channelSoFar, unread } from "./channel-read.ts";
+import type { EarlierMessages } from "./earlier.ts";
 
 /**
  * What was said before a message: its thread, or, written at the top of a channel, the channel's
@@ -118,6 +119,8 @@ export interface BotWakeDeps {
   control: Control;
   keys: RoutineKeys;
   lanes?: BotLanes;
+  /** What was said before a message, for its run only. */
+  earlier: EarlierMessages;
   attachments?: Attachments;
   startNow?: (hostId: string, routineId: string) => void;
 }
@@ -161,8 +164,8 @@ const PAUSED = "I'm paused in Ambient right now, so I won't get to this until I'
 
 /**
  * A message to a bot: its files kept with it, its message written into its thread (in the thread's
- * lane, with the thread so far or only what's new since it last answered there, and the thread's
- * card), the reply's place remembered, and the bot woken; a paused bot says so instead.
+ * lane, with the thread's card; the thread so far, or only what's new since it last answered there,
+ * goes to the run that answers and isn't shown in the bot's thread: people outside the channel read it), the reply's place remembered, and the bot woken; a paused bot says so instead.
  */
 export async function messageBot(d: BotWakeDeps, owner: Owner, routineId: string, port: BotChannelPort, m: BotChannelMessage, now: () => number = Date.now): Promise<void> {
   if (m.text === undefined && !m.offered.length) return;
@@ -175,12 +178,14 @@ export async function messageBot(d: BotWakeDeps, owner: Owner, routineId: string
   const known = m.lane ? await d.lanes?.get(owner, routineId, m.lane).catch(() => null) : null;
   const { thread: earlier, context } = await readEarlier(port);
   const before = known?.session ? threadSoFar(earlier.filter((x) => x.at > (known.seen ?? 0) && x.who !== "you"), "Said in the thread since you last answered:") : threadSoFar(earlier);
-  const body = `${m.who} wrote to you on ${port.words.platform} (${m.where}): ${said}${leftLine(left)}${before}${context}\n\n(Your answer goes back to that ${port.words.thread} on its own. ${CHAT_STYLE})`;
+  const body = `${m.who} wrote to you on ${port.words.platform} (${m.where}): ${said}${leftLine(left)}`;
+  const note = `(Your answer goes back to that ${port.words.thread} on its own. ${CHAT_STYLE})`;
   await port.rememberReply();
   port.seen();
   // Its place, for the thread's card in the app.
   const place = m.lane ? await port.place(snippet(earlier[0]?.text ?? said)) : undefined;
-  const sealed = await sealMessage(d.keys, owner, { text: body, ...(files.length ? { files } : {}), ...(m.lane ? { lane: m.lane } : {}), ...(place ? { place } : {}) });
+  const key = before || context ? await d.earlier.save(owner, routineId, `${before}${context}`) : undefined;
+  const sealed = await sealMessage(d.keys, owner, { text: body, note, ...(key ? { earlier: key } : {}), ...(files.length ? { files } : {}), ...(m.lane ? { lane: m.lane } : {}), ...(place ? { place } : {}) });
   const out = (await d.control.m(api.bots.wake, { id: routineId, iv: sealed.iv, ct: sealed.ct, authorName: port.words.author, run: true, now: now() })) as { ok: boolean; hostId?: string | null; enabled?: boolean };
   if (out.ok && out.enabled && out.hostId) d.startNow?.(String(out.hostId), routineId);
   if (out.ok && !out.enabled) await port.reply(PAUSED);

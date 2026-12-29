@@ -47,6 +47,7 @@ import { TeamAmb } from "./bots/team-amb.ts";
 import { sameName, TeamCorrections } from "./channels/teams-corrections.ts";
 import { SessionBackups } from "./bots/session-backups.ts";
 import { BotLanes } from "./bots/bot-lanes.ts";
+import { EarlierMessages } from "./channels/earlier.ts";
 import { TurnQueue } from "./bots/turn-queue.ts";
 import type { TeamTurnPayload } from "./channels/amb-doors.ts";
 import { sha256Hex } from "./crypto.ts";
@@ -358,6 +359,9 @@ export function createApp(deps: AppDeps) {
   // A bot's conversation lanes (bots/bot-lanes.ts): each Slack or Teams thread resumes its own session.
   const botLanes = new BotLanes({ control, keys: routines.keys });
   routines.botLanes = botLanes;
+  // What was said in a channel before a message to a bot: for its run only (channels/earlier.ts).
+  const earlier = new EarlierMessages({ control, keys: routines.keys });
+  routines.earlier = earlier;
   // Lanes' sessions, backed up (product/conversations.md): a wiped or replaced computer resumes them.
   const sessionBackups = new SessionBackups({ control, keys: routines.keys });
   startNow = (hostId, routineId) => computers.start(hostId, routineId);
@@ -574,7 +578,7 @@ export function createApp(deps: AppDeps) {
   // Who can ask each bot in Slack and Teams (docs/bots.md, "Who can ask it").
   const askers = new BotAskers({ control, keys: routineKeys });
   folders.askers = askers;
-  const slack = new SlackApps({ askers, control, keys: routineKeys, master: config.masterKey, origin: config.origin, attachments, amb: ambDoors, answer: answerBotQuestion, lanes: botLanes, startNow: (hostId, routineId) => computers.start(hostId, routineId), fetchImpl: deps.slack?.fetchImpl ?? deps.fetchImpl, apiBase: deps.slack?.apiBase });
+  const slack = new SlackApps({ askers, control, keys: routineKeys, master: config.masterKey, origin: config.origin, attachments, amb: ambDoors, answer: answerBotQuestion, lanes: botLanes, earlier, startNow: (hostId, routineId) => computers.start(hostId, routineId), fetchImpl: deps.slack?.fetchImpl ?? deps.fetchImpl, apiBase: deps.slack?.apiBase });
   folders.slack = slack;
   reach.add(slack.ambChannel());
   routines.slackToken = (owner, id) => slack.botToken(owner, id);
@@ -594,6 +598,7 @@ export function createApp(deps: AppDeps) {
         askers,
         amb: ambDoors,
         lanes: botLanes,
+        earlier,
         answer: answerBotQuestion,
         fetchImpl: deps.teamsApps?.fetchImpl ?? deps.fetchImpl,
         login: deps.teamsApps?.login,

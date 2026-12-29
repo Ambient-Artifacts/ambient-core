@@ -504,6 +504,10 @@ export class RoutineService {
   teamsFor?: (owner: Owner, routineId: string) => Promise<{ handle: string; news: string | null; writes?: boolean } | null>;
   /** A bot's conversation lanes (bots/bot-lanes.ts): a thread's session, resumed when it writes again. */
   botLanes?: import("../bots/bot-lanes.ts").BotLanes;
+  /** What was said before a message in its Slack or Teams channel, for the run that takes it only (channels/earlier.ts). */
+  earlier?: import("../channels/earlier.ts").EarlierMessages;
+  /** By run id: its token's hash, which its inbox knows it by. */
+  private runHashes = new Map<string, string>();
   /** Which lane a running bot's run is answering (its session is kept for that lane when it ends). */
   private runLanes = new Map<string, { owner: Owner; routineId: string; lane: string; place?: { label: string; url?: string } }>();
   /** The MCP servers a bot was given (bots/mcp-connections.ts): the name its tools carry and its address at the gateway. */
@@ -1348,9 +1352,11 @@ export class RoutineService {
       });
       if (token) env.SLACK_BOT_TOKEN = token;
     }
+    if (r.bot) this.runHashes.set(String(out.runId), sha256Hex(runToken));
     let resume: { sessionId: string | null; message: string; files?: FileRef[] } | null = null;
     if (r.bot && out.resume) {
       const body: MessageBody = await openMessage(this.d.keys, owner, out.resume.iv, out.resume.ct).catch((): MessageBody => ({ text: "" }));
+      const text = await this.textForRun(owner, sha256Hex(runToken), body);
       const who = out.resume.authorName ?? "Your owner";
       // A thread's message resumes that thread's session (or starts fresh with handoffs); the main
       // lane's (the app, a DM) resumes the bot's last conversation, as before lanes.
@@ -1363,12 +1369,12 @@ export class RoutineService {
         sessionId,
         message:
           out.resume.kind === "answer"
-            ? `${who} answered your question: ${body.text}`
+            ? `${who} answered your question: ${text}`
             : (out.resume.authorName === "GitHub" || out.resume.authorName === "Slack" || out.resume.authorName === "Teams") && !(out.resume as { authorId?: string | null }).authorId
-              ? body.text
+              ? text
               : out.resume.authorName === "Wake-up" && !(out.resume as { authorId?: string | null }).authorId
-                ? `Wake-up: ${body.text}`
-                : `${who} wrote to you in the Ambient app: ${body.text}`,
+                ? `Wake-up: ${text}`
+                : `${who} wrote to you in the Ambient app: ${text}`,
         // Files sent with it: the runner fetches them with the run's token into the run's folder.
         ...(body.files?.length ? { files: body.files } : {}),
       };
@@ -1378,7 +1384,7 @@ export class RoutineService {
     if (r.bot && this.d.folder) {
       const previous = (out as unknown as { previous: { session: string | null; startedAt: number | null; finishedAt: number | null } | null }).previous;
       const pendingId = (out.resume as { id?: string } | null)?.id ? String((out.resume as { id: string }).id) : null;
-      const thread = await this.threadSince(owner, r.id, previous?.startedAt ?? 0, pendingId);
+      const thread = await this.threadSince(owner, r.id, previous?.startedAt ?? 0, pendingId, sha256Hex(runToken));
       const github = this.githubFor ? await this.githubFor(owner, r.id).catch(() => null) : null;
       const wakes = this.wakesFor ? await this.wakesFor({ id: r.id, teamId: r.teamId, createdBy: r.createdBy, timezone: r.schedule.timezone }).catch(() => null) : null;
       const slack = this.slackFor ? await this.slackFor(owner, r.id).catch(() => null) : null;
@@ -1401,15 +1407,20 @@ export class RoutineService {
     };
   }
 
+  /** A message as a run gets it: with what was said before it in its channel, which its thread doesn't show. */
+  async textForRun(owner: Owner, runTokenHash: string, body: MessageBody): Promise<string> {
+    return this.earlier ? this.earlier.forRun(owner, runTokenHash, body) : body.text;
+  }
+
   /** What the owner and Amb wrote in a bot's thread since `after` (a fresh run's wake-up), oldest first. */
-  private async threadSince(owner: Owner, id: string, after: number, skip: string | null): Promise<{ at: number; who: string; text: string }[]> {
+  private async threadSince(owner: Owner, id: string, after: number, skip: string | null, runTokenHash: string): Promise<{ at: number; who: string; text: string }[]> {
     const page = (await this.d.control.q(api.bots.threadHistory, { id, after, before: this.now() + 1, limit: 60 }).catch(() => null)) as { messages: { id: string; role: string; iv: string; ct: string; authorName: string | null; createdAt: number }[] } | null;
     if (!page) return [];
     const out: { at: number; who: string; text: string }[] = [];
     for (const m of page.messages.reverse()) {
       if (m.role === "bot" || String(m.id) === skip) continue;
       const body = await openMessage(this.d.keys, owner, m.iv, m.ct).catch(() => null);
-      if (body?.text) out.push({ at: m.createdAt, who: m.authorName ?? (m.role === "ambient" ? "Ambient" : "Your owner"), text: body.text });
+      if (body?.text) out.push({ at: m.createdAt, who: m.authorName ?? (m.role === "ambient" ? "Ambient" : "Your owner"), text: await this.textForRun(owner, runTokenHash, body) });
     }
     return out;
   }
@@ -1457,6 +1468,11 @@ export class RoutineService {
     // (A run its check skipped never reached Claude.)
     else if (result.status === "succeeded" && !this.codexRuns.has(runId) && !result.quiet) this.claudeResult(host.id, true);
     this.codexRuns.delete(runId);
+    if (who.bot && this.earlier) {
+      const w = who as unknown as { routineId: string; startedAt: number };
+      await this.earlier.over(owner, String(w.routineId), this.runHashes.get(runId), w.startedAt, Boolean(limit));
+    }
+    this.runHashes.delete(runId);
     // The session it answered a thread in is that thread's from now on.
     if (lane) {
       this.runLanes.delete(runId);
