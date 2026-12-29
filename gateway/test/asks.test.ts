@@ -136,6 +136,7 @@ describe("a question and its answer", () => {
     const c = await brain(asking);
     const said = await askBot(c, "Builder", "How long does a deploy take?");
     expect(said).toContain("Builder is on it");
+    expect(said).toContain("You can ask other bots 4 more times for this piece of work.");
     expect(text(await c.callTool({ name: "wait_for_bot", arguments: { id: idOf(said) } }))).toContain("Builder is on it");
     await finish(asking, "Waiting for Builder.", { sessionId: "scout-session-1" });
     await finish(await start(builder), "About four minutes.");

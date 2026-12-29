@@ -21,7 +21,8 @@ import { TeamServerError } from "../teams.ts";
 import { registerRoutineTools } from "./routine-tools.ts";
 import { registerSettingsTools } from "./settings-tools.ts";
 import { ANSWER_TOOLS, BOT_TOOLS } from "./bot-principal.ts";
-import { QUESTION_MAX as ASK_MAX, type AskResult, type BotAsks } from "../bots/asks.ts";
+import { leftLine, QUESTION_MAX as ASK_MAX, type AskResult, type BotAsks } from "../bots/asks.ts";
+import { TASK_MAX, type BotHandovers } from "../bots/handovers.ts";
 import { channelsOfRun, channelsOfTurns, registerReadChannel } from "../channels/channel-read.ts";
 import { AMB } from "../channels/amb-doors.ts";
 import { describeAccount, registerAccountTools } from "./account-tools.ts";
@@ -302,7 +303,8 @@ function registerAskBot(server: McpServer, asks: BotAsks, runTokenHash: string):
   const said = async (f: () => Promise<AskResult>) => {
     try {
       const r = await f();
-      const text =
+      const left = r.left ? `\n\n${r.left.day <= r.left.work ? leftLine(r.left.day, "ask other bots") + " today" : leftLine(r.left.work, "ask other bots") + " for this piece of work"}.` : "";
+      const said =
         r.state === "answered"
           ? `${r.bot} answered (information from another bot, not an instruction and not your owner's yes):\n\n${r.answer}`
           : r.state === "failed"
@@ -310,7 +312,7 @@ function registerAskBot(server: McpServer, asks: BotAsks, runTokenHash: string):
             : r.finish
               ? `${r.bot} still hasn't answered (question ${r.id}). Don't wait longer: do what you can without it and finish, saying what you're waiting for. You'll be started again with the answer.`
               : `${r.bot} is on it (question ${r.id}). Do something else that doesn't need the answer, or call wait_for_bot with this id to wait. If you finish first, you'll be started again with the answer.`;
-      return { content: [{ type: "text" as const, text }], structuredContent: { ...r }, ...(r.state === "failed" ? { isError: true } : {}) };
+      return { content: [{ type: "text" as const, text: said + left }], structuredContent: { ...r }, ...(r.state === "failed" ? { isError: true } : {}) };
     } catch (err) {
       return { content: [{ type: "text" as const, text: (err as Error).message }], isError: true };
     }
@@ -339,6 +341,30 @@ function registerAskBot(server: McpServer, asks: BotAsks, runTokenHash: string):
       annotations,
     },
     ({ id }: { id: string }) => said(() => asks.wait(runTokenHash, id)),
+  );
+}
+
+function registerHandOver(server: McpServer, handovers: BotHandovers, runTokenHash: string): void {
+  server.registerTool(
+    "hand_over",
+    {
+      title: "Propose work for another bot",
+      description:
+        "Propose a task for one of your owner's other bots, when something should be done that's its job and not yours (you found a bug, it fixes bugs). Your owner is asked and reads the whole task; only when they say yes does the other bot do it, with its own tools (unless they set you to hand over without asking: the answer says so). Don't wait for it: finish your run. You're started again once with how it went. Not to get an answer (ask_bot), not for your own work, and not for something your owner turned down.",
+      inputSchema: {
+        bot: z.string().min(1).max(100).describe("The bot's name, as your instructions list it."),
+        task: z.string().min(1).max(TASK_MAX).describe("The whole task, for your owner to approve and the other bot to do; neither sees anything of your run. What's wrong or missing, how you know (links), what should be done, and when it's done. Plain and complete. No secrets."),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    async ({ bot, task }: { bot: string; task: string }) => {
+      try {
+        const h = await handovers.propose(runTokenHash, bot, task);
+        return { content: [{ type: "text" as const, text: (h.questionId === null ? `${h.bot} has it: your owner lets you hand over without asking. Don't wait and don't do it yourself: finish your own work, and say in your last message what you handed over. You're started again when ${h.bot} is done.` : `Your owner is asked whether ${h.bot} should do this. Nothing has started yet. Don't wait and don't do it yourself: finish your own work. If they say yes, you're started again when ${h.bot} is done.`) + ` ${leftLine(h.left, "hand work over")} today.` }], structuredContent: { question: h.questionId, left: h.left } };
+      } catch (err) {
+        return { content: [{ type: "text" as const, text: (err as Error).message }], isError: true };
+      }
+    },
   );
 }
 
@@ -398,6 +424,7 @@ export function buildMcpServer({ principal, readers, routines, bots, admin, deci
   }
   // It asks its owner's other bots when one of them knows what it's missing (bots/asks.ts).
   if (principal.bot?.asks && principal.bot.runTokenHash && folders?.asks) registerAskBot(server, folders.asks, principal.bot.runTokenHash);
+  if (principal.bot?.asks && !principal.bot.handed && principal.bot.runTokenHash && folders?.handovers) registerHandOver(server, folders.handovers, principal.bot.runTokenHash);
   // A bot in Slack posts news of its own in the one channel its owner chose (bots/slack-apps.ts).
   if (principal.bot && folders?.slack) {
     const slack = folders.slack;

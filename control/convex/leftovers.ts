@@ -7,7 +7,7 @@ import { internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
 import { internalAction, internalMutation, type MutationCtx } from "./_generated/server.js";
 
-const TABLES = ["ambientChat", "ambientState", "decisions", "approvals", "botReads", "attachments", "records", "sessionBackups", "turns", "userKeys", "botMessages", "botWakes", "botAsks", "routineRuns", "githubApps"] as const;
+const TABLES = ["ambientChat", "ambientState", "decisions", "approvals", "botReads", "attachments", "records", "sessionBackups", "turns", "userKeys", "botMessages", "botWakes", "botAsks", "botHandovers", "routineRuns", "githubApps"] as const;
 type Table = (typeof TABLES)[number];
 const PAGE = 50;
 
@@ -35,7 +35,7 @@ async function left(ctx: MutationCtx, table: Table, row: Record<string, unknown>
     return table === "records" && String(row.ownerId).startsWith("_") && missing(ctx, "users", pointsAt(String(row.ct)));
   }
   if (table === "botMessages" || table === "botWakes" || table === "routineRuns" || table === "githubApps") return missing(ctx, "routines", row.routineId);
-  if (table === "botAsks") return missing(ctx, "routines", row.fromId);
+  if (table === "botAsks" || table === "botHandovers") return missing(ctx, "routines", row.fromId);
   return missing(ctx, "users", row.userId);
 }
 

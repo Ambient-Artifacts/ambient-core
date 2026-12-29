@@ -5,6 +5,7 @@ import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server.js";
 import { mayAsk } from "./asks.js";
+import { decide, handoverOf } from "./handovers.js";
 import { assertAccount } from "./lib/account.js";
 import { assertService, secretArg } from "./lib/service.js";
 import { routineFor, teamComputer } from "./routines.js";
@@ -137,8 +138,10 @@ export const post = mutation({
     /** The text as the thread keeps it when that question isn't the open one: it says which it answers. */
     olderIv: v.optional(v.string()),
     olderCt: v.optional(v.string()),
+    /** What it says to a bot that wants to hand work over, if that's the question (handovers.ts). */
+    handover: v.optional(v.union(v.literal("yes"), v.literal("no"), v.literal("other"))),
   },
-  handler: async (ctx, { secret, uid, teamIds, id, iv, ct, now, asAmbient, questionId, olderIv, olderCt }) => {
+  handler: async (ctx, { secret, uid, teamIds, id, iv, ct, now, asAmbient, questionId, olderIv, olderCt, handover }) => {
     assertService(secret);
     const r = await routineFor(ctx, uid, teamIds, id);
     if (!r?.bot) return { ok: false as const, error: "no_such_bot" };
@@ -170,7 +173,9 @@ export const post = mutation({
     // the bot reads, and the question stays open for its maker.
     const decider = String(decision?.userId ?? r.userId);
     if (asAmbient && String(uid) !== decider) return { ok: false as const, error: "not_yours" };
-    const kind = question && String(uid) === decider ? ("answer" as const) : ("message" as const);
+    // Handing work to another bot is the person's own yes or no: Ambient writing for them isn't one.
+    const proposed = question ? await handoverOf(ctx, question._id) : null;
+    const kind = question && String(uid) === decider && !(proposed && asAmbient) ? ("answer" as const) : ("message" as const);
     // An older question's answer says which question it answers; the decision keeps the answer itself.
     const kept = kind === "answer" && older && olderIv && olderCt ? { iv: olderIv, ct: olderCt } : { iv, ct };
     const messageId = await ctx.db.insert("botMessages", {
@@ -189,13 +194,14 @@ export const post = mutation({
     if (question && kind === "answer") await ctx.db.patch(question._id, { answeredAt: now, answerId: messageId });
     // Writing to it means its thread was read (by the writer, in a team's group chat).
     if (r.teamId) await markRead(ctx, r._id, uid, now);
+    const given = proposed && kind === "answer" ? await decide(ctx, proposed, handover ?? "other", now) : null;
+    // A plain yes or no is dealt with here: the bot needn't start to hear it.
+    const settled = Boolean(proposed) && kind === "answer" && handover !== undefined && handover !== "other";
     await ctx.db.patch(r._id, {
       // The open question stays open when an older one was answered.
       ...(kind === "answer" && !older ? { openQuestionId: undefined } : {}),
       ...(r.teamId ? {} : { seenAt: now }),
-      pendingMessageId: messageId,
-      runRequestedAt: now,
-      runRequestedBy: user?.name,
+      ...(settled ? {} : { pendingMessageId: messageId, runRequestedAt: now, runRequestedBy: user?.name }),
       updatedAt: now,
     });
     // The decision this question was, answered here (in the thread, or by Ambient).
@@ -207,7 +213,7 @@ export const post = mutation({
     // A team's group chat: everyone else hears about it.
     const team = r.teamId ? await ctx.db.get(r.teamId) : null;
     const others = (await teamPeople(ctx, r.teamId)).filter((p) => p !== String(uid));
-    return { ok: true as const, message: messageShape(m), group: team ? { team: team.name, others, bot: { name: r.name, face: r.bot.face, color: r.bot.color ?? null, wear: r.bot.wear ?? null } } : null };
+    return { ok: true as const, settled, given, message: messageShape(m), group: team ? { team: team.name, others, bot: { name: r.name, face: r.bot.face, color: r.bot.color ?? null, wear: r.bot.wear ?? null } } : null };
   },
 });
 
@@ -277,7 +283,7 @@ export const runOwner = query({
     assertService(secret);
     const found = await runByToken(ctx, runTokenHash);
     return found
-      ? { routineId: found.r._id, name: found.r.name, face: found.r.bot?.face ?? "classic", color: found.r.bot?.color ?? null, wear: found.r.bot?.wear ?? null, createdBy: found.r.userId, teamId: found.r.teamId ?? null, delegate: found.r.bot?.delegate ?? "brain", runId: found.run._id, chain: found.run.chain ?? String(found.run._id), answers: Boolean(found.run.askId), asks: await mayAsk(ctx, found.run, found.r) }
+      ? { routineId: found.r._id, name: found.r.name, face: found.r.bot?.face ?? "classic", color: found.r.bot?.color ?? null, wear: found.r.bot?.wear ?? null, createdBy: found.r.userId, teamId: found.r.teamId ?? null, delegate: found.r.bot?.delegate ?? "brain", runId: found.run._id, chain: found.run.chain ?? String(found.run._id), answers: Boolean(found.run.askId), asks: await mayAsk(ctx, found.run, found.r), handed: Boolean(found.run.handoverId) }
       : null;
   },
 });

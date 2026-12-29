@@ -127,6 +127,8 @@ export const BotSettings = z.object({
   browser: z.boolean().optional(),
   /** It asks its owner's other bots and they ask it (docs/bots.md, "Bots ask each other"); absent: yes, but not by one that more people may ask. */
   colleagues: z.boolean().optional(),
+  /** Work it hands to its owner's other bots (docs/bots.md, "Bots hand work over"): "ask" its owner each time, or "auto"; absent: ask. */
+  handovers: z.enum(["ask", "auto"]).optional(),
 });
 export type BotSettings = z.infer<typeof BotSettings>;
 
@@ -148,6 +150,8 @@ export const BotInput = z.object({
   browser: z.boolean().optional(),
   /** Whether it asks its owner's other bots and they ask it; null: the default again. */
   colleagues: z.boolean().nullable().optional(),
+  /** "ask" or "auto": whether its owner says yes to each piece of work it hands to another bot. */
+  handovers: z.enum(["ask", "auto"]).optional(),
 });
 export type BotInput = z.infer<typeof BotInput>;
 
@@ -177,6 +181,8 @@ export function botSettings(input: BotInput, current?: BotSettings): BotSettings
     // A new bot in its own container has a browser unless it's turned off (docs/bots.md, "A browser").
     ...((input.browser ?? (current ? base.browser : (input.isolation ?? base.isolation) === "container")) ? { browser: true } : {}),
     ...(colleagues !== undefined ? { colleagues } : {}),
+    // (Only stored when on: asking is what a bot does anyway.)
+    ...((input.handovers ?? base.handovers) === "auto" ? { handovers: "auto" as const } : {}),
   };
 }
 

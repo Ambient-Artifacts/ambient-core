@@ -679,6 +679,7 @@ export const ProposedSettings = z
         delegate: z.enum(["never", "brain", "most"]).optional(),
         browser: z.boolean().optional(),
         colleagues: z.boolean().nullable().optional(),
+        handovers: z.enum(["ask", "auto"]).optional(),
         model: z.unknown().optional(),
         runtime: z.string().max(40).optional(),
       })

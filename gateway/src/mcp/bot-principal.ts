@@ -3,7 +3,7 @@
 // has it: everything to read that its owner may read (a personal bot: their wiki and their teams';
 // a team bot: that team's only, never a member's personal wiki), and to write only what anyone may:
 // corrections and its work log, and its own files (read_my_files, propose_my_change, update_my_file). No pages edited, no notes saved in someone's name, no settings, no
-// changing other bots (it can ask them something: ask_bot), computers, accounts or secrets (BOT_TOOLS).
+// changing other bots (it can ask them something, ask_bot, and propose work for them, hand_over), computers, accounts or secrets (BOT_TOOLS).
 import { sha256Hex } from "../crypto.ts";
 import { api, type Control } from "../control.ts";
 import { AuthError, type Principal, type ResourceTarget } from "../auth/bearer.ts";
@@ -31,6 +31,7 @@ export const BOT_TOOLS = new Set([
   "update_my_file",
   "ask_bot",
   "wait_for_bot",
+  "hand_over",
 ]);
 
 /** What a run may use that only answers another bot's question (bots/asks.ts): reading, nothing that stays or goes out. */
@@ -44,7 +45,7 @@ export async function botPrincipal(d: { control: Control; directory: Directory }
   const run = await d.control.q(api.bots.runOwner, { runTokenHash });
   if (!run) throw new AuthError(401, "invalid_token", "This bot's run is over.", true);
   const uid = String(run.createdBy);
-  const bot = { routineId: String(run.routineId), name: run.name, teamId: run.teamId ? String(run.teamId) : null, runTokenHash, answers: run.answers, asks: run.asks };
+  const bot = { routineId: String(run.routineId), name: run.name, teamId: run.teamId ? String(run.teamId) : null, runTokenHash, answers: run.answers, asks: run.asks, handed: run.handed };
   if (run.teamId) {
     const team = (await d.control.q(api.teams.byId, { teamId: run.teamId as never })) as unknown as Team | null;
     if (!team || team.status !== "active") throw new AuthError(403, "insufficient_scope", "This bot's team isn't active.");

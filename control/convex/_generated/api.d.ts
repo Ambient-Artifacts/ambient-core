@@ -13,6 +13,7 @@ import type * as asks from "../asks.js";
 import type * as attachments from "../attachments.js";
 import type * as auth from "../auth.js";
 import type * as bots from "../bots.js";
+import type * as handovers from "../handovers.js";
 import type * as crons from "../crons.js";
 import type * as leftovers from "../leftovers.js";
 import type * as lib_account from "../lib/account.js";
@@ -47,6 +48,7 @@ declare const fullApi: ApiFromModules<{
   attachments: typeof attachments;
   auth: typeof auth;
   bots: typeof bots;
+  handovers: typeof handovers;
   crons: typeof crons;
   leftovers: typeof leftovers;
   "lib/account": typeof lib_account;
