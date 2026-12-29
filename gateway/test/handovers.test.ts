@@ -240,10 +240,13 @@ describe("it stays calm", () => {
     const c = await brain(run);
     await handOver(c, "Builder");
     expect(await handOver(c, "Builder")).toContain("proposed exactly this already");
-    await handOver(c, "Keeper", "Write the bug down.");
-    expect(await handOver(c, "Keeper", "Tidy the page on sign-in.")).toContain("already wait for your owner's yes");
+    // Five that wait, from the days before: the day's own limit isn't what stops it.
+    const move = (ms: number) => s.t.run(async (ctx) => { for (const h of await ctx.db.query("botHandovers").collect()) await ctx.db.patch(h._id, { createdAt: h.createdAt - ms }); });
+    for (const n of [1, 2, 3, 4]) await handOver(c, "Keeper", `Write bug ${n} down.`);
+    await move(25 * 60 * 60_000);
+    expect(await handOver(c, "Keeper", "Tidy the page on sign-in.")).toContain("5 things you want to hand over already wait for your owner's yes");
     // Left lying for 3 days, they don't hold it up any longer; and it hears what it has left.
-    await s.t.run(async (ctx) => { for (const h of await ctx.db.query("botHandovers").collect()) await ctx.db.patch(h._id, { createdAt: h.createdAt - 3 * 24 * 60 * 60_000 - 1000 }); });
+    await move(2 * 24 * 60 * 60_000);
     const said = await handOver(c, "Keeper", "Tidy the page on sign-in.");
     expect(said).toContain("Nothing has started yet");
     expect(said).toContain("You can hand work over 4 more times today.");

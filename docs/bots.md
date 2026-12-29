@@ -1189,7 +1189,7 @@ B's result ──▶ A's thread, and A starts with it, once
 | Limit | |
 |---|---|
 | Work that was handed over can't be handed on | not by the runs that go on with it either |
-| 2 waiting for the owner's yes, 5 proposed in 24 hours | per bot; one the owner left lying for 3 days doesn't hold up new ones, and they can still say yes to it |
+| 5 waiting for the owner's yes, 5 proposed in 24 hours | per bot; one the owner left lying for 3 days doesn't hold up new ones, and they can still say yes to it |
 | The same owner's bots only, and `colleagues` | as for questions; a bot that A may not ask can't be given work by A either |
 
 ## The brain for bots
