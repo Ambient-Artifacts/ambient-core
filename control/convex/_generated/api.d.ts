@@ -18,6 +18,7 @@ import type * as crons from "../crons.js";
 import type * as leftovers from "../leftovers.js";
 import type * as lib_account from "../lib/account.js";
 import type * as lib_service from "../lib/service.js";
+import type * as lib_together from "../lib/together.js";
 import type * as oauth from "../oauth.js";
 import type * as githubApps from "../githubApps.js";
 import type * as personAsks from "../personAsks.js";
@@ -54,6 +55,7 @@ declare const fullApi: ApiFromModules<{
   leftovers: typeof leftovers;
   "lib/account": typeof lib_account;
   "lib/service": typeof lib_service;
+  "lib/together": typeof lib_together;
   oauth: typeof oauth;
   githubApps: typeof githubApps;
   personAsks: typeof personAsks;

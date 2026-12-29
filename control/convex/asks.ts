@@ -9,6 +9,7 @@ import type { Doc, Id } from "./_generated/dataModel.js";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server.js";
 import { runByToken } from "./bots.js";
 import { assertService, secretArg } from "./lib/service.js";
+import { together } from "./lib/together.js";
 import { teamComputer } from "./routines.js";
 
 /** Questions one piece of work may put to other bots, over all the runs their answers start. */
@@ -32,12 +33,13 @@ function askShape(a: Doc<"botAsks">) {
 
 const open = (a: Doc<"botAsks">) => a.status === "queued" || a.status === "running";
 
-/** The bots `r` shares an owner with: its team's, or its person's own. Never across the two. */
+/** The bots `r` shares an owner with that the switch is on for (lib/together.ts): its team's, or its person's own. Never across the two. */
 async function siblings(ctx: Ctx, r: Doc<"routines">): Promise<Doc<"routines">[]> {
+  if (!together(r._id)) return [];
   const rows = r.teamId
     ? await ctx.db.query("routines").withIndex("by_team", (q) => q.eq("teamId", r.teamId)).take(200)
     : (await ctx.db.query("routines").withIndex("by_user", (q) => q.eq("userId", r.userId)).take(500)).filter((x) => !x.teamId);
-  return rows.filter((x) => x._id !== r._id && x.bot);
+  return rows.filter((x) => x._id !== r._id && x.bot && together(x._id));
 }
 
 /** Whether this bot's run may ask other bots at all: it isn't answering one, it's allowed to, and there is one to ask. */
@@ -48,7 +50,7 @@ export async function mayAsk(ctx: Ctx, run: Doc<"routineRuns">, r: Doc<"routines
 
 /** Whether a bot has a question of another bot's to answer that may start a run now. */
 export function answersNext(r: Doc<"routines">): boolean {
-  return Boolean(r.bot && r.askRequestedAt && r.enabled && r.bot.colleagues !== false);
+  return Boolean(r.bot && r.askRequestedAt && r.enabled && r.bot.colleagues !== false && together(r._id));
 }
 
 export async function nextAsk(ctx: Ctx, routineId: Id<"routines">, now: number): Promise<Doc<"botAsks"> | null> {
@@ -118,10 +120,11 @@ export const create = mutation({
     if (!found) return refuse("run_over");
     const { run, r } = found;
     if (run.askId) return refuse("answering");
+    if (!together(r._id)) return refuse("together_off");
     if (r.bot?.colleagues === false) return refuse("asks_off");
     const tid = ctx.db.normalizeId("routines", to);
     const t = tid ? await ctx.db.get(tid) : null;
-    if (!t?.bot || t._id === r._id) return refuse("no_such_bot");
+    if (!t?.bot || t._id === r._id || !together(t._id)) return refuse("no_such_bot");
     // The same owner's only: the same team's bots, or the same person's own.
     if (r.teamId ? t.teamId !== r.teamId : t.teamId || t.userId !== r.userId) return refuse("no_such_bot");
     if (t.bot.colleagues === false) return refuse("not_asked");

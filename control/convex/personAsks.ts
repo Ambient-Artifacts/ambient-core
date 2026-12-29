@@ -10,6 +10,7 @@ import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/s
 import { tellAsker } from "./asks.js";
 import { runByToken } from "./bots.js";
 import { assertService, secretArg } from "./lib/service.js";
+import { together } from "./lib/together.js";
 
 /** Questions of a bot that wait for its owner's yes at once, that wait for people, and what it may ask in 24 hours. */
 export const MAX_PROPOSED = 2;
@@ -49,7 +50,7 @@ async function peopleOf(ctx: Ctx, r: Doc<"routines">): Promise<Map<Id<"users">, 
 
 /** Whether a run may ask people: not one that only answers a bot, nor one doing what a bot handed over. */
 export async function mayAskPeople(ctx: Ctx, run: Doc<"routineRuns">, r: Doc<"routines">): Promise<boolean> {
-  return Boolean(r.bot) && r.bot?.people !== "off" && !run.askId && !run.handoverId && (await peopleOf(ctx, r)).size > 0;
+  return Boolean(r.bot) && together(r._id) && r.bot?.people !== "off" && !run.askId && !run.handoverId && (await peopleOf(ctx, r)).size > 0;
 }
 
 /** It's over, and the bot hears how it went; a card the person still has is settled. */
@@ -104,7 +105,7 @@ export const people = query({
     assertService(secret);
     const rid = ctx.db.normalizeId("routines", id);
     const r = rid ? await ctx.db.get(rid) : null;
-    if (!r?.bot || r.bot.people === "off") return [];
+    if (!r?.bot || !together(r._id) || r.bot.people === "off") return [];
     return [...(await peopleOf(ctx, r))].map(([uid, p]) => ({ uid, ...p })).sort((a, b) => a.name.localeCompare(b.name));
   },
 });
@@ -119,6 +120,7 @@ export const propose = mutation({
     const { run, r } = found;
     if (run.askId) return refuse("answering");
     if (run.handoverId) return refuse("handed_person");
+    if (!together(r._id)) return refuse("together_off");
     if (r.bot?.people === "off") return refuse("people_off");
     if (!(await peopleOf(ctx, r)).has(to)) return refuse("no_such_person");
     const recent = await ctx.db.query("botPersonAsks").withIndex("by_from", (q) => q.eq("fromId", r._id).gt("createdAt", now - KEEP_MS)).order("desc").take(200);
@@ -169,7 +171,8 @@ export const toSend = query({
     const out = [];
     for (const a of await ctx.db.query("botPersonAsks").withIndex("by_status", (q) => q.eq("status", "approved")).take(Math.min(Math.max(limit, 1), 100))) {
       const r = await ctx.db.get(a.fromId);
-      if (!r?.bot) continue;
+      // (Switched off, it waits: it goes out once it's on again, or expires.)
+      if (!r?.bot || !together(r._id)) continue;
       const team = r.teamId ? await ctx.db.get(r.teamId) : null;
       out.push({ id: a._id, to: a.toUid, from: { ...ownerOf(r), id: r._id, name: r.name, face: r.bot.face, color: r.bot.color ?? null, wear: r.bot.wear ?? null, ownerName: (await ctx.db.get(r.userId))?.name ?? null, team: team?.name ?? null }, iv: a.iv, ct: a.ct, place: a.placeIv && a.placeCt ? { iv: a.placeIv, ct: a.placeCt } : null });
     }

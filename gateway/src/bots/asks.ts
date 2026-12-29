@@ -51,6 +51,7 @@ const INSTEAD = "Go on without it, or ask your owner (ask_owner) if you can't.";
 const REFUSALS: Record<string, [string, number]> = {
   run_over: ["This run is over.", 409],
   answering: ["You're answering another bot's question, so you can't ask one yourself. Answer with what you know, and say who might know the rest.", 409],
+  together_off: ["Asking other bots or people and handing work over are switched off right now. Ask your owner (ask_owner) if you can't go on.", 403],
   asks_off: [`Your owner turned asking other bots off for you. ${INSTEAD}`, 403],
   not_asked: [`That bot doesn't take questions from other bots. ${INSTEAD}`, 403],
   no_such_bot: ["There's no such bot among your owner's.", 404],
