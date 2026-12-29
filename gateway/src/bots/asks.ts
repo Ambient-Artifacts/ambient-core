@@ -64,7 +64,7 @@ const REFUSALS: Record<string, [string, number]> = {
   handed: ["This work was handed to you, so you can't hand it on. Do your part, and say in your last message what's left and who should do it.", 409],
   already_proposed: ["You've proposed exactly this already, and it isn't over. Don't propose it again: you'll hear how it goes.", 409],
   declined: ["Your owner said no to exactly this in the last 7 days. Don't propose it again, in other words either.", 409],
-  proposed_limit: ["2 things you want to hand over already wait for your owner's yes. Don't propose more: finish, and say what else you'd hand over.", 429],
+  proposed_limit: ["5 things you want to hand over already wait for your owner's yes. Don't propose more: finish, and say what else you'd hand over.", 429],
   handover_day_limit: ["You've proposed 5 handovers in the last 24 hours, which is the most. Say in your last message what else should be done and by whom.", 429],
   // Asking people (bots/person-asks.ts).
   handed_person: ["This work was handed to you, so you don't ask people about it. Ask your owner (ask_owner), or say in your last message what's missing and who'd know.", 409],

@@ -13,7 +13,7 @@ import { assertService, secretArg } from "./lib/service.js";
 import { teamComputer } from "./routines.js";
 
 /** Handovers of a bot that wait for its owner's yes at once, and what it may propose in 24 hours. */
-export const MAX_PROPOSED = 2;
+export const MAX_PROPOSED = 5;
 export const MAX_DAY = 5;
 /** Work nobody finished by then goes back. */
 export const EXPIRES_MS = 7 * 24 * 60 * 60_000;
