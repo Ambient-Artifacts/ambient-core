@@ -203,6 +203,11 @@ export class BotClient {
     await this.call("POST", `${trimSlash(serviceUrl)}/v3/conversations/${encodeURIComponent(conversationId)}/activities`, { type: "typing" });
   }
 
+  /** A Teams team by its id: its Microsoft Entra group, which Graph knows it by. */
+  async team(serviceUrl: string, teamId: string): Promise<{ id?: string; name?: string; aadGroupId?: string }> {
+    return (await this.call("GET", `${trimSlash(serviceUrl)}/v3/teams/${encodeURIComponent(teamId)}`)) as { id?: string; name?: string; aadGroupId?: string };
+  }
+
   /** Everyone in the team the bot is installed in. */
   async members(serviceUrl: string, teamId: string): Promise<Member[]> {
     const out: Member[] = [];

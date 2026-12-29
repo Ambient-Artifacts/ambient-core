@@ -35,7 +35,7 @@ const PNG = Buffer.from("89504e470d0a1a0a0000000d4948445200000001000000010806000
 
 /** #ops (C8): an alert with a thread, a join, 30 posts of a monitoring tool, a person. */
 const ALERTS: Record<string, unknown>[] = [
-  { type: "message", subtype: "bot_message", bot_id: "B_ALERTS", bot_profile: { name: "Acme Alerts" }, text: "🔴 Repo sync failing: the token was refused", ts: "1700100000.000100", reply_count: 1 },
+  { type: "message", subtype: "bot_message", bot_id: "B_ALERTS", bot_profile: { name: "Acme Alerts" }, text: "🔴 Repo sync failing: the token was refused", ts: "1700100000.000100", reply_count: 1, latest_reply: "1700100060.000100" },
   { type: "message", subtype: "channel_join", user: "U_MAX", text: "<@U_MAX> has joined the channel", ts: "1700100001.000100" },
   ...Array.from({ length: 30 }, (_, i) => ({ type: "message", subtype: "bot_message", bot_id: "B_ALERTS", bot_profile: { name: "Acme Alerts" }, text: "", attachments: [{ title: `🔴 Check ${i + 1} failed` }], ts: `${1700186400 + i}.000100` })),
   { type: "message", user: "U_MAX", text: "is this bad?", ts: "1700190000.000100" },
@@ -626,7 +626,7 @@ describe("a bot's own Slack app", () => {
     // The day before too: everything but the join, the alert with its thread's id.
     const all = text(await read({ since: "2023-11-16" }));
     expect(all).toMatch(/^the Slack channel|^#/);
-    expect(all).toContain("- 2023-11-16 02:00 [1700100000.000100] (1 reply) Acme Alerts (app): 🔴 Repo sync failing: the token was refused");
+    expect(all).toContain("- 2023-11-16 02:00 [1700100000.000100] (1 reply, last 2023-11-16 02:01) Acme Alerts (app): 🔴 Repo sync failing: the token was refused");
     expect(all).toContain("Check 1 failed");
     expect(all).not.toContain("has joined");
     expect(all).not.toContain("There's more");
