@@ -7,6 +7,10 @@
 // Not set, or anything it doesn't know: off.
 export function together(routineId: string): boolean {
   const set = (process.env.BOTS_TOGETHER ?? "").trim();
-  if (set.toLowerCase() === "on") return true;
-  return set.split(/[\s,]+/).includes(routineId);
+  return set.toLowerCase() === "on" || listed(routineId);
+}
+
+/** Whether the switch names this bot, rather than being on for all. */
+export function listed(routineId: string): boolean {
+  return (process.env.BOTS_TOGETHER ?? "").split(/[\s,]+/).includes(routineId);
 }

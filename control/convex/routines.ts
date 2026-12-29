@@ -11,6 +11,7 @@ import { answersNext, dropAsks, keepAsked, nextAsk, settle } from "./asks.js";
 import { dropHandovers, endHanded, handedNext, handedWork, keepHanded, nextHanded, requeueHanded } from "./handovers.js";
 import { dropPersonAsks } from "./personAsks.js";
 import { assertOwner } from "./lib/account.js";
+import { track } from "./lib/helpEvents.js";
 import { assertService, secretArg } from "./lib/service.js";
 import { botSettings, modelChoice, routineSchedule, runStatus } from "./schema.js";
 import { emailVouched } from "./admin.js";
@@ -963,6 +964,9 @@ export const finishRun = mutation({
     if (!run || run.hostId !== hostId) return { ok: false as const, error: "no_such_run" };
     const held = fields.status === "failed" && heldUntil !== undefined && heldUntil > now;
     await ctx.db.patch(run._id, { ...fields, finishedAt: now, ...(held ? { heldUntil } : {}) });
+    // What helping another bot costs (lib/helpEvents.ts).
+    const helps = run.status !== "running" ? null : run.askId ? await ctx.db.get(run.askId) : run.handoverId ? await ctx.db.get(run.handoverId) : null;
+    if (helps && fields.status !== "running") await track(ctx, run.askId ? "bot" : "handover", "run", helps.fromId, helps, now, { ok: fields.status === "succeeded", run_seconds: Math.round((now - run.startedAt) / 1000), ...(fields.costUsd !== undefined ? { cost_usd: fields.costUsd } : {}), ...(fields.turns !== undefined ? { turns: fields.turns } : {}) });
     const r = await ctx.db.get(run.routineId);
     if (r?.lastRun && !run.askId && r.lastRun.startedAt === run.startedAt) {
       await ctx.db.patch(r._id, { lastRun: { status: fields.status, startedAt: run.startedAt, finishedAt: now, ...(held ? { heldUntil } : {}) } });

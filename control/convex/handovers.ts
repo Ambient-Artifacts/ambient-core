@@ -9,6 +9,7 @@ import type { Doc, Id } from "./_generated/dataModel.js";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server.js";
 import { tellAsker } from "./asks.js";
 import { runByToken } from "./bots.js";
+import { track } from "./lib/helpEvents.js";
 import { assertService, secretArg } from "./lib/service.js";
 import { together } from "./lib/together.js";
 import { teamComputer } from "./routines.js";
@@ -50,6 +51,7 @@ export async function keepHanded(ctx: MutationCtx, routineId: Id<"routines">, no
 /** It's over, and the bot that proposed it has to hear so. */
 async function close(ctx: MutationCtx, h: Handover, status: "done" | "failed" | "expired", now: number, result?: { iv: string; ct: string }): Promise<void> {
   await ctx.db.patch(h._id, { status, finishedAt: now, undelivered: true, ...(result ? { resultIv: result.iv, resultCt: result.ct } : {}) });
+  await track(ctx, "handover", status, h.fromId, h, now);
 }
 
 /**
@@ -119,6 +121,8 @@ export async function handoverOf(ctx: Ctx, questionId: Id<"botMessages">): Promi
  * Anything else is an answer the bot that asked reads and goes on with; nothing is handed over.
  */
 export async function decide(ctx: MutationCtx, h: Handover, said: "yes" | "no" | "other", now: number): Promise<{ hostId: Id<"routineHosts"> | null; routineId: Id<"routines"> } | null> {
+  // (Set to "auto", nobody was asked.)
+  if (!h.auto) await track(ctx, "handover", said === "yes" ? "approved" : said === "no" ? "declined" : "changed", h.fromId, h, now);
   if (said !== "yes") {
     await ctx.db.patch(h._id, { status: said === "no" ? "declined" : "answered", finishedAt: now });
     return null;
@@ -168,6 +172,7 @@ export const propose = mutation({
     if (today >= MAX_DAY) return refuse("handover_day_limit");
     const id = await ctx.db.insert("botHandovers", { fromId: r._id, toId: t._id, fromRunId: run._id, chain: run.chain ?? String(run._id), hash, status: "proposed", ...(auto ? { auto } : {}), iv, ct, ...(placeIv && placeCt ? { placeIv, placeCt } : {}), createdAt: now, expiresAt: now + KEEP_MS });
     for (const old of await ctx.db.query("botHandovers").withIndex("by_from", (q) => q.eq("fromId", r._id).lt("createdAt", now - KEEP_MS)).take(20)) if (!waits(old) || old.status === "proposed") await ctx.db.delete(old._id);
+    if (auto) await track(ctx, "handover", "asked", r._id, await ctx.db.get(id), now);
     const given = auto ? await decide(ctx, (await ctx.db.get(id))!, "yes", now) : null;
     return { ok: true as const, id, auto, given, left: MAX_DAY - today - 1 };
   },
@@ -179,8 +184,10 @@ export const asked = mutation({
   handler: async (ctx, { secret, id, questionId }) => {
     assertService(secret);
     const qid = questionId ? ctx.db.normalizeId("botMessages", questionId) : null;
+    const h = await ctx.db.get(id);
     if (qid) await ctx.db.patch(id, { questionId: qid });
     else await ctx.db.delete(id);
+    if (qid && h) await track(ctx, "handover", "asked", h.fromId, h, h.createdAt);
   },
 });
 
