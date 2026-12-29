@@ -1240,6 +1240,28 @@ their answer ──▶ A's thread, and A starts with it, once
 Someone who leaves the team doesn't get the question any more, and what they answer to one they have
 doesn't reach the bot.
 
+## The switch
+
+Asking each other, handing work over and asking people are one feature to switch on, and off until
+someone does: `BOTS_TOGETHER` on Convex (`control/convex/lib/together.ts`), set by whoever runs
+Ambient, for every account on it.
+
+```
+npx convex env set BOTS_TOGETHER <bot id>,<bot id>   # these bots only (a trial)
+npx convex env set BOTS_TOGETHER on                  # every bot
+npx convex env set BOTS_TOGETHER off                 # none (also when it isn't set)
+```
+
+- **It counts from the next call on,** without a deploy or restart. A bot it's off for hears nothing
+  of the others or of people in its instructions, has none of the tools, and isn't asked or given
+  work either: in a trial, bots work with the listed bots only.
+- **Switched off while things are under way:** questions and work nobody started on don't start, and
+  what's approved for a person doesn't go out. They wait, and go on if it's on again before they
+  expire. A run that's already going finishes, a question a person already has stays with them, and
+  answers still reach the bot that asked.
+- The bots' own settings (`colleagues`, `handovers`, `people`) count only while it's on. A bot's id is
+  in `list_routines` and in the app's API.
+
 ## The brain for bots
 
 Every bot's run reads the brain, the way an employee's AI app does (gateway/src/mcp/bot-principal.ts). Its MCP config has Ambient's MCP next to `ambient-bot` (ask_owner, search_history), signed in with the run's token, so it works only while the run goes (`mcp__ambient` in `--allowedTools`; for Codex `mcp_servers.ambient.url` with `bearer_token_env_var = "AMBIENT_RUN_TOKEN"`).

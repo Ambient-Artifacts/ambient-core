@@ -10,6 +10,7 @@ import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/s
 import { tellAsker } from "./asks.js";
 import { runByToken } from "./bots.js";
 import { assertService, secretArg } from "./lib/service.js";
+import { together } from "./lib/together.js";
 import { teamComputer } from "./routines.js";
 
 /** Handovers of a bot that wait for its owner's yes at once, and what it may propose in 24 hours. */
@@ -31,7 +32,7 @@ const waits = (h: Handover) => h.status === "proposed" || h.status === "given" |
 
 /** Whether a bot was given work that may start a run now. */
 export function handedNext(r: Doc<"routines">): boolean {
-  return Boolean(r.bot && r.handedAt && r.enabled);
+  return Boolean(r.bot && r.handedAt && r.enabled && together(r._id));
 }
 
 export async function nextHanded(ctx: Ctx, routineId: Id<"routines">): Promise<Handover | null> {
@@ -147,10 +148,11 @@ export const propose = mutation({
     if (run.askId) return refuse("answering");
     // Work that was handed over isn't handed on, by none of the runs that work on it.
     if (run.handoverId) return refuse("handed");
+    if (!together(r._id)) return refuse("together_off");
     if (r.bot?.colleagues === false) return refuse("asks_off");
     const tid = ctx.db.normalizeId("routines", to);
     const t = tid ? await ctx.db.get(tid) : null;
-    if (!t?.bot || t._id === r._id) return refuse("no_such_bot");
+    if (!t?.bot || t._id === r._id || !together(t._id)) return refuse("no_such_bot");
     if (r.teamId ? t.teamId !== r.teamId : t.teamId || t.userId !== r.userId) return refuse("no_such_bot");
     if (t.bot.colleagues === false) return refuse("not_asked");
     if (!t.enabled) return refuse("paused");

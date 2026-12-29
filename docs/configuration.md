@@ -83,6 +83,7 @@ The gateway (`gateway/src/server.ts`) and its jobs (`gateway/src/worker/cli.ts`)
 | Variable | |
 |---|---|
 | `BRAIN_SERVICE_SECRET` | The same value as the gateway's. Docker's `setup` service sets it on every start. |
+| `BOTS_TOGETHER` | Whether bots ask each other, hand work over and ask people in the team: `on`, `off` (default), or the ids of the bots it's on for, with commas. Counts at once, without a deploy (docs/bots.md, "The switch"). |
 
 ## Docker Compose
 

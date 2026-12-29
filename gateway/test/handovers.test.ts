@@ -49,6 +49,7 @@ const given = async () => {
 };
 
 beforeAll(async () => {
+  process.env.BOTS_TOGETHER = "on";
   s = await startStack({ ambient: { noHeartbeat: true } } as never);
   lena = await signIn(s, "apple-lena-hand", "Lena Vogel");
   await app("POST", "/v1/app/teams/join", { code: INVITE });
