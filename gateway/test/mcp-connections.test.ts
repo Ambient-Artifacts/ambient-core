@@ -203,6 +203,7 @@ async function signInService(req: import("node:http").IncomingMessage, res: impo
 }
 
 beforeAll(async () => {
+  process.env.BOTS_TOGETHER = "on";
   // The stand-in service: an MCP server with two tools, behind "Authorization: Bearer <KEY>".
   service = createServer((req, res) => {
     const chunks: Buffer[] = [];

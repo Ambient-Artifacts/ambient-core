@@ -59,6 +59,7 @@ const stateOf = (url: string) => new URL(url).searchParams.get("state")!;
 const installations = async () => (await call("GET", "/v1/app/github")).json.installations as { id: number; account: string; repos: string[] | "all" }[];
 
 beforeAll(async () => {
+  process.env.BOTS_TOGETHER = "on";
   gh = createServer((req, res) => {
     let raw = "";
     req.on("data", (d) => (raw += d));
