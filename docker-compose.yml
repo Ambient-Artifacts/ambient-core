@@ -26,6 +26,8 @@ x-gateway-env: &gateway-env
   # Who the apps may sign up: "none" means only people added with `admin user add` (matched by
   # the email Apple confirms); or list emails and domains ("@acme.com"); "open" lets anyone in.
   BRAIN_SIGNUPS: ${BRAIN_SIGNUPS:-none}
+  # How many people a team may have before `admin team seats` gives it more. Empty: no limit.
+  BRAIN_FREE_SEATS: ${BRAIN_FREE_SEATS:-}
   # The sign-in page for AI apps also says the admin CLI hands out codes (`admin connect-code`).
   BRAIN_ADMIN_CODES: "true"
   # Optional: Claude writes work-session notes and keeps personal wikis current (opt-in per user).

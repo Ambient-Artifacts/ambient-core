@@ -337,6 +337,36 @@ describe("teams managed from the app", () => {
     expect(await t.query(api.teams.members, { secret, uid: cara, slug: "acme" })).toBeNull();
   });
 
+  it("holds a team to its free size until it's given seats", async () => {
+    const { t, uid: owner } = await setup();
+    await t.mutation(api.teams.createOwned, { secret, uid: owner, name: "Acme", peopleSlug: "people/lena-vogel", now: 2, pool: false });
+    const user = async (sub: string) => (await t.mutation(api.users.upsertApple, { secret, appleSub: sub, name: sub, now: 3 }))!.uid;
+    const invite = (codeHash: string, freeSeats?: number) => t.mutation(api.teams.invite, { secret, uid: owner, slug: "acme", codeHash, uses: 10, days: 7, now: 3, freeSeats });
+    const join = async (uid: Awaited<ReturnType<typeof user>>, codeHash: string, freeSeats?: number) => t.mutation(api.teams.joinWithInvite, { secret, uid, codeHash, peopleSlug: "people/x", now: 4, freeSeats });
+    const [ben, cara, dan, eve] = [await user("ben"), await user("cara"), await user("dan"), await user("eve")];
+    // One seat free: the code works once. Two codes out: the second person is still turned away.
+    expect(await invite("s1", 2)).toMatchObject({ ok: true, uses: 1 });
+    expect(await invite("s2", 2)).toMatchObject({ ok: true, uses: 1 });
+    expect(await join(ben, "s1", 2)).toMatchObject({ ok: true });
+    expect(await join(cara, "s2", 2)).toEqual({ ok: false, error: "team_full", team: "Acme" });
+    expect(await invite("s3", 2)).toEqual({ ok: false, error: "team_full" });
+    // Seats, given after the call: the same code works again, up to the new size.
+    expect(await t.mutation(api.admin.setSeats, { secret, slug: "acme", seats: 3 })).toEqual({ ok: true });
+    expect(await join(cara, "s2", 2)).toMatchObject({ ok: true });
+    expect(await invite("s4", 2)).toEqual({ ok: false, error: "team_full" });
+    // Fewer seats than people: everyone stays, and opening the link again is still fine.
+    expect(await t.mutation(api.admin.setSeats, { secret, slug: "acme", seats: null })).toEqual({ ok: true });
+    expect(await t.query(api.teams.members, { secret, uid: owner, slug: "acme" })).toHaveLength(3);
+    // No free size (self-hosted): no limit.
+    expect(await invite("s5")).toMatchObject({ ok: true, uses: 10 });
+    expect(await join(dan, "s5", 2)).toMatchObject({ ok: false, error: "team_full" });
+    expect(await join(dan, "s5")).toMatchObject({ ok: true });
+    expect(await join(dan, "s5", 2)).toMatchObject({ ok: true });
+    expect(await join(eve, "s5")).toMatchObject({ ok: true });
+    expect(await t.mutation(api.admin.setSeats, { secret, slug: "acme", seats: 0 })).toEqual({ ok: false, error: "bad_seats" });
+    expect(await t.mutation(api.admin.setSeats, { secret, slug: "nope", seats: 3 })).toEqual({ ok: false, error: "no_team" });
+  });
+
   it("lets nobody back in on invites from before a removal, or from someone who no longer manages the team", async () => {
     const { t, uid: owner } = await setup();
     await t.mutation(internal.teams.registerServer, { serverId: "srv-1", url: "https://t-pool-1.example.com" });

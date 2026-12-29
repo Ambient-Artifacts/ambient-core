@@ -90,7 +90,7 @@ export const overview = query({
         .query("members")
         .withIndex("by_team", (q) => q.eq("teamId", t._id))
         .collect();
-      teams.push({ id: t._id, slug: t.slug, name: t.name, status: t.status, serverUrl: t.serverUrl ?? null, members: members.length });
+      teams.push({ id: t._id, slug: t.slug, name: t.name, status: t.status, serverUrl: t.serverUrl ?? null, members: members.length, seats: t.seats ?? null });
     }
     const servers = (await ctx.db.query("teamServers").collect()).map((s) => ({ serverId: s.serverId, url: s.url, status: s.status, teamId: s.teamId ?? null }));
     return { users, teams, servers };
@@ -139,6 +139,22 @@ export const setMember = mutation({
     }
     await ctx.db.insert("members", { teamId: team._id, userId: uid, role, peopleSlug, joinedAt: now });
     return { ok: true as const, created: true, teamId: team._id as Id<"teams"> };
+  },
+});
+
+/** How many people a team may have (after they pay); null: back to the server's free size. */
+export const setSeats = mutation({
+  args: { ...secretArg, slug: v.string(), seats: v.union(v.number(), v.null()) },
+  handler: async (ctx, { secret, slug, seats }) => {
+    assertService(secret);
+    if (seats !== null && (!Number.isInteger(seats) || seats < 1 || seats > 10_000)) return { ok: false as const, error: "bad_seats" };
+    const team = await ctx.db
+      .query("teams")
+      .withIndex("by_slug", (q) => q.eq("slug", slug))
+      .unique();
+    if (!team || team.status === "canceled") return { ok: false as const, error: "no_team" };
+    await ctx.db.patch(team._id, { seats: seats ?? undefined });
+    return { ok: true as const };
   },
 });
 

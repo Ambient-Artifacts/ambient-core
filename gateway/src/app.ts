@@ -369,7 +369,7 @@ export function createApp(deps: AppDeps) {
   // The brain's upkeep and work-session notes, written by Claude on the person's own computer.
   const upkeep = new Upkeep({ routines, computers });
   // Teams and the person's own profile (people.ts): the app's routes and the AI apps' tools share it.
-  const people = new PeopleService({ control, directory, teams, codes: codeHasher, wiki, microsoftConnect });
+  const people = new PeopleService({ control, directory, teams, codes: codeHasher, wiki, microsoftConnect, freeSeats: config.freeSeats });
   const upkeepFor = (uid: string) => upkeepOf({ control, upkeep }, uid);
   // Root commands Ambient asks for, run by the computer's runner after an approval (or at once on full access).
   const admin = new AdminService({ control, keys: routines.keys, routines, computers, notifier });

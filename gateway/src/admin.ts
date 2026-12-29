@@ -50,6 +50,9 @@ Teams
       Put someone in a team, or change their role.
   team remove <slug> <email>
       Take someone out of a team (their access ends within a minute).
+  team seats <slug> [<number>|free]
+      How many people the team may have, once they pay. free: back to the free size
+      (BRAIN_FREE_SEATS). Without a number: what it is now. Nobody already in it is taken out.
   share <email> <folder-or-repo> <team-slug>
       Send the user's work sessions from that folder or repo (e.g. ~/git/acme-*) to the team.
   server add <server-id> <url>
@@ -171,7 +174,7 @@ export async function runAdmin(args: string[], d: AdminDeps): Promise<string> {
     const lines = [`Accounts (${o.users.length})`];
     for (const u of o.users) lines.push(`  ${u.uid}  ${u.name} <${u.email ?? "no email"}>  ${u.signIn}${u.upkeep ? ", upkeep" : ""}${u.disabled ? ", disabled" : ""}`);
     lines.push(`Teams (${o.teams.length})`);
-    for (const t of o.teams) lines.push(`  ${t.slug}  ${t.name}  ${t.status}, ${t.members} member(s), ${t.serverUrl ?? "no server"}`);
+    for (const t of o.teams) lines.push(`  ${t.slug}  ${t.name}  ${t.status}, ${t.members} member(s)${t.seats !== null ? ` of ${t.seats} seats` : ""}, ${t.serverUrl ?? "no server"}`);
     lines.push(`Team servers (${o.servers.length})`);
     for (const s of o.servers) lines.push(`  ${s.serverId}  ${s.url}  ${s.status}`);
     return lines.join("\n");
@@ -312,6 +315,20 @@ export async function runAdmin(args: string[], d: AdminDeps): Promise<string> {
       ready ? `Its server is up.` : `Its server is restarting as the team's; give it a few seconds.`,
       `Team MCP URL: ${origin}/t/${made.team.slug}/mcp`,
     ].join("\n");
+  }
+
+  if (cmd === "team" && sub === "seats") {
+    const slug = need(words[2], "The team's slug");
+    const want = words[3];
+    if (want !== undefined) {
+      if (want !== "free" && !/^[1-9]\d{0,3}$/.test(want)) throw new AdminError("Seats are a whole number from 1, or free.");
+      const out = await d.control.m(api.admin.setSeats, { slug, seats: want === "free" ? null : Number(want) });
+      if (!out.ok) throw new AdminError(`There's no team "${slug}".`);
+    }
+    const team = (await d.control.q(api.admin.overview, {})).teams.find((t) => t.slug === slug && t.status !== "canceled");
+    if (!team) throw new AdminError(`There's no team "${slug}".`);
+    const size = team.seats !== null ? `${team.seats} seats` : d.config.freeSeats ? `the free size, ${d.config.freeSeats} seats` : "no limit";
+    return `${team.name} (${slug}): ${size}, ${team.members} taken.`;
   }
 
   if (cmd === "team" && sub === "add") {

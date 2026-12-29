@@ -17,6 +17,9 @@ import type { Reply } from "./team-admin.ts";
 
 const INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no 0/O/1/I
 
+/** Where a team books the call that gets it more seats: the landing page's calendar (its copy.ts, BOOKING). */
+export const BOOKING_URL = "https://cal.com/nikolai-madlener-ambient/15min";
+
 const REFUSALS: Record<string, string> = {
   forbidden: "Only the team's owner and admins can do that.",
   not_a_member: "You're not in this team.",
@@ -54,6 +57,8 @@ export class PeopleService {
       microsoftConnect?: Pick<MicrosoftConnectFlow, "start">;
       /** Whether new teams take a server from the pool (BRAIN_TEAM_POOL=true); read each time. */
       pool?: () => boolean;
+      /** How many people a team has for free (config.ts, freeSeats); absent: no limit. */
+      freeSeats?: number;
     },
   ) {}
 
@@ -123,7 +128,7 @@ export class PeopleService {
     const code = typeof rawCode === "string" ? rawCode.trim().toUpperCase() : "";
     if (!code || !this.limit(`join:${uid}`)) return { status: 400, json: { error: "bad_request" } };
     const user = await this.d.directory.user(uid);
-    const join = (codeHash: string) => this.d.control.m(api.teams.joinWithInvite, { uid: uid as never, codeHash, peopleSlug: this.peopleSlug(user?.name), now: Date.now() });
+    const join = (codeHash: string) => this.d.control.m(api.teams.joinWithInvite, { uid: uid as never, codeHash, peopleSlug: this.peopleSlug(user?.name), now: Date.now(), freeSeats: this.d.freeSeats });
     let out!: Awaited<ReturnType<typeof join>>;
     for (const codeHash of this.d.codes.candidates("invite", code)) {
       out = await join(codeHash);
@@ -131,6 +136,9 @@ export class PeopleService {
     }
     this.d.directory.invalidate(uid);
     if (!out.ok && out.error === "one_team") return { status: 409, json: { error: out.error, message: oneTeam((out as { team?: string }).team) } };
+    if (!out.ok && out.error === "team_full") {
+      return { status: 409, json: { error: out.error, message: `${(out as { team?: string }).team ?? "This team"} is full. Ask its owner for more seats.` } };
+    }
     if (!out.ok) return { status: 400, json: { error: out.error } };
     return { status: 200, json: { team: { slug: out.team.slug, name: out.team.name, role: out.team.role, peopleSlug: out.team.peopleSlug } } };
   }
@@ -165,9 +173,14 @@ export class PeopleService {
       uses,
       days: body.days ?? 14,
       now: Date.now(),
+      freeSeats: this.d.freeSeats,
     });
+    // The app shows its Book a call sheet for this one; AI apps and older apps show the sentence.
+    if (!out.ok && out.error === "team_full") {
+      return { status: 402, json: { error: out.error, message: `All of ${team.name}'s seats are taken. To add more people, book a call: ${BOOKING_URL}`, bookingUrl: BOOKING_URL, freeSeats: this.d.freeSeats ?? null } };
+    }
     if (!out.ok) return refused(out.error);
-    return { status: 200, json: { code, role: out.role, uses, expiresAt: out.expiresAt } };
+    return { status: 200, json: { code, role: out.role, uses: out.uses, expiresAt: out.expiresAt } };
   }
 
   async removeMember(uid: string, slug: string, target: string): Promise<Reply> {
