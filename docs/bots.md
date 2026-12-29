@@ -1786,7 +1786,9 @@ serves depends on where it's written to, decided in code, never by the model:
   turns were never kept with it.
 - **A read that fails is said.** When the platform refuses the thread or the channel, the message
   says so and why (e.g. its owner has to tap Allow again), and the gateway logs it; before, a
-  refused thread looked like an empty one.
+  refused thread looked like an empty one. A thread that couldn't be read stays unread: once it can
+  be, the next message there brings everything it missed. What's said while a bot or Amb is still
+  answering counts as new too.
   Without a team computer, the server's key answers where the operator pays (read-only team tools),
   else it says how to connect one.
 - **Its look in Teams.** Amb's app has Ambient's mark (`gateway/assets/teams/`) and its own words in

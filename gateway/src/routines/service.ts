@@ -520,7 +520,7 @@ export class RoutineService {
   /** By run id: its token's hash, which its inbox knows it by. */
   private runHashes = new Map<string, string>();
   /** Which lane a running bot's run is answering (its session is kept for that lane when it ends). */
-  private runLanes = new Map<string, { owner: Owner; routineId: string; lane: string; place?: { label: string; url?: string } }>();
+  private runLanes = new Map<string, { owner: Owner; routineId: string; lane: string; readAt?: number; place?: { label: string; url?: string } }>();
   /** The other bots a bot can ask (bots/asks.ts), for its instructions. */
   rosterFor?: (owner: Owner, routineId: string) => Promise<{ name: string; job: string }[]>;
   /** The people a bot can ask (bots/person-asks.ts), by name, for its instructions. */
@@ -1402,7 +1402,7 @@ export class RoutineService {
       let sessionId = out.resume.sessionId;
       if (body.lane && this.botLanes) {
         sessionId = (await this.botLanes.get(owner, r.id, body.lane).catch(() => null))?.session ?? null;
-        this.runLanes.set(String(out.runId), { owner, routineId: r.id, lane: body.lane, ...(body.place ? { place: body.place } : {}) });
+        this.runLanes.set(String(out.runId), { owner, routineId: r.id, lane: body.lane, ...(body.readAt ? { readAt: body.readAt } : {}), ...(body.place ? { place: body.place } : {}) });
       }
       resume = {
         sessionId,
@@ -1535,10 +1535,11 @@ export class RoutineService {
       await this.earlier.over(owner, String(w.routineId), this.runHashes.get(runId), w.startedAt, Boolean(limit));
     }
     this.runHashes.delete(runId);
-    // The session it answered a thread in is that thread's from now on.
+    // The session it answered a thread in is that thread's from now on, read up to when its message
+    // came (not at all when the thread couldn't be read: next time it gets what it missed).
     if (lane) {
       this.runLanes.delete(runId);
-      if ((sessionId || lost) && this.botLanes) await this.botLanes.put(lane.owner, lane.routineId, lane.lane, { session: sessionId, seen: this.now() }).catch((err: Error) => console.warn(`[bots] a thread's session wasn't kept: ${err.message}`));
+      if ((sessionId || lost) && this.botLanes) await this.botLanes.put(lane.owner, lane.routineId, lane.lane, { session: sessionId, ...(lane.readAt ? { seen: lane.readAt } : {}) }).catch((err: Error) => console.warn(`[bots] a thread's session wasn't kept: ${err.message}`));
     }
     // It only answered another bot: nothing of it is the bot's own work, memory or news.
     if (who.answers) {

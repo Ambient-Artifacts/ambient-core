@@ -1,6 +1,6 @@
 // The flow every messaging channel shares (channels/router.ts), against a stand-in platform: what
 // the team's Amb gets, what's said back, and that a turn is written down until it's answered.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { answerBotQuestion, answerInTeamChannel, messageBot, resumeTeamTurn, sayRunWords, type AnswerPort, type BotChannelPort, type BotWakeDeps, type RunReplies, type RunWordsPort, type TeamChannelPort } from "../src/channels/router.ts";
 import type { AmbDoorDeps, TeamTurnPayload } from "../src/channels/amb-doors.ts";
 import type { EarlierRead } from "../src/channels/channel-files.ts";
@@ -115,7 +115,7 @@ describe("a team's turn a restart left", () => {
 
 describe("a message to a bot", () => {
   /** A stand-in gateway: keys that "seal" in the clear, Convex's wake, the lanes. */
-  function gateway(o: { enabled?: boolean; session?: { session: string; seen: number } } = {}) {
+  function gateway(o: { enabled?: boolean; session?: { session: string; seen?: number } } = {}) {
     const woken: Record<string, unknown>[] = [];
     const started: string[] = [];
     const kept: string[] = [];
@@ -126,7 +126,7 @@ describe("a message to a bot", () => {
       lanes: { get: async () => o.session ?? null },
       startNow: (host: string, id: string) => void started.push(`${host}:${id}`),
     } as unknown as BotWakeDeps;
-    const body = () => JSON.parse(String(woken[0]!.ct)) as { t: string; l?: string; p?: unknown; e?: string; n?: string };
+    const body = () => JSON.parse(String(woken[0]!.ct)) as { t: string; l?: string; p?: unknown; e?: string; n?: string; r?: number };
     return { d, woken, started, body, kept };
   }
   function botPort(messages: typeof thread | null = thread) {
@@ -148,7 +148,7 @@ describe("a message to a bot", () => {
     const { p, log } = botPort();
     await messageBot(g.d, team, "bot1", p, { who: "Lena (your owner)", where: "in #general", text: "what broke?", offered: [], lane: "fake:c1:t1" });
     expect(log).toEqual(["remember", "seen", "place the export is broken"]);
-    expect(g.body()).toEqual({ t: "Lena (your owner) wrote to you on Fakechat (in #general): what broke?", e: "k1", n: expect.stringMatching(/^\(Your answer goes back to that Fakechat thread on its own\. /), l: "fake:c1:t1", p: { label: "#general › the export is broken", url: "https://chat.example/t1" } });
+    expect(g.body()).toEqual({ t: "Lena (your owner) wrote to you on Fakechat (in #general): what broke?", e: "k1", n: expect.stringMatching(/^\(Your answer goes back to that Fakechat thread on its own\. /), r: expect.any(Number), l: "fake:c1:t1", p: { label: "#general › the export is broken", url: "https://chat.example/t1" } });
     expect(g.kept).toEqual(["\n\nThe thread so far (oldest first):\n- Max: the export is broken"]);
     expect(g.woken[0]).toMatchObject({ id: "bot1", authorName: "Fake", run: true });
     expect(g.started).toEqual(["h1:bot1"]);
@@ -160,6 +160,18 @@ describe("a message to a bot", () => {
     await messageBot(g.d, team, "bot1", p, { who: "Lena", where: "in #general", text: "and?", offered: [], lane: "fake:c1:t1" });
     expect(g.body().t).toBe("Lena wrote to you on Fakechat (in #general): and?");
     expect(g.kept).toEqual(["\n\nSaid in the thread since you last answered:\n- Sonja: new"]);
+  });
+
+  it("in a thread that couldn't be read: not marked as read, and all of it comes once it can be", async () => {
+    const g = gateway({ session: { session: "s1" } });
+    const { p } = botPort();
+    const ask = { who: "Lena", where: "in #general", text: "and?", offered: [], lane: "fake:c1:t1" };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    await messageBot(g.d, team, "bot1", { ...p, readThread: async () => ({ messages: [], failed: "refused" }) }, ask);
+    warn.mockRestore();
+    expect(g.body().r).toBeUndefined();
+    await messageBot(g.d, team, "bot1", p, ask);
+    expect(g.kept[1]).toBe("\n\nThe thread so far (oldest first):\n- Max: the export is broken");
   });
 
   it("at the top of a channel: the last messages after the question, and the card still says what was asked", async () => {

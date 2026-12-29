@@ -142,6 +142,16 @@ function tidy(text: string, max: number): string {
 }
 
 /**
+ * What a thread's lane gets of it: only what people said since it last read the thread, when it goes
+ * on in its session; the whole thread when it has none, or has never been able to read it.
+ */
+export function threadForLane(thread: ThreadMessage[], lane: { session?: string; seen?: number } | null | undefined): string {
+  if (!lane?.session || lane.seen === undefined) return threadSoFar(thread);
+  const seen = lane.seen;
+  return threadSoFar(thread.filter((m) => m.at > seen && m.who !== "you"), "Said in the thread since you last answered:");
+}
+
+/**
  * A thread's earlier messages (oldest first), as the bot or Amb reads them with the new one: who
  * said what, also what people said to each other before tagging it. Empty: nothing before. Each
  * message is whole up to MESSAGE_MAX, so a long post the thread is about (a report someone answers

@@ -1517,6 +1517,7 @@ describe("pinned: a team's Ambient in a Teams channel", () => {
             "
 
         (What was said before this in the thread couldn't be read: Microsoft refused it (401 InvalidAuthenticationToken). If the message refers to it, say that you can't see it and why, rather than guessing.)",
+            true,
           ],
         ]
       `);

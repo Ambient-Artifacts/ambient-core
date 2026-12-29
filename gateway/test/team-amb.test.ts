@@ -72,6 +72,35 @@ describe("a team's Amb in a channel", () => {
     expect(asked[2]!.job.session).toBeUndefined();
   });
 
+  it("a thread it couldn't read isn't taken as read: once it can, it gets what it missed", async () => {
+    let now = 1_000_000;
+    const store = new Map<string, LaneRecord>();
+    const { amb, asked } = setup({ connected: true, store, now: () => now });
+    const thread = [{ who: "you", text: "the report", at: 800_000 }, { who: "Max", text: "my task is done", at: 900_000 }];
+    await amb.turn("t1", { uid: "u1", name: "Lena" }, "teams:r", "Max says it's done", [], [], "\n\n(couldn't be read)", true);
+    now += 60_000;
+    await amb.turn("t1", { uid: "u1", name: "Lena" }, "teams:r", "what did Max say?", [], thread);
+    expect(asked[1]!.job.session).toBe(S1);
+    expect(asked[1]!.job.text).toBe("Lena: what did Max say?\n\nThe thread so far (oldest first):\n- you: the report\n- Max: my task is done");
+    // Refused again later: from where it last read.
+    now += 60_000;
+    await amb.turn("t1", { uid: "u1", name: "Lena" }, "teams:r", "and now?", [], [], "\n\n(couldn't be read)", true);
+    now += 60_000;
+    await amb.turn("t1", { uid: "u1", name: "Lena" }, "teams:r", "and?", [], [...thread, { who: "Max", text: "tested too", at: 1_090_000 }]);
+    expect(asked[3]!.job.text).toBe("Lena: and?\n\nSaid in the thread since you last answered:\n- Max: tested too");
+  });
+
+  it("what's said while it answers is new the next time", async () => {
+    let now = 1_000_000;
+    const store = new Map<string, LaneRecord>();
+    const { amb, asked } = setup({ connected: true, store, now: () => (now += 10_000) });
+    await amb.turn("t1", { uid: "u1", name: "Lena" }, "slack:C1:5", "check it");
+    const during = store.get("t1|slack:C1:5")!.seen! + 1;
+    expect(store.get("t1|slack:C1:5")!.at).toBeGreaterThan(during);
+    await amb.turn("t1", { uid: "u1", name: "Lena" }, "slack:C1:5", "so?", [], [{ who: "Max", text: "wait, wrong file", at: during }]);
+    expect(asked[1]!.job.text).toContain("- Max: wait, wrong file");
+  });
+
   it("sends the channel's last messages with the question, and doesn't keep them with the thread's turns", async () => {
     const store = new Map<string, LaneRecord>();
     const { amb, asked } = setup({ connected: true, store });
