@@ -311,17 +311,21 @@ describe("a bot's own Teams app", () => {
     expect((await call("GET", `/v1/app/routines/${bot}/teams`)).json).toMatchObject({ tenant: true, app: { ready: true, installed: true, installer: "Lena Vogel" } });
   });
 
-  it("with only picked people, tells anyone else who it listens to, once per chat", async () => {
-    expect((await call("PUT", `/v1/app/routines/${bot}/askers`, { mode: "selected", people: [] })).json).toMatchObject({ mode: "selected", people: [], owners: [{ via: "teams", name: "Lena Vogel" }] });
+  it("a person's own bot takes instructions from them only, and tells anyone else whose it is, once per chat", async () => {
+    const page = (await call("GET", `/v1/app/routines/${bot}/askers`)).json;
+    expect(page).toMatchObject({ mode: "selected", people: [], personal: true, owners: [{ via: "teams", name: "Lena Vogel" }], candidates: [] });
+    // It can't be opened to others; "only me" from an app that still offers the choice is fine.
+    expect(await call("PUT", `/v1/app/routines/${bot}/askers`, { mode: "everyone" })).toMatchObject({ status: 400, json: { error: "personal_bot" } });
+    expect((await call("PUT", `/v1/app/routines/${bot}/askers`, { mode: "selected", people: [{ via: "teams", id: STRANGER, name: "Max" }] })).status).toBe(400);
+    expect((await call("PUT", `/v1/app/routines/${bot}/askers`, { mode: "selected", people: [] })).status).toBe(200);
     sent = [];
     const other = { from: { id: "29:x", name: "Max", aadObjectId: STRANGER }, conversation: { id: "a:dm-max", conversationType: "personal", tenantId: TENANT } };
     await send(activity({ ...other, text: "do my taxes" }));
     await send(activity({ ...other, text: "please" }));
     expect(sent).toHaveLength(1);
-    expect(String(sent[0]!.body.text)).toBe("I only take instructions from Lena Vogel for now. My owner can change who can ask me in Ambient.");
-    // Max wrote: he's offered in the picker.
-    const page = (await call("GET", `/v1/app/routines/${bot}/askers`)).json as { candidates: { via: string; id: string; name: string }[] };
-    expect(page.candidates).toContainEqual({ via: "teams", id: STRANGER, name: "Max" });
+    expect(String(sent[0]!.body.text)).toBe("I'm a personal bot: I only take instructions from Lena Vogel.");
+    const thread = (await call("GET", `/v1/app/routines/${bot}/thread`)).json.messages as { text: string }[];
+    expect(thread.some((m) => m.text.includes("do my taxes"))).toBe(false);
   });
 
   it("takes an @mention in a channel from its owner: a run starts, the answer goes back to that thread", async () => {
@@ -1023,8 +1027,9 @@ describe("a bot's own Teams app", () => {
     expect(seen.slice(again).filter((c) => c.method === "PATCH")).toHaveLength(0);
   });
 
-  it("everyone in the company can ask it by default; a guest only once picked", async () => {
-    await call("PUT", `/v1/app/routines/${bot}/askers`, { mode: "everyone" });
+  it("a team's bot: everyone in the company can ask it by default; a guest only once picked", async () => {
+    // The choice as a team's bot has it (askers.test.ts), on this bot's app.
+    const choice = vi.spyOn(s.folders.askers!, "get").mockResolvedValue({ mode: "everyone", people: [] });
     const fromTeams = async () => ((await call("GET", `/v1/app/routines/${bot}/thread`)).json.messages as { author: string | null; text: string }[]).filter((m) => m.author === "Teams").length;
     const before = await fromTeams();
     sent = [];
@@ -1033,10 +1038,11 @@ describe("a bot's own Teams app", () => {
     const guest = { from: { id: "29:guest", name: "Gus", aadObjectId: "guest-oid" }, conversation: { id: "a:dm-gus", conversationType: "personal", tenantId: TENANT } };
     await send(activity({ ...guest, text: "hi" }));
     expect(await fromTeams()).toBe(before + 1);
-    expect(String(sent.at(-1)!.body.text)).toContain("I only take instructions from Lena Vogel");
-    await call("PUT", `/v1/app/routines/${bot}/askers`, { mode: "everyone", people: [{ via: "teams", id: "guest-oid", name: "Gus" }] });
+    expect(String(sent.at(-1)!.body.text)).toContain("only take instructions from Lena Vogel");
+    choice.mockResolvedValue({ mode: "everyone", people: [{ via: "teams", id: "guest-oid", name: "Gus" }] });
     await send(activity({ ...guest, text: "now?" }));
     expect(await fromTeams()).toBe(before + 2);
+    choice.mockRestore();
   });
 
   it("is offered to Ambient's chat and bots as tools", async () => {

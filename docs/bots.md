@@ -1323,7 +1323,7 @@ the app; the person taps Allow once (`gateway/src/bots/slack-apps.ts`).
   signing secret (`v0` HMAC, at most 5 minutes old). Slack's first check of the URL
   (`url_verification`, while the app is being made) only needs the hook to be Ambient's. An event
   Slack sends again is taken once.
-- **Who it listens to.** Whoever installed it (the Slack user who tapped Allow), and by default
+- **Who it listens to.** Whoever installed it (the Slack user who tapped Allow), and for a team's bot by default
   everyone in the workspace; see "Who can ask it" below. An install where Slack doesn't say who
   allowed it is refused, and an app without a known installer takes instructions from no one.
   Anyone it doesn't take is told once per thread who can ask it. Its own messages, other bots',
@@ -1384,7 +1384,7 @@ registration and a free Azure Bot (F0) in the company's Azure subscription
   opens the app in Teams (one tap: Add); `chatUrl` opens a chat with it.
 - **Who it listens to.** The person who added it in Ambient, found in the company by their
   sign-in email (`GET /users/<email>`); when they aren't there, the admin who connected Teams.
-  They always can; by default everyone in the company can too (see "Who can ask it"). Anyone it
+  They always can; for a team's bot, by default everyone in the company can too (see "Who can ask it"). Anyone it
   doesn't take is told once per chat who can ask it.
 - **What Teams sends.** The hook in the endpoint is signed by Ambient and names the bot, so an
   activity finds its app without a table; it is then checked as the Bot Framework's for that bot's
@@ -1423,7 +1423,12 @@ registration and a free Azure Bot (F0) in the company's Azure subscription
 
 ## Who can ask it
 
-A bot's owner chooses who can give it instructions in Slack and Teams (`bots/askers.ts`, sealed
+**A person's own bot is personal: only they can ask it** in Slack and Teams, with nothing to choose
+(since 2026-12-28; what was chosen before no longer counts). Its app is in the company's Teams
+catalog, so colleagues may see it there; whoever writes to it is told whose it is, and nothing
+reaches the bot. For a bot colleagues can ask, make a team's bot.
+
+**A team's bot:** its owners choose who can give it instructions (`bots/askers.ts`, sealed
 record `bot:askers` per bot): **everyone** (the default) or **only people they pick**. Whoever
 added it to Slack or Teams always can. Its runs hold its owner's secrets and keys, so whoever can
 ask it can use them: that's why it's the owner's choice, in the app or over MCP.
@@ -1434,7 +1439,7 @@ ask it can use them: that's why it's the owner's choice, in the app or over MCP.
   `#EXT#` accounts, are left out). Someone Slack or Teams can't tell us about is left out. Picking
   a guest takes them.
 - **The picker** (`GET/PUT /v1/app/routines/:id/askers`, MCP `who_can_ask_bot`):
-  `{ mode, people, owners, candidates }`. Candidates are Slack's members (`users.list`, no bots,
+  `{ mode, people, personal, owners, candidates }`; opening a personal bot is refused (400 `personal_bot`). Candidates are Slack's members (`users.list`, no bots,
   no deactivated accounts) and, for Teams (no member list for a bot), the people who wrote to it.
   Picked people stay when switching back to everyone, for next time.
 - **How it talks in chat.** Every Slack and Teams message comes with a style line: short, one

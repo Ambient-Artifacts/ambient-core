@@ -782,7 +782,7 @@ export class SlackApps implements ChannelReader {
       const warnKey = `${routineId}:${e.channel}:${thread}`;
       if (!this.warned.has(warnKey)) {
         this.warned.add(warnKey);
-        await this.post(app.botToken, e.channel, thread, !app.installer ? "I don't know who installed me, so I'm not taking instructions. Add me to Slack again from Ambient." : askers ? onlyLine(askers, "slack", `<@${app.installer}>`) : `I only take instructions from <@${app.installer}> for now.`, true);
+        await this.post(app.botToken, e.channel, thread, !app.installer ? "I don't know who installed me, so I'm not taking instructions. Add me to Slack again from Ambient." : askers ? onlyLine(owner, askers, "slack", `<@${app.installer}>`) : `I only take instructions from <@${app.installer}> for now.`, true);
       }
       return;
     }

@@ -7,6 +7,7 @@ import { readdirSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { askersPage } from "../src/bots/askers.ts";
 import { TeamAmb } from "../src/bots/team-amb.ts";
 import { markdownToSlack, slackToPlain, splitText } from "../src/bots/slack-apps.ts";
 import { appCall, appHeaders, INVITE, mcpClient, signIn, startStack, text, type AppSession, type Stack } from "./helpers.ts";
@@ -415,18 +416,16 @@ describe("a bot's own Slack app", () => {
     const e = { type: "event_callback", event_id: "Ev2", event: { type: "app_mention", user: "U_LENA", text: "<@U_BOT> hi", channel: "C9", ts: "1700000000.0002" } };
     expect((await sendEvent(e, { secret: "wrong" })).status).toBe(401);
     expect((await sendEvent({ ...e, event_id: "Ev3" }, { ts: Math.floor(Date.now() / 1000) - 3600 })).status).toBe(401);
-    // Only picked people (none): someone else is told who it listens to.
-    await call("PUT", `/v1/app/routines/${bot}/askers`, { mode: "selected", people: [] });
+    // A person's own bot: someone else is told whose it is.
     const before = posts().length;
     const other = (id: string) => ({ type: "event_callback", event_id: id, event: { type: "app_mention", user: "U_MAX", text: "<@U_BOT> delete the repo", channel: "C9", ts: "1700000000.0005", thread_ts: "1700000000.0004" } });
     await sendEvent(other("Ev4"));
     await sendEvent(other("Ev5"));
     await s.folders.slack!.idle();
     expect(posts().length).toBe(before + 1);
-    expect(posts().at(-1)!.args.text).toContain("only take instructions from <@U_LENA>");
+    expect(posts().at(-1)!.args.text).toBe("I'm a personal bot: I only take instructions from <@U_LENA>.");
     const thread = (await call("GET", `/v1/app/routines/${bot}/thread`)).json.messages as { author: string | null; text: string }[];
     expect(thread.some((m) => m.text.includes("delete the repo"))).toBe(false);
-    await call("PUT", `/v1/app/routines/${bot}/askers`, { mode: "everyone" });
     // Its own messages and edits: nothing.
     await sendEvent({ type: "event_callback", event_id: "Ev6", event: { type: "message", channel_type: "im", user: "U_BOT", bot_id: "B1", text: "echo", channel: "D1", ts: "1700000000.0006" } });
     await s.folders.slack!.idle();
@@ -1097,7 +1096,9 @@ describe("a bot's own Slack app", () => {
     await s.folders.slack!.idle();
   });
 
-  it("everyone in the workspace can ask it by default; guests and other workspaces only once picked", async () => {
+  it("a team's bot: everyone in the workspace can ask it by default; guests and other workspaces only once picked", async () => {
+    // The choice as a team's bot has it (askers.test.ts), on this bot's app.
+    const choice = vi.spyOn(s.folders.askers!, "get").mockResolvedValue({ mode: "everyone", people: [] });
     const said = async (t: string) => ((await call("GET", `/v1/app/routines/${bot}/thread`)).json.messages as { author: string | null; text: string }[]).filter((m) => m.author === "Slack" && m.text.includes(t));
     await sendEvent({ type: "event_callback", event_id: "EvW1", event: { type: "app_mention", user: "U_MAX", text: "<@U_BOT> what broke?", channel: "C9", ts: "1800000030.0001" } });
     await s.folders.slack!.idle();
@@ -1110,25 +1111,28 @@ describe("a bot's own Slack app", () => {
     await s.folders.slack!.idle();
     expect(await said("guest hi")).toHaveLength(0);
     expect(await said("ext hi")).toHaveLength(0);
-    expect(String(posts().at(-1)!.args.text)).toContain("I only take instructions from <@U_LENA>");
+    expect(String(posts().at(-1)!.args.text)).toContain("only take instructions from <@U_LENA>");
+    const mine = { kind: "user" as const, uid: lena.user.uid };
     // The picker: Slack's people (no bots, no deactivated, not its owner), who's picked, who added it.
-    const page = (await call("GET", `/v1/app/routines/${bot}/askers`)).json as { mode: string; owners: unknown[]; candidates: { via: string; id: string; name: string; guest?: boolean }[] };
+    const page = (await askersPage(s.folders.askers!, { installerOf: (_, r) => s.folders.slack!.installerOf(mine, r), members: (_, r) => s.folders.slack!.members(mine, r) }, undefined, { kind: "team", teamId: "t" }, bot)) as { mode: string; owners: unknown[]; candidates: { via: string; id: string; name: string; guest?: boolean }[] };
     expect(page.mode).toBe("everyone");
     expect(page.owners).toEqual([{ via: "slack", id: "U_LENA", name: "Lena" }]);
     expect(page.candidates.filter((c) => c.via === "slack").map((c) => c.id)).toEqual(["U_GUEST", "U_MAX"]);
     expect(page.candidates.find((c) => c.id === "U_GUEST")!.guest).toBe(true);
     // Picked: the guest can ask; with only picked people, Max can't any more.
-    await call("PUT", `/v1/app/routines/${bot}/askers`, { mode: "selected", people: [{ via: "slack", id: "U_GUEST", name: "Gus" }] });
+    choice.mockResolvedValue({ mode: "selected", people: [{ via: "slack", id: "U_GUEST", name: "Gus" }] });
     await sendEvent({ type: "event_callback", event_id: "EvW4", event: { type: "app_mention", user: "U_GUEST", text: "<@U_BOT> guest now?", channel: "C9", ts: "1800000033.0001" } });
     await sendEvent({ type: "event_callback", event_id: "EvW5", event: { type: "app_mention", user: "U_MAX", text: "<@U_BOT> and me?", channel: "C9", ts: "1800000034.0001" } });
     await s.folders.slack!.idle();
     expect(await said("guest now?")).toHaveLength(1);
     expect(await said("and me?")).toHaveLength(0);
-    expect(String(posts().at(-1)!.args.text)).toContain("<@U_LENA> and <@U_GUEST>");
-    // Over MCP too.
+    expect(String(posts().at(-1)!.args.text)).toContain("only take instructions from <@U_LENA>");
+    choice.mockRestore();
+    // Over MCP: this one is a person's own, and stays so.
     const pat = String((await call("POST", "/v1/app/pats", { label: "Claude askers" })).json.token);
     const mcp = await mcpClient(`${s.origin}/mcp`, pat);
-    expect(text(await mcp.callTool({ name: "who_can_ask_bot", arguments: { bot, mode: "everyone" } }))).toContain("Everyone in the company can ask Chatty");
+    expect(text(await mcp.callTool({ name: "who_can_ask_bot", arguments: { bot, mode: "everyone" } }))).toContain("That's a personal bot");
+    expect(text(await mcp.callTool({ name: "who_can_ask_bot", arguments: { bot } }))).toBe("Chatty is a personal bot: only its owner can ask it in Slack and Teams.");
     await mcp.close();
     // Drain what's waiting, for the tests after.
     const drain = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string } };
