@@ -44,11 +44,13 @@ import { BotAskers } from "./bots/askers.ts";
 import { BotAsks } from "./bots/asks.ts";
 import { BotHandovers } from "./bots/handovers.ts";
 import { PersonAsks } from "./bots/person-asks.ts";
+import { BotReach } from "./bots/bot-reach.ts";
 import { TeamsApps } from "./bots/teams-apps.ts";
 import { TeamAmb } from "./bots/team-amb.ts";
 import { sameName, TeamCorrections } from "./channels/teams-corrections.ts";
 import { SessionBackups } from "./bots/session-backups.ts";
 import { BotLanes } from "./bots/bot-lanes.ts";
+import { EarlierMessages } from "./channels/earlier.ts";
 import { TurnQueue } from "./bots/turn-queue.ts";
 import type { TeamTurnPayload } from "./channels/amb-doors.ts";
 import { sha256Hex } from "./crypto.ts";
@@ -67,12 +69,13 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { DecisionService } from "./bots/decisions.ts";
 import { Heartbeat } from "./bots/heartbeat.ts";
 import { Wakes } from "./bots/wakes.ts";
-import { AppChannel } from "./channels/channel.ts";
+import { AppChannel, botThreadPush } from "./channels/channel.ts";
 import { IMessageChannel } from "./channels/imessage.ts";
 import { AmbReach } from "./channels/reach.ts";
 import { McpConnections } from "./bots/mcp-connections.ts";
 import { mcpRelayPath, mcpRelayRouter, mcpSignInRouter } from "./bots/mcp-relay.ts";
 import { microsoftMcpRouter } from "./bots/microsoft-mcp.ts";
+import { microsoftTeamsMcpRouter } from "./bots/microsoft-teams-mcp.ts";
 import { Transcriber } from "./channels/transcribe.ts";
 import { RoutineKeys } from "./routines/keys.ts";
 import { loadInstaller, loadRunner, RoutineService } from "./routines/service.ts";
@@ -244,6 +247,12 @@ export function createApp(deps: AppDeps) {
   });
   // A bot's offers to change its own files are saved when its owner says Update (propose_my_change).
   bots.proposals = folders.files;
+  // Where a person's own bot writes to them first (docs/bots.md, "Where a bot writes to you").
+  const botReach = new BotReach({ control, keys: routineKeys, notifier });
+  folders.botReach = botReach;
+  routines.botReach = botReach;
+  bots.onOwnWords = (owner, id, name, runId, text, files) =>
+    void botReach.at(owner, id, runId).then((at) => at && botReach.said(at, text, files, botThreadPush({ botId: id, name, team: null, text: text || `sent ${files.length === 1 ? "a file" : `${files.length} files`}` }), false));
   // Wake-ups bots book for themselves (bots/wakes.ts): fired by its ticker, started at once.
   const wakes = new Wakes({ routines, startNow: (hostId, routineId) => startNow?.(hostId, routineId) ?? false });
   folders.wakes = wakes;
@@ -367,6 +376,9 @@ export function createApp(deps: AppDeps) {
   // A bot's conversation lanes (bots/bot-lanes.ts): each Slack or Teams thread resumes its own session.
   const botLanes = new BotLanes({ control, keys: routines.keys });
   routines.botLanes = botLanes;
+  // What was said in a channel before a message to a bot: for its run only (channels/earlier.ts).
+  const earlier = new EarlierMessages({ control, keys: routines.keys });
+  routines.earlier = earlier;
   // Lanes' sessions, backed up (product/conversations.md): a wiped or replaced computer resumes them.
   const sessionBackups = new SessionBackups({ control, keys: routines.keys });
   startNow = (hostId, routineId) => computers.start(hostId, routineId);
@@ -374,7 +386,7 @@ export function createApp(deps: AppDeps) {
   // The brain's upkeep and work-session notes, written by Claude on the person's own computer.
   const upkeep = new Upkeep({ routines, computers });
   // Teams and the person's own profile (people.ts): the app's routes and the AI apps' tools share it.
-  const people = new PeopleService({ control, directory, teams, codes: codeHasher, wiki, microsoftConnect });
+  const people = new PeopleService({ control, directory, teams, codes: codeHasher, wiki, microsoftConnect, freeSeats: config.freeSeats });
   const upkeepFor = (uid: string) => upkeepOf({ control, upkeep }, uid);
   // Root commands Ambient asks for, run by the computer's runner after an approval (or at once on full access).
   const admin = new AdminService({ control, keys: routines.keys, routines, computers, notifier });
@@ -435,7 +447,7 @@ export function createApp(deps: AppDeps) {
     folders.imessage = imessage;
     reach.add(imessage);
   }
-  const decisions: DecisionService = new DecisionService({ control, keys: routines.keys, routines, bots, ambient, channels: [new AppChannel(notifier)], reach, actorFor, triageMs: deps.ambient?.triageMs });
+  const decisions: DecisionService = new DecisionService({ control, keys: routines.keys, routines, bots, ambient, channels: [new AppChannel(notifier)], reach, botReach, actorFor, triageMs: deps.ambient?.triageMs });
   ambient.decisionView = (uid, row) => decisions.view(uid, row);
   answerDecision = async (uid, id, answer, via = "imessage") => void (await decisions.answer(await actorFor(uid), id, answer, via));
   onQuestion = (q) => void decisions.onBotQuestion(q);
@@ -584,7 +596,7 @@ export function createApp(deps: AppDeps) {
   // Who can ask each bot in Slack and Teams (docs/bots.md, "Who can ask it").
   const askers = new BotAskers({ control, keys: routineKeys });
   folders.askers = askers;
-  const slack = new SlackApps({ askers, control, keys: routineKeys, master: config.masterKey, origin: config.origin, attachments, amb: ambDoors, answer: answerBotQuestion, lanes: botLanes, startNow: (hostId, routineId) => computers.start(hostId, routineId), fetchImpl: deps.slack?.fetchImpl ?? deps.fetchImpl, apiBase: deps.slack?.apiBase });
+  const slack = new SlackApps({ askers, control, keys: routineKeys, master: config.masterKey, origin: config.origin, attachments, amb: ambDoors, answer: answerBotQuestion, lanes: botLanes, earlier, startNow: (hostId, routineId) => computers.start(hostId, routineId), fetchImpl: deps.slack?.fetchImpl ?? deps.fetchImpl, apiBase: deps.slack?.apiBase });
   folders.slack = slack;
   reach.add(slack.ambChannel());
   routines.slackToken = (owner, id) => slack.botToken(owner, id);
@@ -604,6 +616,7 @@ export function createApp(deps: AppDeps) {
         askers,
         amb: ambDoors,
         lanes: botLanes,
+        earlier,
         answer: answerBotQuestion,
         fetchImpl: deps.teamsApps?.fetchImpl ?? deps.fetchImpl,
         login: deps.teamsApps?.login,
@@ -613,8 +626,19 @@ export function createApp(deps: AppDeps) {
       })
     : undefined;
   folders.teams = teamsApps;
-  if (teamsApps) reach.add(teamsApps.ambChannel());
-  routines.teamsFor = teamsApps ? (owner, id) => teamsApps.forRun(owner, id) : undefined;
+  botReach.answering.push((owner, id, runId) => slack.answering(owner, id, runId));
+  if (teamsApps) {
+    reach.add(teamsApps.ambChannel());
+    botReach.add(teamsApps.botDoor());
+    botReach.answering.push((owner, id, runId) => teamsApps.answering(owner, id, runId));
+    bots.onAnswered = (owner, id, questionId, answer, by) => teamsApps.answered(owner, id, questionId, answer, by);
+  }
+  routines.teamsFor = teamsApps
+    ? async (owner, id) => {
+        const told = await teamsApps.forRun(owner, id);
+        return told && (await botReach.writesIn(owner, id, "teams")) ? { ...told, writes: true } : told;
+      }
+    : undefined;
   // A bot's words go to the Slack and Teams threads its run took (each knows its own).
   routines.onBotSaid = (owner, id, text, final, runId) => {
     slack.said(owner, id, text, final, { id: runId });
@@ -676,7 +700,10 @@ export function createApp(deps: AppDeps) {
   app.use(linqHookRouter(() => folders.imessage));
   app.use(mcpSignInRouter(() => folders.mcp));
   // Ambient's own Microsoft 365 server, for the Outlook connection (only where its app is set up).
-  if (config.microsoftServices || deps.microsoftMcp) app.use(microsoftMcpRouter({ origin: config.origin, ...deps.microsoftMcp }));
+  if (config.microsoftServices || deps.microsoftMcp) {
+    app.use(microsoftMcpRouter({ origin: config.origin, ...deps.microsoftMcp }));
+    app.use(microsoftTeamsMcpRouter({ origin: config.origin, ...deps.microsoftMcp }));
+  }
   app.use(mcpRelayRouter({ connections: () => folders.mcp, control, ambUid: (token) => computers.uidOfToken(token), confirmations: new McpConfirmations({ bots }), version: VERSION }));
   app.use(ambientHostRouter({ routines, directory, computers, backups: sessionBackups }));
   app.use(internalRouter({ secret: config.serviceSecret, upkeep, relay: (host, req, ms) => computers.relay(host, req, ms) }));

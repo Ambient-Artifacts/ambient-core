@@ -118,14 +118,16 @@ describe("a message to a bot", () => {
   function gateway(o: { enabled?: boolean; session?: { session: string; seen: number } } = {}) {
     const woken: Record<string, unknown>[] = [];
     const started: string[] = [];
+    const kept: string[] = [];
     const d = {
       keys: { seal: async (_o: unknown, _p: string, plain: string) => ({ iv: "iv", ciphertext: plain }) },
       control: { m: async (_fn: unknown, args: Record<string, unknown>) => (woken.push(args), { ok: true, enabled: o.enabled ?? true, hostId: "h1" }) },
+      earlier: { save: async (_o: unknown, _id: string, text: string) => `k${kept.push(text)}` },
       lanes: { get: async () => o.session ?? null },
       startNow: (host: string, id: string) => void started.push(`${host}:${id}`),
     } as unknown as BotWakeDeps;
-    const body = () => JSON.parse(String(woken[0]!.ct)) as { t: string; l?: string; p?: unknown };
-    return { d, woken, started, body };
+    const body = () => JSON.parse(String(woken[0]!.ct)) as { t: string; l?: string; p?: unknown; e?: string; n?: string };
+    return { d, woken, started, body, kept };
   }
   function botPort(messages: typeof thread | null = thread) {
     const log: string[] = [];
@@ -146,7 +148,8 @@ describe("a message to a bot", () => {
     const { p, log } = botPort();
     await messageBot(g.d, team, "bot1", p, { who: "Lena (your owner)", where: "in #general", text: "what broke?", offered: [], lane: "fake:c1:t1" });
     expect(log).toEqual(["remember", "seen", "place the export is broken"]);
-    expect(g.body()).toEqual({ t: expect.stringMatching(/^Lena \(your owner\) wrote to you on Fakechat \(in #general\): what broke\?\n\nThe thread so far \(oldest first\):\n- Max: the export is broken\n\n\(Your answer goes back to that Fakechat thread on its own\. /), l: "fake:c1:t1", p: { label: "#general › the export is broken", url: "https://chat.example/t1" } });
+    expect(g.body()).toEqual({ t: "Lena (your owner) wrote to you on Fakechat (in #general): what broke?", e: "k1", n: expect.stringMatching(/^\(Your answer goes back to that Fakechat thread on its own\. /), l: "fake:c1:t1", p: { label: "#general › the export is broken", url: "https://chat.example/t1" } });
+    expect(g.kept).toEqual(["\n\nThe thread so far (oldest first):\n- Max: the export is broken"]);
     expect(g.woken[0]).toMatchObject({ id: "bot1", authorName: "Fake", run: true });
     expect(g.started).toEqual(["h1:bot1"]);
   });
@@ -155,14 +158,16 @@ describe("a message to a bot", () => {
     const g = gateway({ session: { session: "s1", seen: 5 } });
     const { p } = botPort([{ who: "Max", text: "old", at: 1 }, { who: "you", text: "mine", at: 6 }, { who: "Sonja", text: "new", at: 7 }]);
     await messageBot(g.d, team, "bot1", p, { who: "Lena", where: "in #general", text: "and?", offered: [], lane: "fake:c1:t1" });
-    expect(g.body().t).toContain("and?\n\nSaid in the thread since you last answered:\n- Sonja: new\n\n(");
+    expect(g.body().t).toBe("Lena wrote to you on Fakechat (in #general): and?");
+    expect(g.kept).toEqual(["\n\nSaid in the thread since you last answered:\n- Sonja: new"]);
   });
 
   it("at the top of a channel: the last messages after the question, and the card still says what was asked", async () => {
     const g = gateway();
     const { p, log } = botPort(null);
     await messageBot(g.d, team, "bot1", { ...p, readChannel: async () => ({ messages: thread }) }, { who: "Lena", where: "in #general", text: "what do we do about these?", offered: [], lane: "fake:c1:t2" });
-    expect(g.body().t).toMatch(/^Lena wrote to you on Fakechat \(in #general\): what do we do about these\?\n\nLast said in this channel before that [^\n]+\n- 1970-01-01 00:00 Max: the export is broken\n\n\(Your answer/);
+    expect(g.body().t).toBe("Lena wrote to you on Fakechat (in #general): what do we do about these?");
+    expect(g.kept[0]).toMatch(/^\n\nLast said in this channel before that [^\n]+\n- 1970-01-01 00:00 Max: the export is broken$/);
     expect(log.at(-1)).toBe("place what do we do about these?");
   });
 
@@ -172,6 +177,8 @@ describe("a message to a bot", () => {
     await messageBot(g.d, team, "bot1", p, { who: "Lena", where: "in a direct message", text: "status?", offered: [] });
     expect(log).toEqual(["remember", "seen"]);
     expect(g.body().l).toBeUndefined();
+    expect(g.body().e).toBeUndefined();
+    expect(g.kept).toEqual([]);
     expect(g.body().p).toBeUndefined();
   });
 
@@ -190,7 +197,7 @@ describe("a message to a bot", () => {
     expect(log).toEqual([]);
     expect(g.woken).toEqual([]);
     await messageBot(g.d, team, "bot1", p, { who: "Lena", where: "in a direct message", text: "", offered: [] });
-    expect(g.body().t).toMatch(/^Lena wrote to you on Fakechat \(in a direct message\): \n\n/);
+    expect(g.body().t).toBe("Lena wrote to you on Fakechat (in a direct message): ");
   });
 });
 

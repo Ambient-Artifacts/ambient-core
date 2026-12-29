@@ -35,6 +35,8 @@ let catalogStatus = 201;
 /** Azure says the new app registration isn't there yet, this many times. */
 let armNotYet = 1;
 let published: Map<string, Buffer> | null = null;
+/** A chat its app was taken out of. */
+let gone = "";
 let sent: { conv: string; body: Record<string, unknown> }[] = [];
 let updated: { conv: string; id: string; body: Record<string, unknown> }[] = [];
 
@@ -156,6 +158,7 @@ const microsoft: typeof fetch = async (input, init) => {
       updated.push({ conv, id: decodeURIComponent(url.pathname.split("/")[6]!), body: b });
       return json(200, { id: "updated" });
     }
+    if (gone && conv === gone) return json(403, { error: { code: "BotNotInConversationRoster" } });
     if (b.type === "message") sent.push({ conv, body: b });
     return json(201, { id: `msg-${sent.length}` });
   }
@@ -311,17 +314,21 @@ describe("a bot's own Teams app", () => {
     expect((await call("GET", `/v1/app/routines/${bot}/teams`)).json).toMatchObject({ tenant: true, app: { ready: true, installed: true, installer: "Lena Vogel" } });
   });
 
-  it("with only picked people, tells anyone else who it listens to, once per chat", async () => {
-    expect((await call("PUT", `/v1/app/routines/${bot}/askers`, { mode: "selected", people: [] })).json).toMatchObject({ mode: "selected", people: [], owners: [{ via: "teams", name: "Lena Vogel" }] });
+  it("a person's own bot takes instructions from them only, and tells anyone else whose it is, once per chat", async () => {
+    const page = (await call("GET", `/v1/app/routines/${bot}/askers`)).json;
+    expect(page).toMatchObject({ mode: "selected", people: [], personal: true, owners: [{ via: "teams", name: "Lena Vogel" }], candidates: [] });
+    // It can't be opened to others; "only me" from an app that still offers the choice is fine.
+    expect(await call("PUT", `/v1/app/routines/${bot}/askers`, { mode: "everyone" })).toMatchObject({ status: 400, json: { error: "personal_bot" } });
+    expect((await call("PUT", `/v1/app/routines/${bot}/askers`, { mode: "selected", people: [{ via: "teams", id: STRANGER, name: "Max" }] })).status).toBe(400);
+    expect((await call("PUT", `/v1/app/routines/${bot}/askers`, { mode: "selected", people: [] })).status).toBe(200);
     sent = [];
     const other = { from: { id: "29:x", name: "Max", aadObjectId: STRANGER }, conversation: { id: "a:dm-max", conversationType: "personal", tenantId: TENANT } };
     await send(activity({ ...other, text: "do my taxes" }));
     await send(activity({ ...other, text: "please" }));
     expect(sent).toHaveLength(1);
-    expect(String(sent[0]!.body.text)).toBe("I only take instructions from Lena Vogel for now. My owner can change who can ask me in Ambient.");
-    // Max wrote: he's offered in the picker.
-    const page = (await call("GET", `/v1/app/routines/${bot}/askers`)).json as { candidates: { via: string; id: string; name: string }[] };
-    expect(page.candidates).toContainEqual({ via: "teams", id: STRANGER, name: "Max" });
+    expect(String(sent[0]!.body.text)).toBe("I'm a personal bot: I only take instructions from Lena Vogel.");
+    const thread = (await call("GET", `/v1/app/routines/${bot}/thread`)).json.messages as { text: string }[];
+    expect(thread.some((m) => m.text.includes("do my taxes"))).toBe(false);
   });
 
   it("takes an @mention in a channel from its owner: a run starts, the answer goes back to that thread", async () => {
@@ -366,12 +373,15 @@ describe("a bot's own Teams app", () => {
       channelData: { tenant: { id: TENANT }, team: { id: "19:team@thread.tacv2", name: "Engineering" }, channel: { id: "19:chan@thread.tacv2", name: "anomalies" } },
     }));
     const thread = (await call("GET", `/v1/app/routines/${bot}/thread`)).json.messages as { author: string | null; text: string }[];
-    expect(thread.filter((m) => m.author === "Teams").at(-1)!.text).toMatchInlineSnapshot(`
+    expect(thread.filter((m) => m.author === "Teams").at(-1)!.text).toMatchInlineSnapshot(`"Lena Vogel (your owner) wrote to you on Microsoft Teams (in Engineering › anomalies): is the export ok? log (https://x.dev/e)"`);
+    const start = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string }; resume: { message: string } };
+    expect(start.resume.message.replace(/It's now [^,]+, \d\d:\d\d in /, "It's now <time> in ")).toMatchInlineSnapshot(`
       "Lena Vogel (your owner) wrote to you on Microsoft Teams (in Engineering › anomalies): is the export ok? log (https://x.dev/e)
 
-      (Your answer goes back to that Teams thread on its own. Write like a colleague in chat: short, a few lines at most, one message. No headings, no apologies or explanations of your setup unless asked; ask one question if you need something.)"
+      (Your answer goes back to that Teams thread on its own. Write like a colleague in chat: short, a few lines at most, one message. No headings, no apologies or explanations of your setup unless asked; ask one question if you need something.)
+
+      It's now <time> in Europe/Vienna, where your wake-ups' times are. You have no wake-ups booked."
     `);
-    const start = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string } };
     await hostCall(host, "POST", `/v1/host/runs/${start.run.id}`, { status: "succeeded", summary: "**No**: it [failed](https://x.dev/run/7) at 03:10.\n\n- retry at 04:00" });
     await s.folders.teams!.idle();
     expect({ sent, updated }).toMatchInlineSnapshot(`
@@ -822,7 +832,12 @@ describe("a bot's own Teams app", () => {
           "label": "Engineering › anomalies › Weihnachtsgeschenke: please check the list",
           "url": "https://teams.microsoft.com/l/message/19%3Achan%40thread.tacv2/root-9?tenantId=aaaaaaaa-0000-0000-0000-000000000001&groupId=group-1&parentMessageId=root-9",
         },
-        "text": "Lena Vogel (your owner) wrote to you on Microsoft Teams (in Engineering › anomalies): and now?
+        "text": "Lena Vogel (your owner) wrote to you on Microsoft Teams (in Engineering › anomalies): and now?",
+      }
+    `);
+    const drain = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string }; resume: { message: string } };
+    expect(drain.resume.message.replace(/It's now [^,]+, \d\d:\d\d in /, "It's now <time> in ")).toMatchInlineSnapshot(`
+      "Lena Vogel (your owner) wrote to you on Microsoft Teams (in Engineering › anomalies): and now?
 
       The thread so far (oldest first):
       - Klaus Example: Weihnachtsgeschenke: please check the list
@@ -830,10 +845,10 @@ describe("a bot's own Teams app", () => {
       - Sonja Example: the total is 35, the list has 60
       - Lena Vogel: which is right?
 
-      (Your answer goes back to that Teams thread on its own. Write like a colleague in chat: short, a few lines at most, one message. No headings, no apologies or explanations of your setup unless asked; ask one question if you need something.)",
-      }
+      (Your answer goes back to that Teams thread on its own. Write like a colleague in chat: short, a few lines at most, one message. No headings, no apologies or explanations of your setup unless asked; ask one question if you need something.)
+
+      It's now <time> in Europe/Vienna, where your wake-ups' times are. You have no wake-ups booked."
     `);
-    const drain = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string } };
     await hostCall(host, "POST", `/v1/host/runs/${drain.run.id}`, { status: "succeeded", summary: "" });
     await s.folders.teams!.idle();
   });
@@ -868,12 +883,17 @@ describe("a bot's own Teams app", () => {
       {
         "lane": null,
         "place": null,
-        "text": "Lena Vogel (your owner) wrote to you on Microsoft Teams (in a direct message): status?
-
-      (Your answer goes back to that Teams thread on its own. Write like a colleague in chat: short, a few lines at most, one message. No headings, no apologies or explanations of your setup unless asked; ask one question if you need something.)",
+        "text": "Lena Vogel (your owner) wrote to you on Microsoft Teams (in a direct message): status?",
       }
     `);
-    const drain = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string } };
+    const drain = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string }; resume: { message: string } };
+    expect(drain.resume.message.replace(/It's now [^,]+, \d\d:\d\d in /, "It's now <time> in ")).toMatchInlineSnapshot(`
+      "Lena Vogel (your owner) wrote to you on Microsoft Teams (in a direct message): status?
+
+      (Your answer goes back to that Teams thread on its own. Write like a colleague in chat: short, a few lines at most, one message. No headings, no apologies or explanations of your setup unless asked; ask one question if you need something.)
+
+      It's now <time> in Europe/Vienna, where your wake-ups' times are. You have no wake-ups booked."
+    `);
     await hostCall(host, "POST", `/v1/host/runs/${drain.run.id}`, { status: "succeeded", summary: "" });
     await s.folders.teams!.idle();
   });
@@ -922,6 +942,10 @@ describe("a bot's own Teams app", () => {
     await send(activity({ text: "why?", conversation: { id: `19:chan@thread.tacv2;messageid=${postId}`, conversationType: "channel", tenantId: TENANT }, channelData: { tenant: { id: TENANT }, channel: { id: "19:chan@thread.tacv2" } } }));
     const thread = (await call("GET", `/v1/app/routines/${bot}/thread`)).json.messages as { author: string | null; text: string }[];
     expect(thread.filter((m) => m.author === "Teams").at(-1)!.text).toContain("(in the thread under your post in anomalies): why?");
+    // Answered, so the next one's run starts with its own message.
+    const drain = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string } };
+    await hostCall(host, "POST", `/v1/host/runs/${drain.run.id}`, { status: "succeeded", summary: "" });
+    await s.folders.teams!.idle();
     // Only the app: no channel.
     const none = await call("PUT", `/v1/app/routines/${bot}/teams/news`, { channel: null });
     expect(none.json).toMatchObject({ news: { channel: null } });
@@ -933,12 +957,12 @@ describe("a bot's own Teams app", () => {
 
   it("reads the channel thread it's tagged in, by name, its own messages as \"you\"", async () => {
     await send(activity({ id: "now", text: "<at>Chatty</at> which is right?", conversation: { id: "19:chan@thread.tacv2;messageid=root-9", conversationType: "channel", tenantId: TENANT }, entities: [{ type: "mention", mentioned: { id: `28:${BOT_APP}` } }], channelData: { tenant: { id: TENANT }, team: { id: "19:team@thread.tacv2", name: "Engineering", aadGroupId: "group-1" }, channel: { id: "19:chan@thread.tacv2", name: "anomalies" } } }));
-    const thread = (await call("GET", `/v1/app/routines/${bot}/thread`)).json.messages as { author: string | null; text: string }[];
-    const last = thread.filter((m) => m.author === "Teams").at(-1)!.text;
-    expect(last).toContain("(in Engineering › anomalies): which is right?");
+    // Its thread in Ambient shows what was asked; what was said before it is for its run only.
+    expect(await lastMessage()).toMatch(/\(in Engineering › anomalies\): which is right\?$/);
+    const drain = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string }; resume: { message: string } };
+    const last = drain.resume.message;
     expect(last).toContain("The thread so far (oldest first):\n- Klaus Example: Weihnachtsgeschenke: please check the list\n- you: I counted 96 rows.\n- Sonja Example: the total is 35, the list has 60");
     expect(last).not.toContain("which is right?\n\n- ");
-    const drain = (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string } };
     await hostCall(host, "POST", `/v1/host/runs/${drain.run.id}`, { status: "succeeded", summary: "" });
     await s.folders.teams!.idle();
   });
@@ -946,7 +970,7 @@ describe("a bot's own Teams app", () => {
   const inChannel = (id: string, said: string, channel: string, over: Record<string, unknown> = {}) =>
     activity({ id, text: `<at>Chatty</at> ${said}`, timestamp: "2026-11-24T09:00:00Z", conversation: { id: `19:${channel}@thread.tacv2`, conversationType: "channel", tenantId: TENANT }, entities: [{ type: "mention", mentioned: { id: `28:${BOT_APP}` } }], channelData: { tenant: { id: TENANT }, team: { id: "19:team@thread.tacv2", name: "Engineering", ...over }, channel: { id: `19:${channel}@thread.tacv2`, name: channel } } });
   const lastMessage = async () => ((await call("GET", `/v1/app/routines/${bot}/thread`)).json.messages as { author: string | null; text: string }[]).filter((m) => m.author === "Teams").at(-1)!.text;
-  const startRun = async () => (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string }; runToken: string };
+  const startRun = async () => (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string }; runToken: string; resume: { message: string } };
   const endRun = async (id: string) => {
     await hostCall(host, "POST", `/v1/host/runs/${id}`, { status: "succeeded", summary: "" });
     await s.folders.teams!.idle();
@@ -955,13 +979,14 @@ describe("a bot's own Teams app", () => {
   it("tagged at the top of a channel, gets its last messages (cards too), and reads further back with read_channel", async () => {
     // Teams doesn't always say the team's Entra group with a message: then it's asked for.
     await send(inChannel("top-ops", "what do we do about these alerts?", "ops"));
-    const message = await lastMessage();
+    expect(await lastMessage()).toMatch(/\(in Engineering › ops\): what do we do about these alerts\?$/);
+    const start = await startRun();
+    const message = start.resume.message;
     expect(message).toContain("(in Engineering › ops): what do we do about these alerts?\n\nLast said in this channel before that");
     expect(message).toContain("- 2026-11-24 08:00 Acme Alerts (app): 🔴 Disk full\n  Host: db-1");
     expect(message).not.toContain("Open");
     expect(message).not.toContain("systemEventMessage");
 
-    const start = await startRun();
     const mcp = await mcpClient(`${s.origin}/mcp`, start.runToken);
     const read = async (args: Record<string, unknown> = {}) => (await mcp.callTool({ name: "read_channel", arguments: args })) as { isError?: boolean };
     // Today: the old report too, because someone answered it today; its thread opens by id.
@@ -991,8 +1016,9 @@ describe("a bot's own Teams app", () => {
 
   it("a channel Teams won't let it read: it's told, with what to do about it", async () => {
     await send(inChannel("top-closed", "and these?", "closed", { aadGroupId: "group-1" }));
-    expect(await lastMessage()).toContain("in the channel couldn't be read: Teams hasn't allowed you to read this team's messages: an owner of the team removes your app");
-    await endRun((await startRun()).run.id);
+    const start = await startRun();
+    expect(start.resume.message).toContain("in the channel couldn't be read: Teams hasn't allowed you to read this team's messages: an owner of the team removes your app");
+    await endRun(start.run.id);
   });
 
   it("gets its face as a new version of its app, and only at Teams' size", async () => {
@@ -1023,8 +1049,9 @@ describe("a bot's own Teams app", () => {
     expect(seen.slice(again).filter((c) => c.method === "PATCH")).toHaveLength(0);
   });
 
-  it("everyone in the company can ask it by default; a guest only once picked", async () => {
-    await call("PUT", `/v1/app/routines/${bot}/askers`, { mode: "everyone" });
+  it("a team's bot: everyone in the company can ask it by default; a guest only once picked", async () => {
+    // The choice as a team's bot has it (askers.test.ts), on this bot's app.
+    const choice = vi.spyOn(s.folders.askers!, "get").mockResolvedValue({ mode: "everyone", people: [] });
     const fromTeams = async () => ((await call("GET", `/v1/app/routines/${bot}/thread`)).json.messages as { author: string | null; text: string }[]).filter((m) => m.author === "Teams").length;
     const before = await fromTeams();
     sent = [];
@@ -1033,10 +1060,191 @@ describe("a bot's own Teams app", () => {
     const guest = { from: { id: "29:guest", name: "Gus", aadObjectId: "guest-oid" }, conversation: { id: "a:dm-gus", conversationType: "personal", tenantId: TENANT } };
     await send(activity({ ...guest, text: "hi" }));
     expect(await fromTeams()).toBe(before + 1);
-    expect(String(sent.at(-1)!.body.text)).toContain("I only take instructions from Lena Vogel");
-    await call("PUT", `/v1/app/routines/${bot}/askers`, { mode: "everyone", people: [{ via: "teams", id: "guest-oid", name: "Gus" }] });
+    expect(String(sent.at(-1)!.body.text)).toContain("only take instructions from Lena Vogel");
+    choice.mockResolvedValue({ mode: "everyone", people: [{ via: "teams", id: "guest-oid", name: "Gus" }] });
     await send(activity({ ...guest, text: "now?" }));
     expect(await fromTeams()).toBe(before + 2);
+    choice.mockRestore();
+  });
+
+  // Where a person's own bot writes to them first (docs/bots.md, "Where a bot writes to you").
+  describe("writes to its owner first in Teams, once they chose it", () => {
+    const pushes: { url?: string; title: string }[] = [];
+    const reach = () => s.folders.botReach! as unknown as { appSeen: Map<string, number>; last: Map<string, Promise<unknown>> };
+    /** Its thread isn't open in the app (these tests read it now and then). */
+    const appClosed = () => reach().appSeen.clear();
+    const begin = async () => (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string }; runToken: string };
+    const end = async (run: string, summary: string, status = "succeeded") => {
+      expect((await hostCall(host, "POST", `/v1/host/runs/${run}`, { status, summary })).status).toBe(204);
+      await quiet();
+    };
+    /** What goes out after an answer to the runner isn't waited for: give it a moment. */
+    const quiet = async () => {
+      await new Promise((r) => setTimeout(r, 150));
+      await s.folders.teams!.idle();
+      await Promise.all(reach().last.values());
+    };
+    const said = () => sent.map((m) => ({ conv: m.conv, text: m.body.text }));
+    const cards = () => sent.filter((m) => m.body.attachments).map((m) => ({ conv: m.conv, card: JSON.stringify(m.body.attachments) }));
+    let real: unknown;
+
+    beforeAll(async () => {
+      // Whatever the tests before left waiting is answered first.
+      await end((await begin()).run.id, "Done.");
+      real = s.notifier;
+      const spy = async (_uid: string, m: { url?: string; title: string }) => void pushes.push(m);
+      if (s.notifier) vi.spyOn(s.notifier, "notify").mockImplementation(spy as never);
+    });
+    afterAll(() => void vi.restoreAllMocks());
+
+    it("is the app until then: a run of its own says nothing in Teams", async () => {
+      expect(real, "the tests' gateway sends pushes").toBeTruthy();
+      appClosed();
+      expect((await call("GET", `/v1/app/routines/${bot}/reach`)).json).toEqual({ reach: "app", channels: [{ kind: "teams", to: "Lena Vogel" }], personal: true });
+      sent = [];
+      const r = await begin();
+      expect(JSON.stringify(r)).not.toContain("as a direct message from you in Teams");
+      await end(r.run.id, "Morning: two invoices came in.");
+      expect(sent).toEqual([]);
+    });
+
+    it("a result of its own goes to the direct chat, said once, and the bot is told so", async () => {
+      expect(await call("PUT", `/v1/app/routines/${bot}/reach`, { reach: "slack" })).toMatchObject({ status: 400 });
+      expect((await call("PUT", `/v1/app/routines/${bot}/reach`, { reach: "teams" })).json).toMatchObject({ reach: "teams" });
+      appClosed();
+      sent = [];
+      pushes.length = 0;
+      const r = await begin();
+      expect(JSON.stringify(r)).toContain("as a direct message from you in Teams");
+      // Said while it works, then again as its result.
+      expect((await hostCall(r.runToken, "POST", "/v1/bot/reply", { text: "Tuesday: **three** invoices came in." })).status).toBeLessThan(300);
+      await quiet();
+      await end(r.run.id, "Tuesday: **three** invoices came in.");
+      expect(said()).toEqual([{ conv: "a:dm-lena", text: "Tuesday: **three** invoices came in." }]);
+      expect(pushes).toEqual([]);
+      const thread = (await call("GET", `/v1/app/routines/${bot}/thread`)).json.messages as { text: string }[];
+      expect(thread.some((m) => m.text.includes("three"))).toBe(true);
+    });
+
+    it("an answer goes back where it was asked, and only there", async () => {
+      // In the app.
+      appClosed();
+      sent = [];
+      await call("POST", `/v1/app/routines/${bot}/thread`, { text: "how many this month?" });
+      await end((await begin()).run.id, "Eleven this month.");
+      expect(sent).toEqual([]);
+      // In Teams: once, not again as news.
+      await send(activity({ text: "and last month?" }));
+      await end((await begin()).run.id, "Nine last month.");
+      expect(said()).toEqual([{ conv: "a:dm-lena", text: "Nine last month." }]);
+      // In a channel: there, and not in the direct chat too.
+      sent = [];
+      await send(activity({ id: "root-77", text: "<at>Chatty</at> and this year?", conversation: { id: "19:chan@thread.tacv2", conversationType: "channel", tenantId: TENANT }, entities: [{ type: "mention", mentioned: { id: `28:${BOT_APP}` } }], channelData: { tenant: { id: TENANT }, team: { id: "19:team@thread.tacv2", name: "Engineering" }, channel: { id: "19:chan@thread.tacv2", name: "anomalies" } } }));
+      await end((await begin()).run.id, "Ninety this year.");
+      expect(said()).toEqual([{ conv: "19:chan@thread.tacv2;messageid=root-77", text: "Ninety this year." }]);
+    });
+
+    it("a question of its own is a card there, without a push; answered in the app, the card says so", async () => {
+      appClosed();
+      sent = [];
+      updated = [];
+      pushes.length = 0;
+      const r = await begin();
+      const q = String((await hostCall(r.runToken, "POST", "/v1/bot/ask", { question: "Pay the invoice today?", choices: ["Yes", "Tomorrow"], details: `From the printer. ${"x".repeat(1_600)}` })).json.id);
+      await vi.waitFor(() => expect(cards()).toHaveLength(1), { timeout: 5_000 });
+      await quiet();
+      expect(cards()[0]!.conv).toBe("a:dm-lena");
+      expect(cards()[0]!.card).toContain("Pay the invoice today?");
+      expect(cards()[0]!.card).toContain("the rest is in my thread in Ambient");
+      expect(pushes).toEqual([]);
+      const cardId = `msg-${sent.length}`;
+      expect((await call("POST", `/v1/app/routines/${bot}/thread`, { text: "Tomorrow", question: q })).status).toBe(200);
+      await quiet();
+      expect(updated).toHaveLength(1);
+      expect(updated[0]).toMatchObject({ conv: "a:dm-lena", id: cardId });
+      expect(JSON.stringify(updated[0]!.body)).toContain("✓ Tomorrow");
+      // Its result after an answer is still its own work.
+      appClosed();
+      sent = [];
+      await end(r.run.id, "Planned for tomorrow.");
+      expect(said()).toEqual([{ conv: "a:dm-lena", text: "Planned for tomorrow." }]);
+    });
+
+    it("a click there answers it; a run asked there asks once", async () => {
+      appClosed();
+      sent = [];
+      updated = [];
+      await send(activity({ text: "anything to approve?" }));
+      const r = await begin();
+      const q = String((await hostCall(r.runToken, "POST", "/v1/bot/ask", { question: "Send the reminder?", choices: ["Yes", "No"] })).json.id);
+      await vi.waitFor(() => expect(cards().length).toBeGreaterThan(0), { timeout: 5_000 });
+      // Brought to its owner after Ambient looked at it: the card is there already, so not again.
+      await vi.waitFor(async () => expect(JSON.stringify((await call("GET", "/v1/app/ambient/chat?seen=0")).json)).toContain("Send the reminder?"), { timeout: 5_000 });
+      await quiet();
+      expect(cards()).toHaveLength(1);
+      await send(activity({ value: { ambient: "answer", q, o: "Yes" }, replyToId: `msg-${sent.length}` }));
+      expect((await hostCall(r.runToken, "GET", `/v1/bot/questions/${q}`)).json).toEqual({ answer: "Yes", author: "Lena Vogel" });
+      await quiet();
+      expect(updated).toHaveLength(1);
+      sent = [];
+      await end(r.run.id, "Reminder sent.");
+      expect(said()).toEqual([{ conv: "a:dm-lena", text: "Reminder sent." }]);
+    });
+
+    it("a run that failed is said there instead of a push", async () => {
+      appClosed();
+      sent = [];
+      pushes.length = 0;
+      await end((await begin()).run.id, "The mail server didn't answer.", "failed");
+      expect(said()).toEqual([{ conv: "a:dm-lena", text: "A run of mine failed:\n\nThe mail server didn't answer." }]);
+      expect(pushes).toEqual([]);
+    });
+
+    it("its thread open in the app: a push, and Teams stays quiet", async () => {
+      appClosed();
+      await call("GET", `/v1/app/routines/${bot}/thread?seen=0`);
+      expect(reach().appSeen.size).toBe(0);
+      await call("GET", `/v1/app/routines/${bot}/thread`);
+      sent = [];
+      pushes.length = 0;
+      await end((await begin()).run.id, "Friday: all paid.");
+      expect(sent).toEqual([]);
+      expect(pushes).toEqual([expect.objectContaining({ title: "Chatty", url: `ambient://routine/${bot}?thread=1` })]);
+    });
+
+    it("Teams refuses (its app was taken out of the chat): a push, and the app again until they write there", async () => {
+      appClosed();
+      sent = [];
+      pushes.length = 0;
+      gone = "a:dm-lena";
+      await end((await begin()).run.id, "Saturday: nothing owed.");
+      expect(sent).toEqual([]);
+      expect(pushes).toHaveLength(1);
+      gone = "";
+      expect((await call("GET", `/v1/app/routines/${bot}/reach`)).json).toEqual({ reach: "app", channels: [], personal: true });
+      expect(await call("PUT", `/v1/app/routines/${bot}/reach`, { reach: "teams" })).toMatchObject({ status: 400, json: { error: "not_connected" } });
+      // Someone else's chat with it is never the one it writes in.
+      await send(activity({ from: { id: "29:x", name: "Max", aadObjectId: STRANGER }, conversation: { id: "a:dm-max", conversationType: "personal", tenantId: TENANT }, text: "hello" }));
+      expect((await call("GET", `/v1/app/routines/${bot}/reach`)).json).toMatchObject({ channels: [] });
+      await send(activity({ text: "back again" }));
+      await end((await begin()).run.id, "Welcome back.");
+      expect((await call("GET", `/v1/app/routines/${bot}/reach`)).json).toMatchObject({ reach: "teams", channels: [{ kind: "teams", to: "Lena Vogel" }] });
+    });
+
+    it("is chosen from the person's AI too, and only for a bot of their own", async () => {
+      const pat = String((await call("POST", "/v1/app/pats", { label: "Claude 3" })).json.token);
+      const mcp = await mcpClient(`${s.origin}/mcp`, pat);
+      expect(text(await mcp.callTool({ name: "where_bot_writes", arguments: { bot } }))).toContain("writes first in Microsoft Teams, to Lena Vogel");
+      expect(text(await mcp.callTool({ name: "where_bot_writes", arguments: { bot, reach: "app" } }))).toContain("writes first in the Ambient app.");
+      await mcp.close();
+      appClosed();
+      sent = [];
+      await end((await begin()).run.id, "Sunday: quiet.");
+      expect(sent).toEqual([]);
+      const team = { kind: "team" as const, teamId: s.teamId };
+      expect(await s.folders.botReach!.view(team, bot)).toEqual({ reach: "app", channels: [], personal: false });
+      await expect(s.folders.botReach!.set(team, { id: bot, name: "Chatty" }, "teams")).rejects.toMatchObject({ code: "team_bot" });
+    });
   });
 
   it("is offered to Ambient's chat and bots as tools", async () => {

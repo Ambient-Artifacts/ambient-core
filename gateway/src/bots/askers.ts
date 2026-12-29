@@ -1,6 +1,7 @@
 // Who can ask a bot to do something in Slack and Teams (docs/bots.md, "Who can ask it").
 //
-// A bot's owner chooses: everyone in the workspace (the default), or only the people they pick.
+// A person's own bot is personal: only they can ask it, and there's nothing to choose. A team's bot
+// takes instructions from everyone in the workspace (the default) or only the people its owners pick.
 // Whoever added the bot to Slack or Teams can always ask it. "Everyone" means the company's own
 // people: Slack guests and people from other companies in a shared channel, and Teams users of
 // another tenant, are left out unless they're picked. A bot's runs hold its owner's secrets, so
@@ -11,6 +12,7 @@
 // (Slack's members come from Slack itself).
 import { api, type Control } from "../control.ts";
 import type { Owner, RoutineKeys } from "../routines/keys.ts";
+import { RoutineError } from "../routines/service.ts";
 
 const ASKERS = "bot:askers";
 /** At most this many people picked, and this many remembered from writing to it. */
@@ -58,6 +60,8 @@ export class BotAskers {
   }
 
   async get(owner: Owner, routineId: string): Promise<AskersRecord> {
+    // Whatever was chosen before bots were personal (2026-12-28) doesn't open one now.
+    if (owner.kind === "user") return { mode: "selected", people: [] };
     const r = (await this.d.control.q(api.records.get, { ...ownerArgs(owner), kind: ASKERS, key: routineId })) as { iv: string; ct: string; deleted: boolean } | null;
     const empty: AskersRecord = { mode: "everyone", people: [] };
     if (!r || r.deleted) return empty;
@@ -102,6 +106,10 @@ export class BotAskers {
 
   /** The owner's choice: everyone, or only these people (the list is kept when switching back, for next time). */
   async set(owner: Owner, routineId: string, mode: AskersMode, people?: Asker[]): Promise<AskersView> {
+    if (owner.kind === "user") {
+      if (mode === "everyone" || people?.length) throw new RoutineError("personal_bot", "That's a personal bot: only its owner can ask it. For a bot colleagues can ask too, make a team's bot.", 400);
+      return { mode: "selected", people: [] };
+    }
     const clean = people?.map((p) => ({ via: p.via, id: p.id.trim(), name: p.name.trim().slice(0, 100) || "Someone" })).filter((p, i, all) => p.id && all.findIndex((q) => q.via === p.via && q.id === p.id) === i).slice(0, PEOPLE_MAX);
     return this.view(await this.change(owner, routineId, (r) => ({ ...r, mode, people: clean ?? r.people })));
   }
@@ -118,6 +126,7 @@ export class BotAskers {
 
   /** Someone wrote to it: remembered, so the app can offer them in the picker. */
   async saw(owner: Owner, routineId: string, who: Asker): Promise<void> {
+    if (owner.kind === "user") return;
     await this.change(owner, routineId, (r) => {
       const known = r.seen?.find((s) => s.via === who.via && s.id === who.id);
       // Written lately and the name hasn't changed: nothing to write.
@@ -129,7 +138,8 @@ export class BotAskers {
 }
 
 /** Words for a refusal: who can ask it instead. */
-export function onlyLine(r: AskersRecord, via: Via, installer: string): string {
+export function onlyLine(owner: Owner, r: AskersRecord, via: Via, installer: string): string {
+  if (owner.kind === "user") return `I'm a personal bot: I only take instructions from ${installer}.`;
   const others = r.people.filter((p) => p.via === via).map((p) => (via === "slack" ? `<@${p.id}>` : p.name));
   const all = [installer, ...others.filter((o) => o !== installer)];
   const list = all.length <= 1 ? all[0]! : `${all.slice(0, -1).join(", ")} and ${all.at(-1)}`;
@@ -144,6 +154,8 @@ export interface Candidate extends Asker {
 
 /** All the app needs for its picker: the choice, who added it (always in), and who can be picked. */
 export interface AskersPage extends AskersView {
+  /** A person's own bot: only they can ask it, nothing to choose. */
+  personal: boolean;
   owners: Asker[];
   candidates: Candidate[];
 }
@@ -156,11 +168,13 @@ export async function askersPage(
   owner: Owner,
   routineId: string,
 ): Promise<AskersPage> {
+  const personal = owner.kind === "user";
   const [r, sOwner, tOwner, members] = await Promise.all([
     askers.get(owner, routineId),
     slack?.installerOf(owner, routineId).catch(() => null) ?? null,
     teams?.installerOf(owner, routineId).catch(() => null) ?? null,
-    slack?.members(owner, routineId).catch(() => []) ?? [],
+    // Nobody to pick for a personal bot.
+    (personal ? null : slack?.members(owner, routineId).catch(() => [])) ?? [],
   ]);
   const owners: Asker[] = [...(sOwner ? [{ via: "slack" as const, ...sOwner }] : []), ...(tOwner ? [{ via: "teams" as const, ...tOwner }] : [])];
   const isOwner = (c: Asker) => owners.some((o) => o.via === c.via && o.id === c.id);
@@ -169,5 +183,5 @@ export async function askersPage(
   // Picked people stay offered even when Slack's list doesn't have them (yet).
   const all = [...slackPeople, ...teamsPeople, ...r.people];
   const candidates = all.filter((c, i) => !isOwner(c) && all.findIndex((x) => x.via === c.via && x.id === c.id) === i);
-  return { ...askers.view(r), owners, candidates };
+  return { ...askers.view(r), personal, owners, candidates };
 }

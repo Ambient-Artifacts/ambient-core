@@ -82,6 +82,8 @@ export async function startStack(
     widgetPush?: Parameters<typeof createApp>[0]["widgetPush"];
     signups?: { allow: string[] };
     requireSignInNonce?: boolean;
+    /** How many people a team has for free (BRAIN_FREE_SEATS); absent: no limit. */
+    freeSeats?: number;
     /** Ambient's Microsoft app against a fake Microsoft; `microsoftFetch` also serves the team server's Graph calls. */
     microsoftConnect?: { connector: MicrosoftConnector; propagationDelayMs?: number };
     microsoftFetch?: typeof fetch;
@@ -171,6 +173,7 @@ export async function startStack(
     allowFileRepos: true,
     signups: opts.signups,
     requireSignInNonce: opts.requireSignInNonce,
+    freeSeats: opts.freeSeats,
     githubApp: opts.githubApp,
     ...(opts.teamsApps ? { teamsApps: { clientId: "0e0e0e0e-1111-2222-3333-444444444444", secret: "setup-app-secret", website: "https://ambient.example" } } : {}),
     ...(opts.linq ? { linq: { apiKey: "linq-test-key", webhookSecret: opts.linq.webhookSecret, ...(opts.linq.number ? { number: opts.linq.number } : {}), ...(opts.linq.orgId ? { orgId: opts.linq.orgId } : {}) } } : {}),

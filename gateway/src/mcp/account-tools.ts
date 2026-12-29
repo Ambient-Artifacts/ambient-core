@@ -243,7 +243,7 @@ export function registerAccountTools(server: McpServer, principal: Principal, d:
         action: z.enum(["list", "invite", "set_role", "remove", "leave"]),
         person: z.string().max(120).optional().describe("set_role and remove: the person's name or id, as list shows them."),
         role: z.enum(["admin", "member"]).optional().describe("set_role: the new role. invite: the role people join with (default member)."),
-        uses: z.number().int().min(1).max(100).optional().describe("invite: how many people may join with the code (default 10)."),
+        uses: z.number().int().min(1).max(100).optional().describe("invite: how many people may join with the code (default 10, at most the team's free seats). A full team is refused with a link to book a call: give the user that link."),
         days: z.number().int().min(1).max(90).optional().describe("invite: how long the code works (default 14 days)."),
       },
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },

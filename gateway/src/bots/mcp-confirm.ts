@@ -13,6 +13,9 @@ import type { Confirm } from "./mcp-connections.ts";
 export const ALLOW = "Allow";
 export const ALLOW_RUN = "Allow for this run";
 export const DENY = "Don't allow";
+/** Before a bot sends something as its owner: this one message, or not. */
+export const SEND = "Send";
+export const DONT_SEND = "Don't send";
 
 /**
  * How long a call waits on the owner's answer before the service hears "cancel". Within what the
@@ -65,6 +68,14 @@ export function kindOf(answer: string): "allow" | "run" | "deny" {
   return "deny";
 }
 
+/**
+ * A yes to sending exactly this: the button, or a plain yes and nothing else. "Yes, but make it
+ * shorter" isn't one: what was asked about would go out as it was.
+ */
+export function isSend(answer: string): boolean {
+  return /^(send|send it|yes|allow|ok|okay|ja|senden)[.!]?$/i.test(answer.trim());
+}
+
 export class McpConfirmations {
   /** `<run token hash>:<connection id>` ──▶ until when "Allow for this run" holds. */
   private runAllowed = new Map<string, number>();
@@ -84,7 +95,13 @@ export class McpConfirmations {
 
   /** The confirmation for one call of a bot's run on one connection. */
   forRun(runTokenHash: string, connectionId: string, service: string): Confirm {
-    return async ({ message, schema }) => {
+    return async ({ message, schema, each }) => {
+      if (each) {
+        const q = await this.d.bots.askAs(runTokenHash, message, [SEND, DONT_SEND], each.details, [], { ownerOnly: true });
+        const said = await this.answered(runTokenHash, q.id);
+        if (said === null) return { action: "cancel" };
+        return isSend(said) ? { action: "accept" } : { action: "decline", ...(said.trim() === DONT_SEND ? {} : { said }) };
+      }
       const content = formAnswer(schema);
       if (!content) return { action: "decline" };
       const key = `${runTokenHash}:${connectionId}`;
@@ -99,21 +116,27 @@ export class McpConfirmations {
         [],
         { ownerOnly: true },
       );
-      const sleep = this.d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-      const end = this.now() + (this.d.waitMs ?? WAIT_MS);
-      while (this.now() < end) {
-        await sleep(POLL_MS);
-        const a = await this.d.bots.answerAs(runTokenHash, q.id).catch(() => ({ answer: null }));
-        if (a.answer === null) continue;
-        const kind = kindOf(a.answer);
-        if (kind === "deny") return { action: "decline" };
-        if (kind === "run") {
-          for (const [k, t] of this.runAllowed) if (t <= this.now()) this.runAllowed.delete(k);
-          this.runAllowed.set(key, this.now() + RUN_ALLOW_TTL_MS);
-        }
-        return { action: "accept", content };
+      const said = await this.answered(runTokenHash, q.id);
+      if (said === null) return { action: "cancel" };
+      const kind = kindOf(said);
+      if (kind === "deny") return { action: "decline" };
+      if (kind === "run") {
+        for (const [k, t] of this.runAllowed) if (t <= this.now()) this.runAllowed.delete(k);
+        this.runAllowed.set(key, this.now() + RUN_ALLOW_TTL_MS);
       }
-      return { action: "cancel" };
+      return { action: "accept", content };
     };
+  }
+
+  /** The owner's answer to a question, waited for up to WAIT_MS; null when none came. */
+  private async answered(runTokenHash: string, questionId: string): Promise<string | null> {
+    const sleep = this.d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    const end = this.now() + (this.d.waitMs ?? WAIT_MS);
+    while (this.now() < end) {
+      await sleep(POLL_MS);
+      const a = await this.d.bots.answerAs(runTokenHash, questionId).catch(() => ({ answer: null }));
+      if (a.answer !== null) return a.answer;
+    }
+    return null;
   }
 }

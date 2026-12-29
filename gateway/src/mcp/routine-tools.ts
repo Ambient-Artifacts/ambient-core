@@ -16,6 +16,7 @@ import { FolderError, GOAL_MAX, SOUL_MAX, type Author } from "../bots/folder.ts"
 import { SlackError } from "../bots/slack-apps.ts";
 import { TeamsError } from "../bots/teams-apps.ts";
 import { AmbSettingsError, REACH } from "../bots/amb-settings.ts";
+import { BOT_REACH } from "../bots/bot-reach.ts";
 import { IMessageError } from "../channels/imessage.ts";
 import { McpConnectionError } from "../bots/mcp-connections.ts";
 import { GitHubError } from "../bots/github.ts";
@@ -673,6 +674,7 @@ export function registerRoutineTools(server: McpServer, principal: Principal, ro
   if (hasBots && folders?.slack) registerSlackTools(server, principal, actor, routines, folders.slack, guard);
   if (hasBots && folders?.teams) registerTeamsTools(server, principal, actor, routines, folders.teams, guard);
   if (hasBots && folders?.askers) registerAskerTools(server, actor, routines, folders, guard);
+  if (hasBots && folders?.botReach) registerReachTools(server, actor, routines, folders.botReach, guard);
   if (hasBots && folders) registerLearningTools(server, principal, actor, routines, folders, source, guard);
 
   if (!hasBots || !bots) return;
@@ -1317,7 +1319,7 @@ function registerAskerTools(
     {
       title: "Who can ask a bot in Slack and Teams",
       description:
-        'Who a bot takes instructions from in Slack and Teams. "everyone" (the default): everyone in the company (Slack guests, people from other workspaces in shared channels and Teams guests are left out). "selected": only the people picked. Whoever added it to Slack or Teams can always ask it. Its runs hold its owner\'s secrets, so the people who can ask it can use them: change it only when the user asked. Without mode: the current choice and who can be picked (`candidates`). people replaces the whole list; pick from candidates (via + id).',
+        'Who a bot takes instructions from in Slack and Teams. The user\'s own bots are personal: only they can ask them, and that can\'t be changed (for a bot colleagues can ask, make a team\'s bot). For a team\'s bot: "everyone" (the default): everyone in the company (Slack guests, people from other workspaces in shared channels and Teams guests are left out). "selected": only the people picked. Whoever added it to Slack or Teams can always ask it. Its runs hold its owner\'s secrets, so the people who can ask it can use them: change it only when the user asked. Without mode: the current choice and who can be picked (`candidates`). people replaces the whole list; pick from candidates (via + id).',
       inputSchema: {
         bot: z.string().max(64).describe("The bot (its id)."),
         mode: z.enum(["everyone", "selected"]).optional(),
@@ -1333,8 +1335,44 @@ function registerAskerTools(
         if (mode !== undefined || people !== undefined) await ak.set(f.owner, f.routineId, mode ?? (await ak.get(f.owner, f.routineId)).mode, people);
         const page = await askersPage(ak, folders.slack, folders.teams, f.owner, f.routineId);
         const names = page.people.map((p) => p.name).join(", ");
-        const text = page.mode === "everyone" ? `Everyone in the company can ask ${f.name} in Slack and Teams.` : page.people.length ? `Only ${names} (and whoever added it) can ask ${f.name}.` : `Only whoever added ${f.name} to Slack or Teams can ask it.`;
+        const text = page.personal ? `${f.name} is a personal bot: only its owner can ask it in Slack and Teams.` : page.mode === "everyone" ? `Everyone in the company can ask ${f.name} in Slack and Teams.` : page.people.length ? `Only ${names} (and whoever added it) can ask ${f.name}.` : `Only whoever added ${f.name} to Slack or Teams can ask it.`;
         return result(text, { ...page });
+      }),
+  );
+}
+
+// ---- where a person's own bot writes to them first (docs/bots.md, "Where a bot writes to you") ----
+
+function registerReachTools(
+  server: McpServer,
+  actor: Actor,
+  routines: RoutineService,
+  reach: import("../bots/bot-reach.ts").BotReach,
+  guard: <T>(fn: () => Promise<T>) => Promise<T | ReturnType<typeof error>>,
+) {
+  server.registerTool(
+    "where_bot_writes",
+    {
+      title: "Where a bot writes to the user first",
+      description:
+        'Where one of the user\'s own bots writes to them first (a result, a question, a run that failed): "app" (the default: its thread in the Ambient app) or "teams" (a direct message from the bot in Microsoft Teams, which it can do once they wrote to it there; its questions come with buttons). Everything is in its thread in the app either way, and an answer always goes back where it was asked. Without reach it shows the choice and the channels available. Change it only when the user asks. A team\'s bot has no such choice; for news in a Teams channel: teams_for_bot (news_channel). For Ambient itself: ambient_settings (reach).',
+      inputSchema: {
+        bot: z.string().max(64).describe("The bot (its id)."),
+        reach: z.enum(BOT_REACH).optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ bot, reach: to }) =>
+      guard(async () => {
+        const f = await routines.folderOf(actor, bot, to !== undefined);
+        const v = to === undefined ? await reach.view(f.owner, f.routineId) : await reach.set(f.owner, { id: f.routineId, name: f.name }, to);
+        const there = v.channels.find((c) => c.kind === v.reach);
+        const text = !v.personal
+          ? `${f.name} is a team's bot: it writes in its group chat in Ambient and in the channel its owners chose.`
+          : there
+            ? `${f.name} writes first in Microsoft Teams, to ${there.to}.`
+            : `${f.name} writes first in the Ambient app.${to === undefined && !v.channels.length ? " For Microsoft Teams, write to it there once first." : ""}`;
+        return result(text, { ...v });
       }),
   );
 }
@@ -1644,25 +1682,27 @@ function registerLearningTools(
       {
         title: "Give a connection to a bot or to Ambient",
         description:
-          "Gives a connected MCP server (mcp_connections lists them) to one bot, by its id, or to Ambient itself (amb: true; the user's own connections only), or takes it away (on: false). A bot gets it with its next run and loses it with its next tool call; Ambient gets it with the user's next message. A person's connection goes to their own bots, a team's to the team's. Only when the user asked.",
-        inputSchema: { connection: z.string().max(32).describe("The connection's id."), bot: z.string().max(64).optional().describe("The bot (its id)."), amb: z.boolean().optional(), on: z.boolean(), ...teamArg },
+          "Gives a connected MCP server (mcp_connections lists them) to one bot, by its id, or to Ambient itself (amb: true; the user's own connections only), or takes it away (on: false). A bot gets it with its next run and loses it with its next tool call; Ambient gets it with the user's next message. A person's connection goes to their own bots, a team's to the team's. act: true lets a bot also act as the user with a service that has tools for that (Teams chats: send messages in their name; each one is still confirmed by them first), act: false takes only that away. Give a bot their private chats, or act, only when the user asked for exactly that.",
+        inputSchema: { connection: z.string().max(32).describe("The connection's id."), bot: z.string().max(64).optional().describe("The bot (its id)."), amb: z.boolean().optional(), on: z.boolean(), act: z.boolean().optional().describe("Whether the bot may also act as the user with it (send as them); as it was when left out."), ...teamArg },
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       },
       async (args) =>
         guard(async () => {
           const { connection, bot, amb, on } = args;
+          const act = (args as { act?: boolean }).act;
           const owner = ownerOf((args as { team?: string }).team);
           if (amb && bot) return error("Give it to one at a time: a bot, or Ambient.");
           if (amb) {
             if (owner.kind === "team") return error("Ambient uses the user's own connections, not a team's.");
-            const c = await mcp.grant(owner, connection as string, { amb: true }, on as boolean);
+            const c = await mcp.grant(owner, connection as string, { amb: true }, on as boolean, act);
             return result(on ? `Ambient has ${c.name} from their next message.` : `Ambient doesn't have ${c.name} anymore.`, { connection: c });
           }
           if (!bot) return error("Say who: bot (its id), or amb: true.");
           const f = await routines.folderOf(actor, bot as string, true);
           if ((f.teamId ?? null) !== (owner.kind === "team" ? owner.teamId : null)) return error(owner.kind === "team" ? "That bot isn't the team's." : "That's a team's bot: give it one of the team's connections (pass team).");
-          const c = await mcp.grant(owner, connection as string, { routineId: f.routineId }, on as boolean);
-          return result(on ? `${f.name} has ${c.name} from its next run.` : `${f.name} doesn't have ${c.name} anymore.`, { connection: c });
+          const c = await mcp.grant(owner, connection as string, { routineId: f.routineId }, on as boolean, act);
+          const acting = !c.acts ? "" : c.acts.includes(f.routineId) ? " It may send as the user, and asks them before each message." : " It can read, not send as the user (act: true allows that).";
+          return result(on ? `${f.name} has ${c.name} from its next run.${acting}` : `${f.name} doesn't have ${c.name} anymore.`, { connection: c });
         }),
     );
   }

@@ -986,12 +986,14 @@ export const finishRun = mutation({
     }
     if (run.askId) {
       if (r) await finishAnswer(ctx, r, run, fields.status, message, held, scheduleMissed ?? false, now);
-      return { ok: true as const, notice: null, replied: null };
+      return { ok: true as const, notice: null, replied: null, own: false };
     }
-    const replied = r?.bot ? await botRunMessage(ctx, r, run, fields.status, fields.sessionId, message, now, held) : null;
+    const { said, replied } = r?.bot ? await botRunMessage(ctx, r, run, fields.status, fields.sessionId, message, now, held) : { said: false, replied: null };
     if (run.handoverId && !held && fields.status !== "running") await endHanded(ctx, run, fields.status === "succeeded", message ? { iv: message.iv, ct: message.ct } : undefined, now);
     const notice = fields.status === "failed" && !held && r ? await failureNotice(ctx, run, r, now) : null;
-    return { ok: true as const, notice, replied };
+    // News a person's own bot has of its own accord, for where it writes to them first (docs/bots.md).
+    const own = Boolean(r && !r.teamId && said && fields.status === "succeeded" && !(await askedInApp(ctx, run)));
+    return { ok: true as const, notice, replied, own };
   },
 });
 
@@ -1045,7 +1047,7 @@ export const lostRuns = query({
 /**
  * What a bot's finished run puts in its thread: a failure always; a result when the bot reports
  * every run, or when it says something new and isn't waiting for an answer (its question is the
- * news then). Keeps the session to continue the conversation with.
+ * news then). Keeps the session to continue the conversation with. `said`: it put something there.
  */
 async function botRunMessage(
   ctx: MutationCtx,
@@ -1091,12 +1093,27 @@ async function botRunMessage(
         if (m.role === "user" && m.authorId) waiting.add(String(m.authorId));
       }
       const team = await ctx.db.get(r.teamId);
-      return waiting.size ? { to: [...waiting], routineId: r._id, name: r.name, team: team?.name ?? null, face: r.bot?.face ?? "classic", color: r.bot?.color ?? null, wear: r.bot?.wear ?? null } : null;
+      return { said: true, replied: waiting.size ? { to: [...waiting], routineId: r._id, name: r.name, team: team?.name ?? null, face: r.bot?.face ?? "classic", color: r.bot?.color ?? null, wear: r.bot?.wear ?? null } : null };
     }
-    return null;
+    return { said: true, replied: null };
   }
   if (Object.keys(patch).length) await ctx.db.patch(r._id, patch);
-  return null;
+  return { said: false, replied: null };
+}
+
+/**
+ * Whether someone wrote to the bot in the app for this run (it started with their message, or one
+ * came while it worked): then its words answer them there. An answer to its question doesn't
+ * count: the work is still the bot's own. Slack and Teams messages have no author id.
+ */
+export async function askedInApp(ctx: { db: QueryCtx["db"] }, run: Doc<"routineRuns">): Promise<boolean> {
+  const wrote = (m: Doc<"botMessages"> | null) => m?.role === "user" && m.kind === "message" && m.authorId !== undefined;
+  if (run.messageId && wrote(await ctx.db.get(run.messageId))) return true;
+  const since = await ctx.db
+    .query("botMessages")
+    .withIndex("by_routine", (q) => q.eq("routineId", run.routineId).gt("createdAt", run.startedAt))
+    .take(200);
+  return since.some(wrote);
 }
 
 /** A routine that keeps failing is pushed about again after this long. */

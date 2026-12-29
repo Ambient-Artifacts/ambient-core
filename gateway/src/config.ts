@@ -97,6 +97,11 @@ export interface GatewayConfig {
   githubApp?: GitHubAppConfig;
   /** Amb's iMessage line at Linq (channels/imessage.ts), from BRAIN_LINQ_*. None: no iMessage. */
   linq?: LinqConfig;
+  /**
+   * How many people a team has for free (BRAIN_FREE_SEATS; Ambient Cloud: 2). More need seats, given
+   * with `admin team seats` after a call. Absent: no limit.
+   */
+  freeSeats?: number;
   /** Opens `GET /v1/ops/status` (ops-status.ts) to whoever holds it. None: the address isn't there. */
   opsToken?: string;
   /** Speech-to-text for voice memos (channels/transcribe.ts), from BRAIN_TRANSCRIBE_*. None: voice memos aren't taken. */
@@ -126,6 +131,14 @@ export function parseSignups(raw: string | undefined): { allow: string[] } | und
     .filter(Boolean)
     .map((s) => (s.includes("@") ? s : `@${s}`));
   return { allow };
+}
+
+/** BRAIN_FREE_SEATS: a whole number from 1; a typo stops the start instead of lifting the limit. */
+export function parseFreeSeats(raw: string | undefined): number | undefined {
+  const value = raw?.trim();
+  if (!value) return undefined;
+  if (!/^[1-9]\d{0,3}$/.test(value)) throw new Error("BRAIN_FREE_SEATS must be a whole number from 1");
+  return Number(value);
 }
 
 /** BRAIN_OPS_TOKEN: long enough that it can't be guessed. */
@@ -172,6 +185,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
     microsoftConnect: loadMicrosoftConnect(env),
     adminCodes: env.BRAIN_ADMIN_CODES === "true",
     signups: parseSignups(env.BRAIN_SIGNUPS),
+    freeSeats: parseFreeSeats(env.BRAIN_FREE_SEATS),
     opsToken: parseOpsToken(env.BRAIN_OPS_TOKEN),
     requireSignInNonce: env.BRAIN_SIGNIN_NONCE === "required",
     msteamsBots: parseMsTeamsBots(env.BRAIN_MSTEAMS_BOTS),

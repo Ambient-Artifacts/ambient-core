@@ -20,6 +20,8 @@ export interface Team {
   peopleSlug?: string | null;
   /** Their personal space may run on this team's computer (docs/bots.md, "Every computer has a person"). */
   personalOnTeamComputer?: boolean;
+  /** Seats we gave the team; null: the server's free size (BRAIN_FREE_SEATS), if it has one. */
+  seats?: number | null;
 }
 
 export class Directory {

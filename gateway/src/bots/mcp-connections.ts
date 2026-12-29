@@ -68,7 +68,12 @@ const LEGACY_TTL_MS = 60 * 60_000;
  * elicitation: Google's Gmail does it before it hands over mail with personal data). Whoever
  * called answers it: the relay asks the bot's owner. The answer goes back to the service as is.
  */
-export type Confirm = (req: { message: string; schema: Record<string, unknown> }) => Promise<{ action: "accept" | "decline" | "cancel"; content?: Record<string, unknown> }>;
+export type Confirm = (req: {
+  message: string;
+  schema: Record<string, unknown>;
+  /** Ambient's own question before a bot does something in its owner's name (Acts): asked every time, never allowed for the rest of a run. `details`: all of what would go out. */
+  each?: { details?: string };
+}) => Promise<{ action: "accept" | "decline" | "cancel"; content?: Record<string, unknown>; said?: string }>;
 /** Names a run's own servers have: a connection can't take them. */
 const RESERVED = new Set(["ambient", "ambient-bot"]);
 
@@ -142,6 +147,8 @@ interface Stored {
   /** The bots that have it (their routine ids), and whether Amb does. */
   bots: string[];
   amb: boolean;
+  /** Of those bots, the ones that may also act as the person with it (Acts); never Amb. */
+  acts?: string[];
   addedAt: number;
   checkedAt: number;
   /** The catalogue entry it was connected from (mcp-catalog.ts), for its logo. */
@@ -226,6 +233,10 @@ export interface McpConnection {
   tools: { name: string; description: string }[];
   bots: string[];
   amb: boolean;
+  /** The bots that may also act as the person with it; null when the service has no such tools. */
+  acts: string[] | null;
+  /** The service goes to a person's own bots only. */
+  personal: boolean;
   addedAt: number;
 }
 
@@ -256,14 +267,14 @@ const textOf = (content: unknown[]) =>
 
 const ownerArgs = (owner: Owner) => (owner.kind === "user" ? { ownerKind: "user" as const, ownerId: owner.uid } : { ownerKind: "team" as const, ownerId: owner.teamId });
 
-function view(c: Stored): McpConnection {
+function view(c: Stored, entry?: CatalogEntry): McpConnection {
   let host = "";
   try {
     host = new URL(c.url).host;
   } catch {
     // Kept as it was stored.
   }
-  return { id: c.id, name: c.name, slug: c.slug, host, hasKey: !!c.key, signIn: c.oauth ? "oauth" : c.key ? "key" : "none", needsSignIn: !!c.needsSignIn, catalog: c.catalog ?? null, tools: c.tools.map((t) => ({ name: t.name, description: t.description })), bots: c.bots, amb: c.amb, addedAt: c.addedAt };
+  return { id: c.id, name: c.name, slug: c.slug, host, hasKey: !!c.key, signIn: c.oauth ? "oauth" : c.key ? "key" : "none", needsSignIn: !!c.needsSignIn, catalog: c.catalog ?? null, tools: c.tools.filter((t) => t.name !== entry?.acts?.preview).map((t) => ({ name: t.name, description: t.description })), bots: c.bots, amb: c.amb, acts: entry?.acts ? (c.acts ?? []) : null, personal: !!entry?.personal, addedAt: c.addedAt };
 }
 
 /** Whether a failure says "not let in": the SDK's own error for it, a 401 or 403, or the words an OAuth server uses. */
@@ -612,7 +623,24 @@ export class McpConnections {
   // ---- connecting ----
 
   async list(owner: Owner): Promise<McpConnection[]> {
-    return (await this.all(owner)).map(view);
+    return (await this.all(owner)).map((c) => this.view(c));
+  }
+
+  /** The catalogue's entry for a connection: by its id, or by its address when it was added that way (what an entry holds back isn't got around by typing its address). */
+  private entryOf(c: { catalog?: string; url: string }): CatalogEntry | undefined {
+    return this.allEntries.find((x) => x.id === c.catalog) ?? this.allEntries.find((x) => sameUrl(x.url, c.url));
+  }
+
+  private view(c: Stored): McpConnection {
+    return view(c, this.entryOf(c));
+  }
+
+  /** The tools this bot (or Amb) gets of a connection: those that act as the person only where they allowed that, the preview never. */
+  private toolsFor(c: Stored, who: { routineId: string } | { amb: true }): McpTool[] {
+    const acts = this.entryOf(c)?.acts;
+    if (!acts) return c.tools;
+    const may = "routineId" in who && !!c.acts?.includes(who.routineId);
+    return c.tools.filter((t) => t.name !== acts.preview && (may || !acts.tools.includes(t.name)));
   }
 
   /** The catalogue, without the services whose registered app isn't set up on this server, nor those paused (PAUSED). */
@@ -631,7 +659,7 @@ export class McpConnections {
    */
   async catalog(owner: Owner): Promise<{ categories: { id: string; name: string }[]; services: (CatalogEntry & { host: string; connection: { id: string; needsSignIn: boolean } | null })[] }> {
     const mine = await this.all(owner);
-    const services = this.entries.map((entry) => {
+    const services = this.entries.filter((x) => owner.kind === "user" || !x.personal).map((entry) => {
       const c = mine.find((x) => x.catalog === entry.id) ?? mine.find((x) => x.url.replace(/\/$/, "") === entry.url.replace(/\/$/, ""));
       return { ...entry, host: new URL(entry.url).host, connection: c ? { id: c.id, needsSignIn: !!c.needsSignIn } : null };
     });
@@ -652,12 +680,15 @@ export class McpConnections {
     if (entry) {
       const have = (await this.all(owner)).find((c) => c.catalog === entry.id);
       // Connected already: the same connection, not a second one.
-      if (have && !have.needsSignIn) return { connection: view(have) };
+      if (have && !have.needsSignIn) return { connection: this.view(have) };
       if (have?.oauth) return { signIn: await this.signInAgain(owner, have.id) };
     }
     const name = input.name.trim().slice(0, NAME_MAX);
     if (!name) throw new McpConnectionError("bad_request", "Give it a name.");
     const url = (await this.checkUrl(input.url)).toString();
+    if (owner.kind === "team" && this.entryOf({ url, ...(entry ? { catalog: entry.id } : {}) })?.personal) {
+      throw new McpConnectionError("personal_only", `${entry?.name ?? "That"} is a person's own: each one connects it for their own bots, a team can't.`, 400);
+    }
     const key = input.key?.trim() || undefined;
     // A service that's reached with a token made there: no sign-in to try, say where to make one.
     if (entry?.signIn === "key" && !key) {
@@ -686,7 +717,7 @@ export class McpConnections {
     const now = this.now();
     const stored: Stored = { id: randomBytes(8).toString("hex"), name, slug, url, ...(key ? { key } : {}), ...(header ? { header } : {}), ...(entry ? { catalog: entry.id } : {}), tools, bots: [], amb: false, addedAt: now, checkedAt: now };
     await this.write(owner, stored);
-    return { connection: view(stored) };
+    return { connection: this.view(stored) };
   }
 
   private async freeSlug(owner: Owner, name: string, except?: string): Promise<string> {
@@ -775,7 +806,7 @@ export class McpConnections {
     const tools = await this.withSignIn(owner, c, () => this.fetchTools(c, () => this.write(owner, c)));
     const next = { ...c, tools, checkedAt: this.now() };
     await this.write(owner, next);
-    return view(next);
+    return this.view(next);
   }
 
   async remove(owner: Owner, id: string): Promise<void> {
@@ -887,15 +918,23 @@ export class McpConnections {
 
   // ---- who has it ----
 
-  /** Gives a connection to a bot (its routine id) or to Amb, or takes it away. */
-  async grant(owner: Owner, id: string, to: { routineId: string } | { amb: true }, on: boolean): Promise<McpConnection> {
+  /**
+   * Gives a connection to a bot (its routine id) or to Amb, or takes it away. `act`: whether the
+   * bot may also act as the person with it (Acts); left out, that stays as it is. Taking the
+   * connection away takes that away too.
+   */
+  async grant(owner: Owner, id: string, to: { routineId: string } | { amb: true }, on: boolean, act?: boolean): Promise<McpConnection> {
     const c = await this.need(owner, id);
+    if (act && !this.entryOf(c)?.acts) throw new McpConnectionError("bad_request", `${c.name} has nothing a bot does in your name that needs this.`, 400);
+    if (act && "amb" in to) throw new McpConnectionError("bad_request", "Ambient can read with this connection, not act as you: give that to a bot.", 400);
+    if (act && !on) throw new McpConnectionError("bad_request", "A bot needs the connection to act as you with it.", 400);
+    const acts = (bot: string) => (on && (act ?? c.acts?.includes(bot)) ? [...new Set([...(c.acts ?? []), bot])] : (c.acts ?? []).filter((b) => b !== bot));
     const next: Stored =
       "amb" in to
         ? { ...c, amb: on }
-        : { ...c, bots: on ? [...new Set([...c.bots, to.routineId])] : c.bots.filter((b) => b !== to.routineId) };
+        : { ...c, acts: acts(to.routineId), bots: on ? [...new Set([...c.bots, to.routineId])] : c.bots.filter((b) => b !== to.routineId) };
     await this.write(owner, next);
-    return view(next);
+    return this.view(next);
   }
 
   /** What a bot's run gets: each connection it has, by the name its tools carry and its id. */
@@ -926,18 +965,40 @@ export class McpConnections {
         this.toolsRetry.delete(c.id);
         const latest = (await this.read(owner, c.id)) ?? c;
         await this.write(owner, { ...latest, tools, checkedAt: this.now() }).catch(() => undefined);
-        return { name: c.name, tools };
+        return { name: c.name, tools: this.toolsFor({ ...latest, tools }, who) };
       }
     }
-    return { name: c.name, tools: c.tools };
+    return { name: c.name, tools: this.toolsFor(c, who) };
   }
 
   /** Calls one of the server's tools with the connection's key; the server's own result goes back. */
   async call(owner: Owner, id: string, who: { routineId: string } | { amb: true }, tool: string, args: Record<string, unknown>, confirm?: Confirm): Promise<{ content: unknown[]; isError?: boolean; structuredContent?: unknown }> {
+    const c = await this.mine(owner, id, who, tool);
+    const acts = this.entryOf(c)?.acts;
+    if (!acts?.tools.includes(tool)) return this.invoke(owner, c, tool, args, confirm);
+    // In the person's name: they see who gets it and all of the text, as the service has it (not as
+    // the bot tells it), and nothing goes out without their yes to this one call.
+    if (!confirm) throw new McpConnectionError("needs_owner", "Only its owner can confirm that, and nobody can be asked here.", 403);
+    const about = await this.invoke(owner, c, acts.preview, { tool, arguments: args });
+    if (about.isError) return about;
+    const [message, details] = about.content.map((x) => String((x as { text?: string }).text ?? ""));
+    if (!message) throw new McpConnectionError("unreachable", `${c.name} couldn't say what would go out, so nothing did.`, 400);
+    const answer = await confirm({ message, schema: {}, each: details ? { details } : {} });
+    if (answer.action !== "accept") {
+      const why = answer.action === "cancel" ? "Your owner didn't answer in time." : answer.said ? `Your owner didn't confirm it. They said: ${answer.said}` : "Your owner said no.";
+      return { content: [{ type: "text", text: `Nothing was sent. ${why}` }], isError: true };
+    }
+    // Read again: the owner may have taken it away meanwhile, and the sign-in may have been renewed.
+    return this.invoke(owner, await this.mine(owner, id, who, tool), tool, args);
+  }
+
+  /** The connection, when this bot (or Amb) has it and this tool of it now; an error in words otherwise. */
+  private async mine(owner: Owner, id: string, who: { routineId: string } | { amb: true }, tool: string): Promise<Stored> {
     const c = /^[0-9a-f]{16}$/.test(id) ? await this.read(owner, id) : null;
     if (!c?.id || ("amb" in who ? !c.amb : !c.bots.includes(who.routineId))) throw new McpConnectionError("not_granted", "This connection isn't given to you anymore.", 403);
-    if (!c.tools.some((t) => t.name === tool)) throw new McpConnectionError("no_such_tool", `${c.name} has no tool called ${tool}.`, 404);
-    return this.invoke(owner, c, tool, args, confirm);
+    if (this.toolsFor(c, who).some((t) => t.name === tool)) return c;
+    if (this.entryOf(c)?.acts?.tools.includes(tool)) throw new McpConnectionError("not_allowed", "You can read with this connection, not send as your owner. They can allow it on your page in Ambient, under Microsoft Teams.", 403);
+    throw new McpConnectionError("no_such_tool", `${c.name} has no tool called ${tool}.`, 404);
   }
 
   /** One tool call at the service, the way a run makes it: the sign-in renewed (and kept) when it ran out. */

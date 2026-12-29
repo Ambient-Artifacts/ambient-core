@@ -221,6 +221,8 @@ export class SlackApps implements ChannelReader {
       startNow?: (hostId: string, routineId: string) => void;
       /** A bot's conversation lanes: a thread's session, and how far it has read (bots/bot-lanes.ts). */
       lanes?: import("./bot-lanes.ts").BotLanes;
+      /** What was said before a message to a bot, for its run only (channels/earlier.ts). */
+      earlier: import("../channels/earlier.ts").EarlierMessages;
       /** Where files sent with a message are kept (the bot's thread). */
       attachments?: Attachments;
       fetchImpl?: typeof fetch;
@@ -782,7 +784,7 @@ export class SlackApps implements ChannelReader {
       const warnKey = `${routineId}:${e.channel}:${thread}`;
       if (!this.warned.has(warnKey)) {
         this.warned.add(warnKey);
-        await this.post(app.botToken, e.channel, thread, !app.installer ? "I don't know who installed me, so I'm not taking instructions. Add me to Slack again from Ambient." : askers ? onlyLine(askers, "slack", `<@${app.installer}>`) : `I only take instructions from <@${app.installer}> for now.`, true);
+        await this.post(app.botToken, e.channel, thread, !app.installer ? "I don't know who installed me, so I'm not taking instructions. Add me to Slack again from Ambient." : askers ? onlyLine(owner, askers, "slack", `<@${app.installer}>`) : `I only take instructions from <@${app.installer}> for now.`, true);
       }
       return;
     }
@@ -1033,6 +1035,11 @@ export class SlackApps implements ChannelReader {
       out.push({ id: m.ts, who, text: `${slackToPlain(said(m).replaceAll(`<@${app.botUserId}>`, "@you"))}${files}`, at: Math.round(Number(m.ts) * 1000), ...(m.reply_count ? { replies: m.reply_count, ...(m.latest_reply ? { lastReply: Math.round(Number(m.latest_reply) * 1000) } : {}) } : {}) });
     }
     return out;
+  }
+
+  /** Whether a run answers in Slack already (bots/bot-reach.ts). */
+  async answering(owner: Owner, routineId: string, runId: string): Promise<"elsewhere" | null> {
+    return (await this.get<Replies>(owner, REPLY, routineId))?.targets?.some((t) => t.runId === runId) ? "elsewhere" : null;
   }
 
   /** The channels a run is answering in: where its token's run was asked, not direct messages. */

@@ -34,6 +34,7 @@ import { type BotChannelPort, answerBotQuestion, answerInTeamChannel, ASK_FOR_MS
 import { CORRECTION_TEXT, correctionCard, correctionChoice, type CorrectionChoice, type Decided, type Lang } from "../channels/teams-corrections.ts";
 import type { AmbChannel, OutFile, Question } from "../channels/reach.ts";
 import { onlyLine, type BotAskers } from "./askers.ts";
+import type { Answering, BotDoor } from "./bot-reach.ts";
 
 const TENANT = "teams:tenant";
 const APP = "teams:app";
@@ -143,6 +144,8 @@ interface AppRecord {
   serviceUrl?: string;
   /** Set when its owner first opened a chat with it. */
   installedAt?: number;
+  /** Its direct chat with the person it listens to (`installer`), where it can write to them first. */
+  dm?: { serviceUrl: string; conv: string };
   channels?: TeamsChannel[];
   /** Where its news goes: a channel's id; "": only the app; unset: the first channel it was mentioned in. */
   news?: string;
@@ -256,6 +259,8 @@ export class TeamsApps implements ChannelReader {
       emailOf?: (uid: string) => Promise<string | null>;
       /** A bot's conversation lanes: a thread's session, and how far it has read (bots/bot-lanes.ts). */
       lanes?: import("./bot-lanes.ts").BotLanes;
+      /** What was said before a message to a bot, for its run only (channels/earlier.ts). */
+      earlier: import("../channels/earlier.ts").EarlierMessages;
       /** Where files sent with a message are kept (the bot's thread), and read back for a link. */
       attachments?: Attachments;
       /** Answers a bot's open question as `uid` (a click on its card, or a reply); "gone" when it isn't open any more. */
@@ -846,6 +851,10 @@ export class TeamsApps implements ChannelReader {
     console.log(`[teams] ${app.name}: ${a.type} in a ${kind}${mentionsIt(a) ? ", mentioned" : ""}${a.value ? ", a card's button" : ""}${thread ? ` (thread ${thread})` : ""}`);
     const client = this.client(app);
     if (routineId === AMB) return this.onAmbActivity(owner, app, client, a, kind);
+    // Its direct chat with whoever it listens to: where it can write to them first (bots/bot-reach.ts).
+    if (kind === "personal" && app.installer && a.from.aadObjectId === app.installer && (a.type === "message" || a.type === "conversationUpdate") && (app.dm?.conv !== a.conversation.id || app.dm.serviceUrl !== a.serviceUrl)) {
+      await this.put(owner, APP, routineId, (app = { ...app, dm: { serviceUrl: a.serviceUrl, conv: a.conversation.id } }));
+    }
     if (a.type === "conversationUpdate") {
       const added = a.membersAdded?.some((m) => m.id === a.recipient.id);
       if (!added) return;
@@ -887,7 +896,7 @@ export class TeamsApps implements ChannelReader {
       const warnKey = `${routineId}:${target}`;
       if (!this.warned.has(warnKey)) {
         this.warned.add(warnKey);
-        const text = !app.installer ? "I don't know who added me, so I'm not taking instructions. Add me to Teams again from Ambient." : askers ? onlyLine(askers, "teams", app.installerName ?? "the person who added me") : `I only take instructions from ${app.installerName ?? "the person who added me"} for now.`;
+        const text = !app.installer ? "I don't know who added me, so I'm not taking instructions. Add me to Teams again from Ambient." : askers ? onlyLine(owner, askers, "teams", app.installerName ?? "the person who added me") : `I only take instructions from ${app.installerName ?? "the person who added me"} for now.`;
         await client.send(a.serviceUrl, target, { text, textFormat: "markdown" }).catch(() => undefined);
       }
       return;
@@ -1150,6 +1159,88 @@ export class TeamsApps implements ChannelReader {
     };
   }
 
+  // ---- a person's own bot writes to them first (bots/bot-reach.ts) ----
+
+  /** Its door to its owner: their direct chat with its app. */
+  botDoor(): BotDoor {
+    const must = async (owner: Owner, routineId: string) => {
+      const app = await this.get<AppRecord>(owner, APP, routineId);
+      if (!app?.catalogId || !app.secret || !app.dm) throw new TeamsError("not_linked", "There's no direct chat in Teams.", 400);
+      return { app, dm: app.dm, client: this.client(app) };
+    };
+    // Taken out of the chat (its app removed, or blocked): no direct chat until they write there again.
+    const lost = async (owner: Owner, routineId: string, err: Error): Promise<never> => {
+      if (/\b(403|404)\b/.test(err.message)) {
+        const app = await this.get<AppRecord>(owner, APP, routineId);
+        if (app?.dm) {
+          const { dm: _was, ...rest } = app;
+          await this.put(owner, APP, routineId, rest);
+        }
+      }
+      throw err;
+    };
+    return {
+      kind: "teams",
+      label: "Microsoft Teams",
+      linked: async (owner, routineId) => {
+        const app = await this.get<AppRecord>(owner, APP, routineId);
+        return app?.catalogId && app.secret && app.dm ? { to: app.installerName ?? "you" } : null;
+      },
+      send: async (owner, routineId, text, files) => {
+        const { dm, client } = await must(owner, routineId);
+        try {
+          if (text.trim()) for (const part of splitText(text)) await client.send(dm.serviceUrl, dm.conv, { text: part, textFormat: "markdown" });
+          if (files.length) await this.sendFiles(owner, routineId, client, dm.serviceUrl, dm.conv, files);
+        } catch (err) {
+          await lost(owner, routineId, err as Error);
+        }
+      },
+      ask: async (owner, routineId, question) => {
+        // A run answering in this chat asks there itself (said, below): once that's out, not again.
+        await this.saying.get(`${ownerKey(owner)}:${routineId}`);
+        const { app, dm, client } = await must(owner, routineId);
+        if ((await this.get<Replies>(owner, REPLY, routineId))?.asks?.some((x) => x.q === question.id && x.conv === dm.conv)) return;
+        const details = question.details && question.details.length > 1_400 ? `${question.details.slice(0, 1_400)}…\n\n(Not all of it: the rest is in my thread in Ambient.)` : question.details;
+        try {
+          const activityId = await client.send(dm.serviceUrl, dm.conv, { attachments: [{ contentType: ADAPTIVE_CARD, content: questionCard({ ...question, details }) }], summary: `${app.name} asks: ${question.text}`.slice(0, 200) });
+          await this.replies(owner, routineId, (cur) => ({ ...cur, asks: [...(cur.asks ?? []).filter((x) => this.now() - x.at < ASK_FOR_MS && x.conv !== dm.conv), { q: question.id, conv: dm.conv, ...(activityId ? { activityId } : {}), text: question.text, at: this.now() }].slice(-TARGETS_MAX) }));
+        } catch (err) {
+          await lost(owner, routineId, err as Error);
+        }
+      },
+    };
+  }
+
+  /** Whether a run answers in Teams already: in its owner's direct chat, or in another chat or thread. */
+  async answering(owner: Owner, routineId: string, runId: string): Promise<Answering> {
+    const mine = ((await this.get<Replies>(owner, REPLY, routineId))?.targets ?? []).filter((t) => t.runId === runId);
+    if (!mine.length) return null;
+    const dm = (await this.get<AppRecord>(owner, APP, routineId))?.dm;
+    return mine.some((t) => t.conv === dm?.conv) ? "door" : "elsewhere";
+  }
+
+  /** A question was answered somewhere else (the app, Ambient, Slack): its cards in Teams say so. */
+  answered(owner: Owner, routineId: string, questionId: string, answer: string, by: string): void {
+    // Answered in Teams just now: answerAsk updates that card itself.
+    if (this.settling.has(questionId)) return;
+    this.track(
+      (async () => {
+        await this.saying.get(`${ownerKey(owner)}:${routineId}`);
+        const open = ((await this.get<Replies>(owner, REPLY, routineId))?.asks ?? []).filter((x) => x.q === questionId);
+        const app = open.length ? await this.get<AppRecord>(owner, APP, routineId) : null;
+        if (!app?.secret || !app.serviceUrl) return;
+        await this.replies(owner, routineId, (cur) => ({ ...cur, asks: (cur.asks ?? []).filter((x) => x.q !== questionId) }));
+        for (const ask of open) {
+          if (ask.activityId) await this.client(app).update(app.serviceUrl, ask.conv, ask.activityId, { attachments: [{ contentType: ADAPTIVE_CARD, content: answeredCard(ask.text, answer, by) }] }).catch(() => undefined);
+        }
+      })(),
+    );
+  }
+
+  /** Questions being answered from Teams right now, and what each bot is saying there (in order). */
+  private settling = new Set<string>();
+  private saying = new Map<string, Promise<unknown>>();
+
   /** A link to one of its files that works for a week (a file it sends that isn't shown inline). */
   fileLink(owner: Owner, routineId: string, ref: FileRef): string {
     return `${this.base()}/v1/teams/files/${this.sign("file", { ...refOf(owner, routineId), f: ref.id, e: this.now() + FILE_LINK_MS })}/${encodeURIComponent(ref.name)}`;
@@ -1356,6 +1447,7 @@ export class TeamsApps implements ChannelReader {
   /** Answers the question as the bot's owner; the card then says what was answered, or that it's gone (channels/router.ts). */
   private async answerAsk(owner: Owner, routineId: string, app: AppRecord, ask: Ask, text: string, by: string, serviceUrl: string): Promise<"answered" | "gone" | "failed"> {
     const client = this.client(app);
+    this.settling.add(ask.q);
     return answerBotQuestion(this.d.answer, app.adderUid, routineId, ask.q, text, by, {
       noAdder: "This bot doesn't know whose answers to take. Add it to Teams again from Ambient.",
       forget: async () => void (await this.replies(owner, routineId, (cur) => ({ ...cur, asks: (cur.asks ?? []).filter((x) => !(x.q === ask.q && x.conv === ask.conv)) }))),
@@ -1364,7 +1456,7 @@ export class TeamsApps implements ChannelReader {
         else if (answer === null) await client.send(serviceUrl, ask.conv, { text: "That question is already answered.", textFormat: "markdown" }).catch(() => undefined);
       },
       say: async (why) => void (await client.send(serviceUrl, ask.conv, { text: why, textFormat: "markdown" }).catch(() => undefined)),
-    });
+    }).finally(() => this.settling.delete(ask.q));
   }
 
   /** A channel it was mentioned in: kept with its name and team, so its news can go there. */
@@ -1444,39 +1536,44 @@ export class TeamsApps implements ChannelReader {
   said(owner: Owner, routineId: string, text: string, final: boolean, run: { id?: string; hash?: string }, question?: { id: string; text: string; choices: string[]; details?: string }, files: { ref: FileRef; data: string }[] = []): void {
     let app: AppRecord | null = null;
     let client: BotClient | null = null;
+    const key = `${ownerKey(owner)}:${routineId}`;
     // The rest is every platform's (channels/router.ts).
-    this.track(
-      sayRunWords<Target, Ask>(
-        {
-          load: () => this.get<Replies>(owner, REPLY, routineId),
-          update: (change) => this.replies(owner, routineId, change),
-          open: async () => {
-            app = await this.get<AppRecord>(owner, APP, routineId);
-            if (!app?.secret || !app.serviceUrl) return false;
-            client = this.client(app);
-            return true;
-          },
-          post: async (t, said) => {
-            for (const part of splitText(said)) await client!.send(app!.serviceUrl!, t.conv, { text: part, textFormat: "markdown" });
-          },
-          ask: async (t, q) => {
-            // Its question as a card: a button per choice, and a box to write something else.
-            const activityId = await client!.send(app!.serviceUrl!, t.conv, { attachments: [{ contentType: ADAPTIVE_CARD, content: questionCard(q) }], summary: `${app!.name} asks: ${q.text}`.slice(0, 200) });
-            return { q: q.id, conv: t.conv, ...(activityId ? { activityId } : {}), text: q.text, at: this.now() };
-          },
-          sendFiles: async (threads) => {
-            if (files.length) for (const t of threads) await this.sendFiles(owner, routineId, client!, app!.serviceUrl!, t.conv, files);
-          },
-          replaces: (open, t) => open.conv === t.conv,
+    const out = sayRunWords<Target, Ask>(
+      {
+        load: () => this.get<Replies>(owner, REPLY, routineId),
+        update: (change) => this.replies(owner, routineId, change),
+        open: async () => {
+          app = await this.get<AppRecord>(owner, APP, routineId);
+          if (!app?.secret || !app.serviceUrl) return false;
+          client = this.client(app);
+          return true;
         },
-        this.posted,
-        text,
-        final,
-        run,
-        question,
-        () => this.now(),
-      ),
-    );
+        post: async (t, said) => {
+          for (const part of splitText(said)) await client!.send(app!.serviceUrl!, t.conv, { text: part, textFormat: "markdown" });
+        },
+        ask: async (t, q) => {
+          // Its question as a card: a button per choice, and a box to write something else.
+          const activityId = await client!.send(app!.serviceUrl!, t.conv, { attachments: [{ contentType: ADAPTIVE_CARD, content: questionCard(q) }], summary: `${app!.name} asks: ${q.text}`.slice(0, 200) });
+          return { q: q.id, conv: t.conv, ...(activityId ? { activityId } : {}), text: q.text, at: this.now() };
+        },
+        sendFiles: async (threads) => {
+          if (files.length) for (const t of threads) await this.sendFiles(owner, routineId, client!, app!.serviceUrl!, t.conv, files);
+        },
+        replaces: (open, t) => open.conv === t.conv,
+      },
+      this.posted,
+      text,
+      final,
+      run,
+      question,
+      () => this.now(),
+      );
+    this.track(out);
+    const said = out.catch(() => undefined);
+    this.saying.set(key, said);
+    void said.then(() => {
+      if (this.saying.get(key) === said) this.saying.delete(key);
+    });
   }
 }
 
