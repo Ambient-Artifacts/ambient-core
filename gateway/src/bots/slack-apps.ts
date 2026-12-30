@@ -24,11 +24,12 @@ import { api, type Control } from "../control.ts";
 import type { MasterKey } from "../crypto.ts";
 import type { Owner, RoutineKeys } from "../routines/keys.ts";
 import type { Attachments } from "./attachments.ts";
-import { download, leftLine, takeFiles, THREAD_MAX, type EarlierRead, type OfferedFile, type ThreadMessage } from "../channels/channel-files.ts";
+import { download, leftLine, takeFiles, type EarlierRead, type OfferedFile } from "../channels/channel-files.ts";
 import { ChannelReadError, WINDOW, type ChannelAsk, type ChannelMessage, type ChannelPage, type ChannelReader } from "../channels/channel-read.ts";
 import { AMB, forAmb, type AmbDoorDeps } from "../channels/amb-doors.ts";
 import { answerBotQuestion, answerInTeamChannel, ASK_FOR_MS, messageBot, sayRunWords, TARGETS_MAX, type BotChannelPort } from "../channels/router.ts";
 import type { AmbChannel, OutFile } from "../channels/reach.ts";
+import { goesOnWith } from "../channels/follow-ups.ts";
 import { onlyLine, type BotAskers } from "./askers.ts";
 
 const WORKSPACE = "slack:workspace";
@@ -761,7 +762,9 @@ export class SlackApps implements ChannelReader {
     // mentions it comes as an app_mention too, and is taken there.
     const underOwnPost =
       e.type === "message" && !dm && !!e.thread_ts && (app.posts ?? []).some((p) => p.channel === e.channel && p.ts === e.thread_ts) && !(e.text ?? "").includes(`<@${app.botUserId}>`);
-    if (e.type !== "app_mention" && !dm && !underOwnPost) return;
+    // A reply in a thread it's in, without mentioning it (channels/follow-ups.ts).
+    const followUp = !dm && !underOwnPost && this.inThreadReply(app, e) && (await this.inThread(owner, routineId, e.channel!, e.thread_ts!));
+    if (e.type !== "app_mention" && !dm && !underOwnPost && !followUp) return;
     // Its own messages, other bots', edits and joins: not for it.
     // A message with files is subtype "file_share"; other subtypes (edits, joins) aren't for it.
     if (e.bot_id || (e.subtype && e.subtype !== "file_share") || !e.user || !e.channel || !e.ts || !app.botToken) return;
@@ -781,6 +784,7 @@ export class SlackApps implements ChannelReader {
     if (this.d.askers) void this.d.askers.saw(owner, routineId, { via: "slack", id: e.user, name: person.name }).catch(() => undefined);
     const company = !person.guest && !person.bot && (!person.team || !app.teamId || person.team === app.teamId);
     if (!app.installer || !(askers ? this.d.askers!.allows(askers, "slack", e.user, { installer: isOwner, company }) : isOwner)) {
+      if (followUp) return;
       const warnKey = `${routineId}:${e.channel}:${thread}`;
       if (!this.warned.has(warnKey)) {
         this.warned.add(warnKey);
@@ -788,27 +792,33 @@ export class SlackApps implements ChannelReader {
       }
       return;
     }
-    const text = (e.text ?? "").replace(new RegExp(`<@${app.botUserId}>`, "g"), "").trim();
+    let earlier = this.earlier(app, e, dm);
+    if (followUp) {
+      const read = await earlier.readThread();
+      if (!read || read.failed || !goesOnWith(read.messages, e.user)) return;
+      earlier = { readThread: async () => read };
+    }
+    const text = await this.plain(app.botToken, [(e.text ?? "").replace(new RegExp(`<@${app.botUserId}>`, "g"), "").trim(), shared(e)].filter(Boolean).join("\n"));
     // A reply where its question waits answers it (Answered, or refused with the reason: done).
-    if (text && !(e.files ?? []).length) {
+    if (text && !(e.files ?? []).length && (!followUp || isOwner)) {
       const r = await this.get<Replies>(owner, REPLY, routineId);
       const now = this.now();
       const waiting = [...(r?.asks ?? [])].reverse().find((x) => x.channel === e.channel && x.thread === thread && now - x.at < ASK_FOR_MS);
-      if (waiting && (await this.answerAsk(owner, routineId, app, waiting, slackToPlain(text), await this.nameOf(app.botToken, e.user))) !== "gone") return;
+      if (waiting && (await this.answerAsk(owner, routineId, app, waiting, text, await this.nameOf(app.botToken, e.user))) !== "gone") return;
     }
     const offered = (e.files ?? []).filter((f) => f.mode !== "tombstone" && f.mode !== "external");
     if (!text && !offered.length) return;
     const who = isOwner ? `${person.name} (your owner)` : person.name;
     const channelName = dm ? undefined : app.channels?.find((c) => c.id === e.channel)?.name;
-    const where = dm ? "in a direct message" : underOwnPost ? `in the thread under your post${channelName ? ` in #${channelName}` : ""}` : channelName ? `in #${channelName}` : "in a channel";
+    const where = dm ? "in a direct message" : underOwnPost ? `in the thread under your post${channelName ? ` in #${channelName}` : ""}` : followUp ? `in a thread you're in${channelName ? `, in #${channelName}` : ""}` : channelName ? `in #${channelName}` : "in a channel";
     const canRead = SlackApps.canFiles(app);
     const token = app.botToken;
     const channel = e.channel;
     // The rest is every platform's (channels/router.ts).
-    await messageBot(this.d, owner, routineId, this.port(owner, routineId, token, { channel, ts: e.ts, thread, channelName, ...this.earlier(app, e, dm) }), {
+    await messageBot(this.d, owner, routineId, this.port(owner, routineId, token, { channel, ts: e.ts, thread, channelName, ...earlier }), {
       who,
       where,
-      text: text ? slackToPlain(text) : undefined,
+      text: text || undefined,
       offered: offered.map((f): OfferedFile => ({
         name: f.name ?? f.title ?? "file",
         type: f.mimetype,
@@ -818,7 +828,20 @@ export class SlackApps implements ChannelReader {
       })),
       // A channel thread is a lane of its own (a DM is the main lane).
       ...(dm ? {} : { lane: `slack:${channel}:${thread}` }),
+      ...(followUp ? { followUp } : {}),
     }, () => this.now());
+  }
+
+  /** A person's reply in a channel's thread that mentions nobody: maybe one that goes on with the bot. */
+  private inThreadReply(app: AppRecord, e: SlackEvent): boolean {
+    return e.type === "message" && !!app.botToken && !e.bot_id && !!e.user && e.user !== app.botUserId && (!e.subtype || e.subtype === "file_share") && !!e.channel && !!e.ts && !!e.thread_ts && e.thread_ts !== e.ts && !/<@|<!/.test(e.text ?? "");
+  }
+
+  /** Whether a bot is in a thread: it answered there, is asked something there, or waits for an answer there. */
+  private async inThread(owner: Owner, routineId: string, channel: string, thread: string): Promise<boolean> {
+    const r = await this.get<Replies>(owner, REPLY, routineId);
+    if (r?.targets?.some((t) => t.channel === channel && t.ts === thread) || r?.asks?.some((a) => a.channel === channel && a.thread === thread)) return true;
+    return !!(await this.d.lanes?.get(owner, routineId, `slack:${channel}:${thread}`).catch(() => null));
   }
 
   // ---- buttons (Slack's interactivity) ----
@@ -938,15 +961,25 @@ export class SlackApps implements ChannelReader {
   private async onAmbEvent(owner: Owner, app: AppRecord, e: SlackEvent): Promise<void> {
     const amb = this.d.amb;
     const dm = e.type === "message" && e.channel_type === "im";
-    if (!amb || (e.type !== "app_mention" && !dm)) return;
+    if (!amb) return;
+    // A reply in a thread it answered in, without mentioning it (channels/follow-ups.ts).
+    const followUp = !dm && owner.kind === "team" && this.inThreadReply(app, e) && !!(await amb.inThread?.(owner.teamId, `slack:${e.channel}:${e.thread_ts}`).catch(() => false));
+    if (e.type !== "app_mention" && !dm && !followUp) return;
     if (e.bot_id || (e.subtype && e.subtype !== "file_share") || !e.user || !e.channel || !e.ts || !app.botToken) return;
     if (e.user === app.botUserId) return;
     const token = app.botToken;
     const thread = e.thread_ts ?? e.ts;
     const reply = (text: string) => this.post(token, e.channel!, dm ? "" : thread, text, true);
+    let earlier = this.earlier(app, e, dm);
+    if (followUp) {
+      const read = await earlier.readThread();
+      if (!read || read.failed || !goesOnWith(read.messages, e.user)) return;
+      earlier = { readThread: async () => read };
+    }
     const email = await this.emailOf(token, e.user);
     const account = email ? await amb.accountByEmail(owner, email).catch(() => null) : null;
     if (!account) {
+      if (followUp) return;
       const warnKey = `amb:${e.user}`;
       if (!this.warned.has(warnKey)) {
         this.warned.add(warnKey);
@@ -954,7 +987,7 @@ export class SlackApps implements ChannelReader {
       }
       return;
     }
-    const text = slackToPlain((e.text ?? "").replace(new RegExp(`<@${app.botUserId}>`, "g"), "").trim());
+    const text = await this.plain(token, [(e.text ?? "").replace(new RegExp(`<@${app.botUserId}>`, "g"), "").trim(), shared(e)].filter(Boolean).join("\n"));
     const canRead = SlackApps.canFiles(app);
     const taken = await takeFiles(
       (e.files ?? [])
@@ -964,16 +997,17 @@ export class SlackApps implements ChannelReader {
     const { files, left } = forAmb(taken.files);
     const all = [...taken.left, ...left];
     if (!text && !files.length && !all.length) return;
-    void this.call("reactions.add", token, { channel: e.channel, timestamp: e.ts, name: "eyes" }).catch(() => undefined);
+    // A follow-up may need no answer: no sign that one is coming.
+    if (!followUp) void this.call("reactions.add", token, { channel: e.channel, timestamp: e.ts, name: "eyes" }).catch(() => undefined);
     if (!dm) {
       // A channel: the team's Amb, with the team's brain only (channels/router.ts).
       await answerInTeamChannel(amb, owner, {
         kind: "slack",
         label: app.name,
         words: { channelNeedsTeam: "In a channel I answer from a team's brain, and this workspace is connected for one person. Write to me directly instead.", failed: (why) => `That didn't work just now (${why}).` },
-        ...this.earlier(app, e, dm),
+        ...earlier,
         reply: (said) => this.post(token, e.channel!, thread, said),
-      }, { asker: account, text: `${text}${leftLine(all)}`, files, conversation: `slack:${e.channel}:${thread}`, to: { slack: { channel: e.channel, thread } }, where: "channel" }, () => this.now());
+      }, { asker: account, text: `${text}${leftLine(all)}`, files, conversation: `slack:${e.channel}:${thread}`, to: { slack: { channel: e.channel, thread } }, where: "channel", ...(followUp ? { followUp } : {}) }, () => this.now());
       return;
     }
     // A direct message: their own Amb, and this chat is their Slack door to it.
@@ -985,24 +1019,38 @@ export class SlackApps implements ChannelReader {
 
   /** How the router reads what came before a message: its thread, or the channel when it's at the top of one. */
   private earlier(app: AppRecord, e: SlackEvent, dm: boolean): Pick<BotChannelPort, "readThread" | "readChannel"> {
-    const read = async (get: () => Promise<ThreadMessage[]>): Promise<EarlierRead> => {
+    const read = async (get: () => Promise<EarlierRead>): Promise<EarlierRead> => {
       try {
-        return { messages: await get() };
+        return await get();
       } catch (err) {
         return { messages: [], failed: (err as Error).message };
       }
     };
     return {
       readThread: async () => (e.thread_ts && e.thread_ts !== e.ts ? read(() => this.threadMessages(app, e.channel!, e.thread_ts!, e.ts!)) : null),
-      ...(dm ? {} : { readChannel: () => read(async () => (await this.history(app, e.channel!, { latest: e.ts!, limit: String(WINDOW) })).messages) }),
+      ...(dm ? {} : { readChannel: () => read(async () => ({ messages: (await this.history(app, e.channel!, { latest: e.ts!, limit: String(WINDOW) })).messages })) }),
     };
   }
 
-  /** A thread's messages before `beforeTs`, by name (its own as "you"): conversations.replies. */
-  private async threadMessages(app: AppRecord, channel: string, threadTs: string, beforeTs: string): Promise<ThreadMessage[]> {
-    const out = await this.readCall(app, "conversations.replies", { channel, ts: threadTs, limit: String(THREAD_MAX * 3) });
-    const before = (out.messages ?? []).filter((m) => m.ts && Number(m.ts) < Number(beforeTs));
-    return (await this.asMessages(app, before)).map(({ who, text, at }) => ({ who, text, at }));
+  /** A thread's messages before `beforeTs`, by name (its own as "you"). Too long to reach its end: said, its newest are what's missing. */
+  private async threadMessages(app: AppRecord, channel: string, threadTs: string, beforeTs: string): Promise<EarlierRead> {
+    const { messages: all, whole } = await this.wholeThread(app, channel, threadTs);
+    const before = all.filter((m) => m.ts && Number(m.ts) < Number(beforeTs));
+    const messages = (await this.asMessages(app, before)).map(({ who, text, at, by }) => ({ who, text, at, ...(by ? { by } : {}) }));
+    return { messages, ...(whole ? {} : { failed: "the thread is too long to read to its end, so its newest messages are missing." }) };
+  }
+
+  /** A thread, page by page: Slack gives it oldest first, so its newest messages are on the last page. */
+  private async wholeThread(app: AppRecord, channel: string, ts: string, range: { latest?: string; oldest?: string; inclusive?: string } = {}): Promise<{ messages: SlackEvent[]; whole: boolean }> {
+    const messages: SlackEvent[] = [];
+    let cursor = "";
+    for (let i = 0; i < THREAD_PAGES; i++) {
+      const out = await this.readCall(app, "conversations.replies", { channel, ts, limit: "200", ...range, ...(cursor ? { cursor } : {}) });
+      messages.push(...(out.messages ?? []));
+      cursor = out.response_metadata?.next_cursor ?? "";
+      if (!cursor) return { messages, whole: true };
+    }
+    return { messages, whole: false };
   }
 
   /** A channel's newest messages in a range (Slack's times), oldest first: conversations.history. */
@@ -1032,7 +1080,7 @@ export class SlackApps implements ChannelReader {
       const appName = m.bot_profile?.name ?? m.username;
       const who = m.user && m.user === app.botUserId ? "you" : m.bot_id ? `${appName ?? (m.user ? await this.nameOf(app.botToken!, m.user) : "An app")} (app)` : m.user ? await this.nameOf(app.botToken!, m.user) : "Someone";
       const files = m.files?.length ? ` [${m.files.map((f) => f.name ?? "file").join(", ")}]` : "";
-      out.push({ id: m.ts, who, text: `${slackToPlain(said(m).replaceAll(`<@${app.botUserId}>`, "@you"))}${files}`, at: Math.round(Number(m.ts) * 1000), ...(m.reply_count ? { replies: m.reply_count, ...(m.latest_reply ? { lastReply: Math.round(Number(m.latest_reply) * 1000) } : {}) } : {}) });
+      out.push({ id: m.ts, who, text: `${await this.plain(app.botToken!, said(m).replaceAll(`<@${app.botUserId}>`, "@you"))}${files}`, at: Math.round(Number(m.ts) * 1000), ...(m.user ? { by: m.user } : {}), ...(m.reply_count ? { replies: m.reply_count, ...(m.latest_reply ? { lastReply: Math.round(Number(m.latest_reply) * 1000) } : {}) } : {}) });
     }
     return out;
   }
@@ -1061,15 +1109,8 @@ export class SlackApps implements ChannelReader {
     if (!ask.thread) {
       return this.history(app, channel, { ...range, limit: String(ask.limit) });
     }
-    // A thread comes oldest first: to its end, and the newest of it kept.
-    const all: SlackEvent[] = [];
-    let cursor = "";
-    for (let i = 0; i < THREAD_PAGES; i++) {
-      const out = await this.readCall(app, "conversations.replies", { channel, ts: ask.thread, limit: "200", ...range, ...(cursor ? { cursor } : {}) });
-      all.push(...(out.messages ?? []));
-      cursor = out.response_metadata?.next_cursor ?? "";
-      if (!cursor) break;
-    }
+    // To its end, and the newest of it kept.
+    const { messages: all } = await this.wholeThread(app, channel, ask.thread, range);
     const messages = await this.asMessages(app, all.filter((m) => ask.until === undefined || Number(m.ts) < ask.until / 1000));
     return { messages: messages.slice(-ask.limit), more: messages.length > ask.limit };
   }
@@ -1174,6 +1215,13 @@ export class SlackApps implements ChannelReader {
     const app = await this.get<AppRecord>(owner, APP, routineId);
     if (!app?.botToken || !app.installer) return null;
     return { id: app.installer, name: await this.nameOf(app.botToken, app.installer) };
+  }
+
+  /** Slack's markup as plain text, the people it mentions by name (Slack only sends their ids). */
+  private async plain(token: string, text: string): Promise<string> {
+    const names = new Map<string, string>();
+    for (const [, id] of text.matchAll(MENTION)) if (!names.has(id!)) names.set(id!, await this.nameOf(token, id!));
+    return slackToPlain(text.replace(MENTION, (_m, id: string) => `@${names.get(id)}`));
   }
 
   private async nameOf(token: string, user: string): Promise<string> {
@@ -1314,7 +1362,7 @@ interface SlackEvent {
   bot_profile?: { name?: string };
   username?: string;
   text?: string;
-  attachments?: { fallback?: string; pretext?: string; title?: string; text?: string }[];
+  attachments?: { fallback?: string; pretext?: string; title?: string; text?: string; is_share?: boolean; is_msg_unfurl?: boolean; author_name?: string }[];
   channel?: string;
   ts?: string;
   thread_ts?: string;
@@ -1327,8 +1375,24 @@ const firstLine = (text: string) => text.split("\n")[0]!.trim();
 
 /** What a message says: its text, else what its attachments say (monitoring tools often only have those). */
 function said(m: SlackEvent): string {
-  return m.text?.trim() || (m.attachments ?? []).map((a) => [a.pretext, a.title, a.text].filter(Boolean).join("\n") || a.fallback || "").join("\n");
+  const text = m.text?.trim() || (m.attachments ?? []).filter((a) => !isShared(a)).map((a) => [a.pretext, a.title, a.text].filter(Boolean).join("\n") || a.fallback || "").join("\n");
+  return [text, shared(m)].filter(Boolean).join("\n");
 }
+
+const isShared = (a: { is_share?: boolean; is_msg_unfurl?: boolean }) => !!(a.is_share || a.is_msg_unfurl);
+
+/** The messages passed on with this one (Slack's "Forward", or a link to a message), with who wrote them. */
+function shared(m: SlackEvent): string {
+  return (m.attachments ?? [])
+    .filter(isShared)
+    .map((a) => ({ by: a.author_name, text: a.text || a.fallback || "" }))
+    .filter((a) => a.text)
+    .map((a) => `[A message they passed on${a.by ? `, by ${a.by}` : ""}: ${a.text}]`)
+    .join("\n");
+}
+
+/** Someone mentioned, as Slack writes it: <@U1>, or <@U1|name>. */
+const MENTION = /<@([UW][A-Z0-9_]+)(?:\|[^>]*)?>/g;
 
 /** What an app's post says, as plain text. */
 function alertText(m: SlackEvent): string {
@@ -1348,6 +1412,8 @@ export function slackToPlain(text: string): string {
     .replace(/<(https?:[^|>]+)\|([^>]+)>/g, "$2 ($1)")
     .replace(/<(https?:[^>]+)>/g, "$1")
     .replace(/<#[A-Z0-9]+\|([^>]+)>/g, "#$1")
+    .replace(/<!subteam\^[A-Z0-9]+(?:\|@?([^>]+))?>/g, (_m, name?: string) => (name ? `@${name}` : "@a group"))
+    .replace(/<!(here|channel|everyone)(?:\|[^>]*)?>/g, "@$1")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&amp;/g, "&");

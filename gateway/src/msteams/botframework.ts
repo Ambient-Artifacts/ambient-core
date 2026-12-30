@@ -27,7 +27,7 @@ export interface Activity {
   attachments?: { contentType: string; contentUrl?: string; content?: unknown; name?: string }[];
   membersAdded?: { id: string; name?: string }[];
   membersRemoved?: { id: string; name?: string }[];
-  entities?: { type: string; mentioned?: { id: string }; text?: string }[];
+  entities?: { type: string; mentioned?: { id: string }; text?: string; quotedReply?: { senderName?: string | null; preview?: string | null } }[];
   channelData?: {
     tenant?: { id: string };
     team?: { id: string; name?: string; aadGroupId?: string };

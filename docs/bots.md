@@ -1567,6 +1567,21 @@ serves depends on where it's written to, decided in code, never by the model:
   again). Graph lists threads by their last answer and takes no dates, so a range is found by
   reading up to 6 pages of 50 threads, and a thread answered in the range counts. What a card says
   is read too. Group chats can't be read: that consent covers a team's channels only.
+- **Follow-ups in a thread** (`gateway/src/channels/follow-ups.ts`). In a channel's thread a bot or
+  a team's Amb already answered in (or a bot is answering, or asked something), whoever mentioned it
+  there goes on without mentioning it again. Code decides first, from the thread: the reply mentions
+  no one, its writer has mentioned the bot in this thread, and nobody else has written since the bot
+  last spoke or was asked. So people who talk to each other are left alone, and with two bots in a
+  thread the one that answered last hears it. Then the bot itself: when nothing needs saying (a
+  "thanks", a word to someone else) it answers `NO_ANSWER_NEEDED`, which is never posted or shown. A
+  follow-up gets no 👀 and no "typing", since an answer may not come, and someone who may not ask the
+  bot, or a paused bot, isn't told so. A bot's open question is answered this way only by its owner.
+  In the bot's thread in Ambient the follow-up is shown like any message to it. A thread that can't
+  be read hears mentions only; so do group chats, and a thread Amb is still giving its first answer in.
+- **Who and what a message means.** People it mentions reach the bot by name (Slack sends only their
+  ids), and a message quoted or passed on with it comes with its text and who wrote it. Of a thread
+  over 30 messages it gets the first and the newest 29, and is told how many are left out. A Slack
+  thread is read to its end, up to 2,000 messages; a longer one is said to be missing its newest.
 - **What it read isn't kept** (`gateway/src/channels/earlier.ts`). A bot's thread in Ambient shows
   what was asked and what the bot answered, never the channel's or thread's earlier messages: a team
   bot's thread is read by the whole team, also by people who aren't in that (private) channel. They
