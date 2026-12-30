@@ -130,8 +130,40 @@ export interface McpTool {
   description: string;
   /** The tool's JSON Schema for its arguments, as the server gave it (a very long one with shorter descriptions, fitSchema). */
   inputSchema: Record<string, unknown>;
-  /** The server says it only reads (readOnlyHint): what a run that answers another bot may use (bots/asks.ts). */
+  /** What the server says about it: it only reads, or it changes something. Neither: it didn't say (whileAnswering). */
   readOnly?: true;
+  writes?: true;
+}
+
+const READS = new Set("get list search find read fetch query lookup view show describe count check retrieve analyze analyse".split(" "));
+const CHANGES = new Set(
+  "create add insert new write update edit modify change set patch put upsert replace rename move copy duplicate delete remove drop clear purge trash archive unarchive restore send post reply forward comment publish unpublish share invite assign schedule book cancel approve reject merge close reopen enable disable toggle start stop trigger deploy upload import submit pay buy charge refund transfer".split(" "),
+);
+
+/**
+ * Whether a tool's name says it changes something: its first verb decides ("get_send_status" reads,
+ * "notion-update-page" changes), in each part of a name joined with "and" or "or"
+ * ("find_and_replace", "get_or_create").
+ */
+export function nameChanges(name: string): boolean {
+  const words = name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/);
+  let decided = false;
+  for (const w of words) {
+    if (w === "and" || w === "or") decided = false;
+    else if (!decided && CHANGES.has(w)) return true;
+    else if (READS.has(w)) decided = true;
+  }
+  return false;
+}
+
+/**
+ * Whether a run that only answers another bot's question may use a tool (bots/asks.ts): what the
+ * server says about it, and its name where the server says nothing. A tool that leaves both open is
+ * there: many servers mark none, and looking something up there is often why the bot is asked. That
+ * it only reads with such a one is an instruction (answerSystem), as with its secrets.
+ */
+export function whileAnswering(t: Pick<McpTool, "name" | "readOnly" | "writes">): boolean {
+  return t.readOnly === true || (!t.writes && !nameChanges(t.name));
 }
 
 interface Stored {
@@ -610,7 +642,9 @@ export class McpConnections {
           name: t.name,
           description: (t.description ?? "").slice(0, DESCRIPTION_MAX),
           inputSchema: fitSchema((t.inputSchema ?? {}) as Record<string, unknown>),
-          ...(t.annotations?.readOnlyHint === true ? { readOnly: true as const } : {}),
+          // Only what it says itself: a hint left out isn't the protocol's default here ("it changes
+          // things"), or every server without hints would lose all its tools.
+          ...(t.annotations?.readOnlyHint === true ? { readOnly: true as const } : t.annotations?.readOnlyHint === false || t.annotations?.destructiveHint === true ? { writes: true as const } : {}),
         };
       });
     } catch (err) {
@@ -633,6 +667,13 @@ export class McpConnections {
 
   private view(c: Stored): McpConnection {
     return view(c, this.entryOf(c));
+  }
+
+  /** Of a connection's tools, those for a run that only answers another bot: none that act as the person, whose yes it can't ask for. */
+  async answering(owner: Owner, id: string, tools: McpTool[]): Promise<McpTool[]> {
+    const c = await this.read(owner, id);
+    const acts = c ? (this.entryOf(c)?.acts?.tools ?? []) : [];
+    return tools.filter((t) => whileAnswering(t) && !acts.includes(t.name));
   }
 
   /** The tools this bot (or Amb) gets of a connection: those that act as the person only where they allowed that, the preview never. */

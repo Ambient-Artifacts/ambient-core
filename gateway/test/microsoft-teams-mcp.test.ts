@@ -221,6 +221,9 @@ describe("giving a bot one's Teams chats", () => {
     const mcp = s.folders.mcp!;
     const me = { kind: "user" as const, uid: lena.user.uid };
     expect((await mcp.granted(me, id, { amb: true }))!.tools.map((t) => t.name)).not.toContain("send_chat_message");
+    // Nor has a run that only answers another bot, whatever the tool says about itself: it can't ask its owner.
+    const tool = (name: string) => ({ name, description: "", inputSchema: {}, readOnly: true as const });
+    expect((await mcp.answering(me, id, [tool("list_chats"), tool("send_chat_message")])).map((t) => t.name)).toEqual(["list_chats"]);
     await expect(mcp.call(me, id, { amb: true }, "send_chat_message", { chatId: CHAT, text: "x" })).rejects.toThrow();
     expect(sent()).toHaveLength(1);
   });

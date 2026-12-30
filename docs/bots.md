@@ -1140,8 +1140,11 @@ It reads; the question may carry words from strangers the asking bot has read.
 
 - Of Ambient's MCP it has the reading tools only (`ANSWER_TOOLS`). `ask_owner`, wake-ups, messages
   and files into the thread, and changes to its own files are refused (`answering`).
-- Of the services it's connected to, only tools the service itself marks as reading
-  (`readOnlyHint`); a tool without the mark isn't there.
+- Of the services it's connected to, no tool the service marks as changing something, none whose
+  name says so when it isn't marked (`delete_page`, `issues-create`), and none that acts as the
+  person. A tool that leaves it open (`run_query`, no mark) is there: many services mark none, and
+  looking something up there is often why the bot is asked. Not writing with it is an instruction.
+- Asked for work, it says what's needed and that the other bot can hand it over.
 - No browser, no Slack token, and a token from Ambient's GitHub App that only reads.
 - Secrets granted to it (a `GH_TOKEN` of its own, an API key) are there, since what they open is
   often why it's asked. Not writing with those is an instruction, not a lock.
