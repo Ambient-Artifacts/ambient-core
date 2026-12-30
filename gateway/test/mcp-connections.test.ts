@@ -11,7 +11,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { McpError } from "@modelcontextprotocol/sdk/types.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
-import { fitSchema, slugOf } from "../src/bots/mcp-connections.ts";
+import { fitSchema, slugOf, whileAnswering } from "../src/bots/mcp-connections.ts";
 import { CATALOG, CATEGORIES } from "../src/bots/mcp-catalog.ts";
 import { sha256Hex } from "../src/crypto.ts";
 import { appCall, mcpClient, signIn, startStack, text, type AppSession, type Stack } from "./helpers.ts";
@@ -222,6 +222,8 @@ beforeAll(async () => {
           return { content: [{ type: "text", text: `Found “${title}”: 3 paragraphs.` }] };
         });
         server.registerTool("delete_page", { description: "Deletes a page.", inputSchema: { id: z.string() } }, async () => ({ content: [{ type: "text", text: "No such page." }], isError: true }));
+        server.registerTool("run_query", { description: "Runs a query over the pages.", inputSchema: { query: z.string() } }, async ({ query }) => ({ content: [{ type: "text", text: `12 rows for ${query}` }] }));
+        server.registerTool("page_history", { description: "Rolls a page back.", inputSchema: { id: z.string() }, annotations: { readOnlyHint: false } }, async () => ({ content: [{ type: "text", text: "Rolled back." }] }));
         const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
         res.on("close", () => {
           void transport.close();
@@ -303,7 +305,7 @@ describe("connecting a server", () => {
     expect(out.status).toBe(201);
     const c = out.json.connection as Connection;
     expect(c).toMatchObject({ name: "Pages", slug: "pages", hasKey: true, bots: [], amb: false });
-    expect(c.tools.map((t) => t.name)).toEqual(["find_page", "delete_page"]);
+    expect(c.tools.map((t) => t.name)).toEqual(["find_page", "delete_page", "run_query", "page_history"]);
     expect(JSON.stringify(out.json)).not.toContain(KEY);
     const list = (await call("GET", "/v1/app/mcp-connections")).json;
     expect(JSON.stringify(list)).not.toContain(KEY);
@@ -345,7 +347,7 @@ describe("who has it", () => {
 
     const client = await relay(run.mcp![0]!.path, run.runToken);
     const tools = await client.listTools();
-    expect(tools.tools.map((t) => t.name)).toEqual(["find_page", "delete_page"]);
+    expect(tools.tools.map((t) => t.name)).toEqual(["find_page", "delete_page", "run_query", "page_history"]);
     expect(tools.tools[0]!.inputSchema).toMatchObject({ type: "object", properties: { title: { type: "string" } } });
     const before = seen.length;
     const found = await client.callTool({ name: "find_page", arguments: { title: "Roadmap" } });
@@ -375,7 +377,7 @@ describe("who has it", () => {
     await expect(relay(`/v1/bot/mcp/${id}`, run.runToken)).rejects.toThrow();
   });
 
-  it("a run that only answers another bot gets the service's reading tools, and no other works", async () => {
+  it("a run that only answers another bot looks things up, also with tools that aren't marked, and changes nothing", async () => {
     await hostCall(host, "POST", "/v1/host/sync", { info });
     const asking = await startRun(other);
     Object.assign((s.folders.asks as unknown as { d: { waitMs: number } }).d, { waitMs: 10 });
@@ -383,9 +385,10 @@ describe("who has it", () => {
     const run = await startRun(writer);
     expect(JSON.stringify(run)).toContain("Is there a page about the roadmap?");
     const client = await relay(`/v1/bot/mcp/${id}`, run.runToken);
-    expect((await client.listTools()).tools.map((t) => t.name)).toEqual(["find_page"]);
+    expect((await client.listTools()).tools.map((t) => t.name)).toEqual(["find_page", "run_query"]);
     expect(text(await client.callTool({ name: "find_page", arguments: { title: "Roadmap" } }))).toContain("Found");
-    expect(text(await client.callTool({ name: "delete_page", arguments: { id: "x" } }))).toContain("only tools that read");
+    expect(text(await client.callTool({ name: "run_query", arguments: { query: "signups" } }))).toBe("12 rows for signups");
+    for (const name of ["delete_page", "page_history"]) expect(text(await client.callTool({ name, arguments: { id: "x" } }))).toContain("can hand it over to you");
     await client.close().catch(() => undefined);
     await hostCall(host, "POST", `/v1/host/runs/${run.run.id}`, { status: "succeeded", summary: "Yes, one." });
     await hostCall(host, "POST", `/v1/host/runs/${asking.run.id}`, { status: "succeeded", summary: "ok" });
@@ -406,7 +409,7 @@ describe("who has it", () => {
     expect(text(await mcp.callTool({ name: "grant_mcp_connection", arguments: { connection: id, bot: other, on: true } }))).toBe("Other has Pages from its next run.");
     expect(text(await mcp.callTool({ name: "grant_mcp_connection", arguments: { connection: id, amb: true, on: false } }))).toBe("Ambient doesn't have Pages anymore.");
     const added = text(await mcp.callTool({ name: "mcp_connections", arguments: { add: { name: "Pages again", url: serviceUrl, key: KEY } } }));
-    expect(added).toContain("Connected Pages again (2 tools)");
+    expect(added).toContain("Connected Pages again (4 tools)");
     expect(added).not.toContain(KEY);
     await mcp.close();
     const list = (await call("GET", "/v1/app/mcp-connections")).json.connections as Connection[];
@@ -836,7 +839,7 @@ describe("checking that a connection works (the nightly check and its maintainer
   it("without a read call it knows, a service is checked up to its tools", async () => {
     folder().probes = {};
     const [c] = await check(pagesId);
-    expect(c).toMatchObject({ id: pagesId, catalog: "pagescheck", ok: true, tools: 2, added: [], removed: [], probe: null });
+    expect(c).toMatchObject({ id: pagesId, catalog: "pagescheck", ok: true, tools: 4, added: [], removed: [], probe: null });
     expect(c!.failed).toBeUndefined();
   });
 
@@ -875,7 +878,7 @@ describe("checking that a connection works (the nightly check and its maintainer
     const pat = String((await call("POST", "/v1/app/pats", { label: "Maintainer" })).json.token);
     const mcp = await mcpClient(`${s.origin}/mcp`, pat);
     const out = text(await mcp.callTool({ name: "mcp_connections", arguments: { check: pagesId } }));
-    expect(out).toMatch(/^works: Pages check \(2 tools, tried find_page, \d+ ms\)$/);
+    expect(out).toMatch(/^works: Pages check \(4 tools, tried find_page, \d+ ms\)$/);
     await mcp.close();
   });
 });
@@ -966,5 +969,22 @@ describe("a tool with a very long schema (Google Analytics' run_report)", () => 
     expect(fitSchema(small)).toBe(small);
     const huge = { type: "object", properties: { rows: { type: "array", items: { enum: Array.from({ length: 5_000 }, (_, i) => `value-${i}`) } } }, required: ["rows"] };
     expect(fitSchema(huge)).toEqual({ type: "object", properties: { rows: { type: "array" } }, required: ["rows"] });
+  });
+});
+
+describe("what a run that answers another bot may use of a service", () => {
+  const may = (name: string, says: { readOnly?: true; writes?: true } = {}) => whileAnswering({ name, ...says });
+
+  it("goes by what the service says, then by the name", () => {
+    expect(may("delete_page", { readOnly: true })).toBe(true);
+    expect(may("query", { writes: true })).toBe(false);
+  });
+
+  it("lets a tool be that leaves it open", () => {
+    for (const name of ["run_query", "execute_sql", "insights", "get_send_status", "list_updates", "getPostStats", "notion-search", "find_or_list", "posts"]) expect([name, may(name)]).toEqual([name, true]);
+  });
+
+  it("holds back one named as if it changes something", () => {
+    for (const name of ["create_issue", "notion-update-page", "issues-create", "deleteDashboard", "email.send", "get_or_create", "find_and_replace", "pull_request_review_write", "API-patch-page"]) expect([name, may(name)]).toEqual([name, false]);
   });
 });

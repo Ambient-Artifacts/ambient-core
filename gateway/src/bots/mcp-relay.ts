@@ -73,8 +73,8 @@ export function mcpRelayRouter(d: {
       // Not theirs, taken away or removed: the same answer, so a run can't probe for ids.
       if (!granted) return res.status(404).json({ error: "not_found", error_description: "This connection isn't given to you." });
       res.locals.me = me;
-      // A run that answers another bot only reads: the tools the service itself marks so.
-      res.locals.granted = me.readOnly ? { ...granted, tools: granted.tools.filter((t) => t.readOnly) } : granted;
+      // A run that answers another bot only reads: no tool that says, or is named as if, it changes something.
+      res.locals.granted = me.readOnly ? { ...granted, tools: await connections.answering(me.owner, String(req.params.id), granted.tools) } : granted;
       next();
     } catch (err) {
       next(err);
@@ -92,7 +92,7 @@ export function mcpRelayRouter(d: {
     }));
     server.setRequestHandler(CallToolRequestSchema, async (request) => {
       try {
-        if (me.readOnly && !granted.tools.some((t) => t.name === request.params.name)) throw new McpConnectionError("read_only", "You're answering another bot's question: only tools that read can be used in this run.", 403);
+        if (me.readOnly && !granted.tools.some((t) => t.name === request.params.name)) throw new McpConnectionError("read_only", "You're answering another bot's question, so tools that change something can't be used in this run. If it needs that, say so in your answer: the other bot can hand it over to you.", 403);
         // A bot's run can be confirmed for by its owner; Amb's session on a computer can't yet.
         const confirm = me.runTokenHash && !me.readOnly && d.confirmations ? d.confirmations.forRun(me.runTokenHash, id, granted.name) : undefined;
         const out = await connections.call(me.owner, id, me.who, request.params.name, (request.params.arguments ?? {}) as Record<string, unknown>, confirm);
