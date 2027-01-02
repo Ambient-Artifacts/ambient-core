@@ -1,7 +1,9 @@
 // Encrypted personal wiki. The gateway encrypts before calling and decrypts
-// after reading; nothing here can read note text.
+// after reading; nothing here can read note text, or keeps a page's path in the clear
+// (personalPages.path in the schema).
 import { v } from "convex/values";
-import { mutation, query } from "./_generated/server.js";
+import type { Doc, Id } from "./_generated/dataModel.js";
+import { mutation, query, type QueryCtx } from "./_generated/server.js";
 import { assertAccount } from "./lib/account.js";
 import { assertService, secretArg } from "./lib/service.js";
 
@@ -23,9 +25,27 @@ export const putKeyIfAbsent = mutation({
     if (k) return { masterKeyId: k.masterKeyId, wrapped: k.wrapped };
     await assertAccount(ctx, uid);
     await ctx.db.insert("userKeys", { userId: uid, masterKeyId, wrapped, createdAt: now });
+    // No key, so no pages yet: theirs never have a readable path.
+    await ctx.db.patch(uid, { sealPaths: true });
     return { masterKeyId, wrapped };
   },
 });
+
+/** The sealed path of a row, null on one from before (then `path` is the path itself). */
+const sealedPath = (r: { pathIv?: string; pathCiphertext?: string }) => (r.pathIv && r.pathCiphertext ? { iv: r.pathIv, ciphertext: r.pathCiphertext } : null);
+
+/** A page's rows by its path's key and by the path itself (from before). Two only if an older gateway wrote one meanwhile; newest first. */
+async function rowsOf<T extends "personalPages" | "personalTombstones">(ctx: QueryCtx, table: T, uid: Id<"users">, path: string, key: string | undefined): Promise<Doc<T>[]> {
+  const out: Doc<T>[] = [];
+  for (const p of key === undefined ? [path] : [key, path]) {
+    const row = await ctx.db
+      .query(table as "personalPages")
+      .withIndex("by_user_path", (q) => q.eq("userId", uid).eq("path", p))
+      .unique();
+    if (row) out.push(row as unknown as Doc<T>);
+  }
+  return out.sort((a, b) => b.seq - a.seq);
+}
 
 export const seq = query({
   args: { ...secretArg, uid: v.id("users") },
@@ -46,7 +66,7 @@ export const list = query({
       .collect();
     return {
       seq: user?.personalSeq ?? 0,
-      pages: pages.map((p) => ({ path: p.path, hash: p.hash, iv: p.iv, ciphertext: p.ciphertext, updated: p.updated, origin: p.origin ?? "phone" })),
+      pages: pages.map((p) => ({ path: p.path, sealedPath: sealedPath(p), hash: p.hash, iv: p.iv, ciphertext: p.ciphertext, updated: p.updated, origin: p.origin ?? "phone" })),
     };
   },
 });
@@ -72,7 +92,7 @@ export const listPart = query({
         break;
       }
       bytes += p.ciphertext.length + p.path.length;
-      pages.push(contents ? { path: p.path, hash: p.hash, iv: p.iv, ciphertext: p.ciphertext, updated: p.updated, origin: p.origin ?? "phone" } : { path: p.path, hash: p.hash, iv: "", ciphertext: "", updated: p.updated, origin: p.origin ?? "phone" });
+      pages.push(contents ? { path: p.path, sealedPath: sealedPath(p), hash: p.hash, iv: p.iv, ciphertext: p.ciphertext, updated: p.updated, origin: p.origin ?? "phone" } : { path: p.path, sealedPath: sealedPath(p), hash: p.hash, iv: "", ciphertext: "", updated: p.updated, origin: p.origin ?? "phone" });
     }
     return { seq: user?.personalSeq ?? 0, pages, next };
   },
@@ -92,9 +112,15 @@ export const paths = query({
   },
 });
 
+/**
+ * A path's key and the sealed path. The gateway always sends them, next to the path, which is only
+ * used to find a row from before; absent from a gateway from before.
+ */
+const sealed = v.optional(v.object({ key: v.string(), iv: v.string(), ciphertext: v.string() }));
+
 const op = v.union(
-  v.object({ op: v.literal("upsert"), path: v.string(), hash: v.string(), iv: v.string(), ciphertext: v.string(), updated: v.string() }),
-  v.object({ op: v.literal("delete"), path: v.string() }),
+  v.object({ op: v.literal("upsert"), path: v.string(), sealed, hash: v.string(), iv: v.string(), ciphertext: v.string(), updated: v.string() }),
+  v.object({ op: v.literal("delete"), path: v.string(), sealed }),
 );
 
 /**
@@ -112,30 +138,26 @@ export const apply = mutation({
     let seq = user.personalSeq;
     let applied = 0;
     for (const o of ops) {
-      const existing = await ctx.db
-        .query("personalPages")
-        .withIndex("by_user_path", (q) => q.eq("userId", uid).eq("path", o.path))
-        .unique();
-      const tomb = await ctx.db
-        .query("personalTombstones")
-        .withIndex("by_user_path", (q) => q.eq("userId", uid).eq("path", o.path))
-        .unique();
+      const [existing, ...older] = await rowsOf(ctx, "personalPages", uid, o.path, o.sealed?.key);
+      const tombs = await rowsOf(ctx, "personalTombstones", uid, o.path, o.sealed?.key);
+      const named =
+        user.sealPaths && o.sealed
+          ? { path: o.sealed.key, pathIv: o.sealed.iv, pathCiphertext: o.sealed.ciphertext }
+          : { path: o.path };
       if (o.op === "delete") {
         if (existing) {
-          await ctx.db.delete(existing._id);
+          for (const row of [existing, ...older, ...tombs]) await ctx.db.delete(row._id);
           seq++;
           applied++;
-          const t = { userId: uid, path: o.path, seq, origin, at: Date.now() };
-          if (tomb) await ctx.db.replace(tomb._id, t);
-          else await ctx.db.insert("personalTombstones", t);
+          await ctx.db.insert("personalTombstones", { userId: uid, ...named, seq, origin, at: Date.now() });
         }
         continue;
       }
       if (existing?.hash === o.hash) continue;
-      if (tomb) await ctx.db.delete(tomb._id);
+      for (const row of [...older, ...tombs]) await ctx.db.delete(row._id);
       seq++;
       applied++;
-      const doc = { userId: uid, path: o.path, hash: o.hash, iv: o.iv, ciphertext: o.ciphertext, updated: o.updated, seq, origin };
+      const doc = { userId: uid, ...named, hash: o.hash, iv: o.iv, ciphertext: o.ciphertext, updated: o.updated, seq, origin };
       if (existing) await ctx.db.replace(existing._id, doc);
       else await ctx.db.insert("personalPages", doc);
     }
@@ -148,16 +170,14 @@ export const apply = mutation({
 
 /** Current versions of some pages (encrypted), to merge a phone upload with the server's version. */
 export const getMany = query({
-  args: { ...secretArg, uid: v.id("users"), paths: v.array(v.string()) },
-  handler: async (ctx, { secret, uid, paths }) => {
+  args: { ...secretArg, uid: v.id("users"), pages: v.optional(v.array(v.object({ path: v.string(), key: v.string() }))), /** From a gateway from before `pages`. */ paths: v.optional(v.array(v.string())) },
+  handler: async (ctx, { secret, uid, pages, paths = [] }) => {
     assertService(secret);
     const out = [];
-    for (const path of paths.slice(0, 200)) {
-      const p = await ctx.db
-        .query("personalPages")
-        .withIndex("by_user_path", (q) => q.eq("userId", uid).eq("path", path))
-        .unique();
-      if (p) out.push({ path: p.path, hash: p.hash, iv: p.iv, ciphertext: p.ciphertext, updated: p.updated, origin: p.origin ?? "phone" });
+    const wanted: { path: string; key?: string }[] = pages ?? paths.map((path) => ({ path }));
+    for (const w of wanted.slice(0, 200)) {
+      const [p] = await rowsOf(ctx, "personalPages", uid, w.path, w.key);
+      if (p) out.push({ path: p.path, sealedPath: sealedPath(p), hash: p.hash, iv: p.iv, ciphertext: p.ciphertext, updated: p.updated, origin: p.origin ?? "phone" });
     }
     return out;
   },
@@ -200,9 +220,76 @@ export const changedSince = query({
     return {
       pages: pages
         .filter((p) => !mine(p.origin) && within(p.seq))
-        .map((p) => ({ path: p.path, hash: p.hash, iv: p.iv, ciphertext: p.ciphertext, updated: p.updated, seq: p.seq })),
-      deleted: tombs.filter((t) => !mine(t.origin) && within(t.seq)).map((t) => ({ path: t.path, seq: t.seq })),
+        .map((p) => ({ path: p.path, sealedPath: sealedPath(p), hash: p.hash, iv: p.iv, ciphertext: p.ciphertext, updated: p.updated, seq: p.seq })),
+      deleted: tombs.filter((t) => !mine(t.origin) && within(t.seq)).map((t) => ({ path: t.path, sealedPath: sealedPath(t), seq: t.seq })),
       through: Number.isFinite(through) ? through : null,
     };
+  },
+});
+
+/** From now on this account's pages are written with sealed paths; `readablePaths` are the ones left. */
+export const startSealingPaths = mutation({
+  args: { ...secretArg, uid: v.id("users") },
+  handler: async (ctx, { secret, uid }) => {
+    assertService(secret);
+    await assertAccount(ctx, uid);
+    await ctx.db.patch(uid, { sealPaths: true });
+  },
+});
+
+/** Rows whose path is still in the clear, as many as sealPaths takes in one call; both empty: none left. */
+export const readablePaths = query({
+  args: { ...secretArg, uid: v.id("users") },
+  handler: async (ctx, { secret, uid }) => {
+    assertService(secret);
+    const MOST = 200;
+    // The keys start with "~", which sorts after every path (wiki/…, raw/…).
+    const pages: { id: Id<"personalPages">; path: string }[] = [];
+    let bytes = 0;
+    for await (const p of ctx.db.query("personalPages").withIndex("by_user_path", (q) => q.eq("userId", uid).lt("path", "~"))) {
+      pages.push({ id: p._id, path: p.path });
+      bytes += p.ciphertext.length;
+      if (pages.length >= MOST || bytes > SEAL_BYTES) break;
+    }
+    const tombstones = (
+      await ctx.db
+        .query("personalTombstones")
+        .withIndex("by_user_path", (q) => q.eq("userId", uid).lt("path", "~"))
+        .take(MOST)
+    ).map((t) => ({ id: t._id, path: t.path }));
+    return { pages, tombstones };
+  },
+});
+
+/** Pages are at most about 1 MB, and sealing one rewrites its row: well under what a mutation may read and write. */
+const SEAL_BYTES = 3_000_000;
+
+/**
+ * Put sealed paths in place of readable ones. Nothing changed for the devices, so `seq` stays and
+ * no device pulls anything. A row that changed or went since it was read is left alone.
+ */
+export const sealPaths = mutation({
+  args: {
+    ...secretArg,
+    uid: v.id("users"),
+    pages: v.array(v.object({ id: v.id("personalPages"), path: v.string(), key: v.string(), iv: v.string(), ciphertext: v.string() })),
+    tombstones: v.array(v.object({ id: v.id("personalTombstones"), path: v.string(), key: v.string(), iv: v.string(), ciphertext: v.string() })),
+  },
+  handler: async (ctx, { secret, uid, pages, tombstones }) => {
+    assertService(secret);
+    let sealed = 0;
+    for (const [table, rows] of [["personalPages", pages], ["personalTombstones", tombstones]] as const) {
+      for (const r of rows) {
+        const row = await ctx.db.get(r.id);
+        if (!row || row.userId !== uid || row.path !== r.path) continue;
+        // Written both ways (an older gateway, meanwhile): the newer one stays.
+        const both = await rowsOf(ctx, table, uid, r.path, r.key);
+        for (const older of both.slice(1)) await ctx.db.delete(older._id);
+        if (both[0]!._id !== row._id) continue;
+        await ctx.db.patch(r.id, { path: r.key, pathIv: r.iv, pathCiphertext: r.ciphertext });
+        sealed++;
+      }
+    }
+    return sealed;
   },
 });

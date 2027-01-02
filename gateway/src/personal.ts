@@ -8,6 +8,9 @@ import {
   decryptPage,
   encryptPage,
   newDataKey,
+  openPath,
+  pathKey,
+  sealPath,
   unwrapDataKey,
   wrapDataKey,
   type MasterKey,
@@ -74,8 +77,11 @@ export class PersonalStore {
       get: async (paths) => {
         const out = new Map<string, { content: string; origin: string }>();
         for (let i = 0; i < paths.length; i += 200) {
-          const rows = await this.control.q(api.personal.getMany, { uid: u, paths: paths.slice(i, i + 200) });
-          for (const r of rows) out.set(r.path, { content: decryptPage(key, uid, r.path, r.iv, r.ciphertext), origin: r.origin });
+          const rows = await this.control.q(api.personal.getMany, { uid: u, pages: paths.slice(i, i + 200).map((path) => ({ path, key: pathKey(key, uid, path) })) });
+          for (const r of rows) {
+            const path = openPath(key, uid, r);
+            out.set(path, { content: decryptPage(key, uid, path, r.iv, r.ciphertext), origin: r.origin });
+          }
         }
         return out;
       },
@@ -85,9 +91,10 @@ export class PersonalStore {
       },
       apply: async (ops, origin) => {
         const sealed = ops.map((o) => {
-          if (o.op === "delete") return o;
+          const sealed = sealPath(key, uid, o.path);
+          if (o.op === "delete") return { op: "delete" as const, path: o.path, sealed };
           const { iv, ciphertext } = encryptPage(key, uid, o.path, o.content);
-          return { op: "upsert" as const, path: o.path, hash: o.hash, iv, ciphertext, updated: o.updated };
+          return { op: "upsert" as const, path: o.path, sealed, hash: o.hash, iv, ciphertext, updated: o.updated };
         });
         let seq = 0;
         let applied = 0;
@@ -101,7 +108,14 @@ export class PersonalStore {
       },
       changedSince: async (since, device) => {
         const r = await this.control.q(api.personal.changedSince, { uid: u, since, device });
-        return { pages: r.pages.map((p) => ({ path: p.path, hash: p.hash, seq: p.seq, content: decryptPage(key, uid, p.path, p.iv, p.ciphertext) })), deleted: r.deleted, through: r.through };
+        return {
+          pages: r.pages.map((p) => {
+            const path = openPath(key, uid, p);
+            return { path, hash: p.hash, seq: p.seq, content: decryptPage(key, uid, path, p.iv, p.ciphertext) };
+          }),
+          deleted: r.deleted.map((t) => ({ path: openPath(key, uid, t), seq: t.seq })),
+          through: r.through,
+        };
       },
     };
   }
@@ -143,8 +157,8 @@ export class PersonalStore {
   async readPage(uid: string, path: string): Promise<string | undefined> {
     if (!PERSONAL_PATH.test(path) || path.includes("..")) return undefined;
     const dek = await this.dataKey(uid);
-    const [row] = await this.control.q(api.personal.getMany, { uid: uid as never, paths: [path] });
-    return row ? decryptPage(dek, uid, row.path, row.iv, row.ciphertext) : undefined;
+    const [row] = await this.control.q(api.personal.getMany, { uid: uid as never, pages: [{ path, key: pathKey(dek, uid, path) }] });
+    return row ? decryptPage(dek, uid, path, row.iv, row.ciphertext) : undefined;
   }
 
   /** A file's bytes, sealed with the user's own data key (attachments in their chat). */
@@ -177,8 +191,8 @@ export class PersonalStore {
   async transcript(uid: string, rawPath: string): Promise<string | undefined> {
     if (!/^raw\/\d{4}\/\d{2}\/[0-9A-Za-z_-]+\.md$/.test(rawPath) || rawPath.includes("..")) return undefined;
     const dek = await this.dataKey(uid);
-    const [row] = await this.control.q(api.personal.getMany, { uid: uid as never, paths: [rawPath] });
-    return row ? decryptPage(dek, uid, row.path, row.iv, row.ciphertext) : undefined;
+    const [row] = await this.control.q(api.personal.getMany, { uid: uid as never, pages: [{ path: rawPath, key: pathKey(dek, uid, rawPath) }] });
+    return row ? decryptPage(dek, uid, rawPath, row.iv, row.ciphertext) : undefined;
   }
 
   /** Every page and transcript with who wrote it last: what a move to a brain takes over (personal-move.ts). */
@@ -192,19 +206,41 @@ export class PersonalStore {
    * Every stored page (encrypted), read a part at a time (personal.listPart): one Convex call reads
    * at most 16 MB, less than a wiki brought in from a repo can hold. `contents: false`: paths and
    * hashes only. The seq is the one before the first part, so a change while reading is pulled again.
+   * In the paths' order (the store's is that of their keys).
    */
   async rows(uid: string, opts: { contents?: boolean } = {}) {
-    const pages: { path: string; hash: string; iv: string; ciphertext: string; updated: string; origin: string }[] = [];
+    const dek = await this.dataKey(uid);
+    const pages = new Map<string, { path: string; hash: string; iv: string; ciphertext: string; updated: string; origin: string }>();
     let seq: number | null = null;
     let after: string | undefined;
     for (let i = 0; i < 10_000; i++) {
       const part = await this.control.q(api.personal.listPart, { uid: uid as never, ...(after !== undefined ? { after } : {}), contents: opts.contents ?? true });
       seq ??= part.seq;
-      pages.push(...part.pages);
+      for (const { sealedPath, ...p } of part.pages) {
+        const path = openPath(dek, uid, { path: p.path, sealedPath });
+        pages.set(path, { ...p, path });
+      }
       if (part.next === null) break;
       after = part.next;
     }
-    return { seq: seq ?? 0, pages };
+    return { seq: seq ?? 0, pages: [...pages.values()].sort((a, b) => (a.path < b.path ? -1 : 1)) };
+  }
+
+  /**
+   * Seal the paths of this person's pages from before they were sealed (`admin pages seal`); pages
+   * written from now on are sealed anyway. Can be stopped and run again. Returns how many rows.
+   */
+  async sealPaths(uid: string): Promise<number> {
+    const u = uid as never;
+    const dek = await this.dataKey(uid);
+    await this.control.m(api.personal.startSealingPaths, { uid: u });
+    const seal = <T extends { path: string }>(rows: T[]) => rows.map((r) => ({ ...r, ...sealPath(dek, uid, r.path) }));
+    let sealed = 0;
+    for (;;) {
+      const left = await this.control.q(api.personal.readablePaths, { uid: u });
+      if (!left.pages.length && !left.tombstones.length) return sealed;
+      sealed += await this.control.m(api.personal.sealPaths, { uid: u, pages: seal(left.pages), tombstones: seal(left.tombstones) });
+    }
   }
 
   /** All pages decrypted, for "restore from cloud" on a new phone. */

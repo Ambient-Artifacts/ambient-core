@@ -122,7 +122,7 @@ describe("personal pages", () => {
     });
     const listed = await t.query(api.personal.list, { secret, uid });
     expect(listed.seq).toBe(2);
-    expect(listed.pages).toEqual([{ path: "wiki/a.md", hash: "h2", iv: "iv", ciphertext: "ct", updated: "2026-10-07", origin: "phone" }]);
+    expect(listed.pages).toEqual([{ path: "wiki/a.md", sealedPath: null, hash: "h2", iv: "iv", ciphertext: "ct", updated: "2026-10-07", origin: "phone" }]);
     await t.mutation(api.personal.apply, { secret, uid, ops: [{ op: "delete", path: "wiki/a.md" }] });
     expect((await t.query(api.personal.list, { secret, uid })).pages).toEqual([]);
   });
