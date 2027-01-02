@@ -69,6 +69,12 @@ describe("teams from the app", () => {
     const joined = await signIn(s, "apple-maya", "Maya Stein");
     maya = joined.access_token;
     mayaUid = joined.user.uid;
+    // The team and who invites her, before she joins; looking joins nothing and uses nothing up.
+    const look = (with_: string) => appCall(s, maya, "POST", "/v1/app/teams/join/preview", { code: with_ });
+    expect(await look(code.toLowerCase())).toMatchObject({ status: 200, json: { team: { name: "Ambient Artifacts" }, invitedBy: "Lena Vogel", role: "member", joinedAt: null } });
+    expect(await look("AMBI-XXXX-XXXX")).toMatchObject({ status: 400, json: { error: "invalid_code" } });
+    expect((await appCall(s, maya, "GET", "/v1/app/me")).json.teams).toEqual([]);
+    expect((await appCall(s, "", "POST", "/v1/app/teams/join/preview", { code })).status).toBe(401);
     const join = await appCall(s, maya, "POST", "/v1/app/teams/join", { code: code.toLowerCase() });
     expect(join.json.team).toMatchObject({ slug: "ambient-artifacts", role: "member" });
 
@@ -77,6 +83,9 @@ describe("teams from the app", () => {
       ["Lena Vogel", "owner"],
       ["Maya Stein", "member"],
     ]);
+    // Opened again, the invite says since when she's in.
+    const since = (list.json.members as { name: string; joinedAt: number }[]).find((m) => m.name === "Maya Stein")!.joinedAt;
+    expect((await look(code)).json.joinedAt).toBe(since);
   });
 
   it("only owners and admins invite; only the owner changes roles", async () => {
@@ -107,6 +116,7 @@ describe("teams from the app", () => {
     // The code she kept (it has a use left) doesn't bring her back; a new invite does.
     const back = await appCall(s, maya, "POST", "/v1/app/teams/join", { code });
     expect(back.json.error).toBe("invalid_code");
+    expect((await appCall(s, maya, "POST", "/v1/app/teams/join/preview", { code })).json).toEqual({ error: "invalid_code" });
     const fresh = String((await appCall(s, owner, "POST", "/v1/app/teams/ambient-artifacts/invites", {})).json.code);
     expect((await appCall(s, maya, "POST", "/v1/app/teams/join", { code: fresh })).json.team).toMatchObject({ slug: "ambient-artifacts", role: "member" });
   });
@@ -124,7 +134,11 @@ describe("one team per person", () => {
     const other = await appCall(s, owner, "POST", "/v1/app/teams/join", { code: INVITE });
     expect(other.status).toBe(409);
     expect(other.json).toMatchObject({ error: "one_team" });
+    // Looking at the invite refuses the same way.
+    expect(await appCall(s, owner, "POST", "/v1/app/teams/join/preview", { code: INVITE })).toEqual(other);
     const fresh = (await signIn(s, "apple-one-team", "Ida Kern")).access_token;
+    // ACME's invite was made by us, not by anyone in the app.
+    expect((await appCall(s, fresh, "POST", "/v1/app/teams/join/preview", { code: INVITE })).json).toMatchObject({ invitedBy: null, role: "member" });
     expect((await appCall(s, fresh, "POST", "/v1/app/teams/join", { code: INVITE })).status).toBe(200);
     expect((await appCall(s, fresh, "POST", "/v1/app/teams/join", { code: INVITE })).status).toBe(200);
     expect((await appCall(s, fresh, "POST", "/v1/app/teams", { name: "Ida's Team" })).json).toMatchObject({ error: "one_team" });

@@ -88,7 +88,6 @@ export const ofUser = query({
   },
 });
 
-/** Accept an invite code (hashed by the gateway). Returns the team or an error code. */
 /**
  * One team per person (Nikolai, 2026-11-20): the apps switch between Personal and the one team,
  * and Settings has one team's page. The team someone is in (an active one), if any; `except`, a
@@ -103,36 +102,62 @@ export async function teamOfUser(ctx: { db: QueryCtx["db"] }, uid: Id<"users">, 
   return null;
 }
 
+/**
+ * Whether this person can join with this invite now, for showing it and for joining, so the two
+ * can't disagree. `existing`: they're in the team already.
+ */
+async function usableInvite(ctx: QueryCtx, { uid, codeHash, now, freeSeats }: { uid: Id<"users">; codeHash: string; now: number; freeSeats?: number }) {
+  const invite = await ctx.db
+    .query("invites")
+    .withIndex("by_code", (q) => q.eq("codeHash", codeHash))
+    .unique();
+  if (!invite || invite.usesLeft <= 0 || invite.expiresAt < now) return { ok: false as const, error: "invalid_code" };
+  const team = await ctx.db.get(invite.teamId);
+  if (!team || team.status !== "active") return { ok: false as const, error: "team_unavailable" };
+  // An invite works only while whoever made it still manages the team (not after they were
+  // removed, left, lost the admin role or deleted their account): a removed admin can't keep a
+  // stack of codes to let themselves, or anyone, back in.
+  if (invite.createdBy) {
+    const maker = await ctx.db.query("members").withIndex("by_team_user", (q) => q.eq("teamId", team._id).eq("userId", invite.createdBy!)).unique();
+    if (!maker || !canManage(maker.role)) return { ok: false as const, error: "invalid_code" };
+  }
+  // Someone who was removed needs an invite made after that: a code they kept, or a link still
+  // going round, doesn't bring them back.
+  const removed = await ctx.db.query("removals").withIndex("by_team_user", (q) => q.eq("teamId", team._id).eq("userId", uid)).unique();
+  if (removed && removed.at >= invite.createdAt) return { ok: false as const, error: "invalid_code" };
+  const existing = await ctx.db
+    .query("members")
+    .withIndex("by_team_user", (q) => q.eq("teamId", team._id).eq("userId", uid))
+    .unique();
+  if (existing) return { ok: true as const, invite, team, existing };
+  const other = await teamOfUser(ctx, uid, team._id);
+  if (other) return { ok: false as const, error: "one_team", team: other.name };
+  if ((await seatsLeft(ctx, team, freeSeats)) < 1) return { ok: false as const, error: "team_full", team: team.name };
+  return { ok: true as const, invite, team, existing: null };
+}
+
+/** What an invite is for, before joining: the team, who made the invite (if known) and the role. */
+export const previewInvite = query({
+  args: { ...secretArg, uid: v.id("users"), codeHash: v.string(), now: v.number(), freeSeats: v.optional(v.number()) },
+  handler: async (ctx, { secret, ...args }) => {
+    assertService(secret);
+    const found = await usableInvite(ctx, args);
+    if (!found.ok) return found;
+    const { invite, team, existing } = found;
+    const maker = invite.createdBy ? await ctx.db.get(invite.createdBy) : null;
+    return { ok: true as const, team: team.name, invitedBy: maker?.name ?? null, role: existing?.role ?? invite.role, joinedAt: existing?.joinedAt ?? null };
+  },
+});
+
+/** Accept an invite code (hashed by the gateway). Returns the team or an error code. */
 export const joinWithInvite = mutation({
   args: { ...secretArg, uid: v.id("users"), codeHash: v.string(), peopleSlug: v.string(), now: v.number(), freeSeats: v.optional(v.number()) },
   handler: async (ctx, { secret, uid, codeHash, peopleSlug, now, freeSeats }) => {
     assertService(secret);
-    const invite = await ctx.db
-      .query("invites")
-      .withIndex("by_code", (q) => q.eq("codeHash", codeHash))
-      .unique();
-    if (!invite || invite.usesLeft <= 0 || invite.expiresAt < now) return { ok: false as const, error: "invalid_code" };
-    const team = await ctx.db.get(invite.teamId);
-    if (!team || team.status !== "active") return { ok: false as const, error: "team_unavailable" };
-    // An invite works only while whoever made it still manages the team (not after they were
-    // removed, left, lost the admin role or deleted their account): a removed admin can't keep a
-    // stack of codes to let themselves, or anyone, back in.
-    if (invite.createdBy) {
-      const maker = await ctx.db.query("members").withIndex("by_team_user", (q) => q.eq("teamId", team._id).eq("userId", invite.createdBy!)).unique();
-      if (!maker || !canManage(maker.role)) return { ok: false as const, error: "invalid_code" };
-    }
-    // Someone who was removed needs an invite made after that: a code they kept, or a link still
-    // going round, doesn't bring them back.
-    const removed = await ctx.db.query("removals").withIndex("by_team_user", (q) => q.eq("teamId", team._id).eq("userId", uid)).unique();
-    if (removed && removed.at >= invite.createdAt) return { ok: false as const, error: "invalid_code" };
-    const existing = await ctx.db
-      .query("members")
-      .withIndex("by_team_user", (q) => q.eq("teamId", team._id).eq("userId", uid))
-      .unique();
+    const found = await usableInvite(ctx, { uid, codeHash, now, freeSeats });
+    if (!found.ok) return found;
+    const { invite, team, existing } = found;
     if (existing) return { ok: true as const, team: shape(team, existing) };
-    const other = await teamOfUser(ctx, uid, team._id);
-    if (other) return { ok: false as const, error: "one_team", team: other.name };
-    if ((await seatsLeft(ctx, team, freeSeats)) < 1) return { ok: false as const, error: "team_full", team: team.name };
     // Keep people slugs unique inside a team (two "Anna Müller"s get -2), and never hand someone
     // a removed member's page by renaming themselves after them (their own comes back to them).
     const taken = new Set(

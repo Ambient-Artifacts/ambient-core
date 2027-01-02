@@ -81,6 +81,7 @@ describe("tools", () => {
       "brief",
       "change_preferences",
       "change_team_settings",
+      "check_invite",
       "command_status",
       "connect_computer",
       "connect_github",

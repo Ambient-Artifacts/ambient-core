@@ -34,7 +34,7 @@ afterAll(() => s.close());
 describe("the account tools", () => {
   it("are there for a person's own connection", async () => {
     const tools = (await lenaMcp.listTools()).tools.map((t) => t.name);
-    for (const t of ["connect_computer", "remove_computer", "create_team", "join_team", "team_people", "update_profile", "set_session_rules", "connect_microsoft"]) expect(tools).toContain(t);
+    for (const t of ["connect_computer", "remove_computer", "create_team", "check_invite", "join_team", "team_people", "update_profile", "set_session_rules", "connect_microsoft"]) expect(tools).toContain(t);
   });
 
   it("change the name and about you, and get_settings shows them", async () => {
@@ -75,6 +75,9 @@ describe("teams", () => {
     expect(invite.text).toMatch(/Invite code for .+: [A-Z0-9]+-[A-Z0-9]{4}-[A-Z0-9]{4}/);
     const code = String(invite.structuredContent!.code);
     expect((await call(benMcp, "join_team", { code: "NOPE-0000-0000" })).isError).toBe(true);
+    expect((await call(benMcp, "check_invite", { code: "NOPE-0000-0000" })).isError).toBe(true);
+    const look = await call(benMcp, "check_invite", { code: `${s.origin}/join/${code}` });
+    expect(look.text).toMatch(/^An invite to Rowing Club from Lena Vogel.*, as a member\. Nothing is joined yet\.$/);
     expect((await call(benMcp, "join_team", { code: `${s.origin}/join/${code}` })).text).toContain("Joined Rowing Club as a member");
 
     const list = await call(benMcp, "team_people", { team: slug, action: "list" });
