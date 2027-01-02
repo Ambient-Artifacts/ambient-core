@@ -123,6 +123,28 @@ export class PeopleService {
     return { status: 200, json: { team: { slug: t.slug, name: t.name, status: t.status, role: t.role, peopleSlug: t.peopleSlug, server: "hosted", ...shared } } };
   }
 
+  /** What an invite code is for, before joining (the app's pass, check_invite): refused as joining would be. */
+  async previewInvite(uid: string, rawCode: unknown): Promise<Reply> {
+    const code = typeof rawCode === "string" ? rawCode.trim().toUpperCase() : "";
+    // Counted with joining: looking is no cheaper way to guess codes.
+    if (!code || !this.limit(`join:${uid}`)) return { status: 400, json: { error: "bad_request" } };
+    const look = (codeHash: string) => this.d.control.q(api.teams.previewInvite, { uid: uid as never, codeHash, now: Date.now(), freeSeats: this.d.freeSeats });
+    let out!: Awaited<ReturnType<typeof look>>;
+    for (const codeHash of this.d.codes.candidates("invite", code)) {
+      out = await look(codeHash);
+      if (out.ok || out.error !== "invalid_code") break;
+    }
+    if (!out.ok) return this.notJoined(out);
+    return { status: 200, json: { team: { name: out.team }, invitedBy: out.invitedBy, role: out.role, joinedAt: out.joinedAt } };
+  }
+
+  /** Why an invite can't be used, the same before joining and on joining. */
+  private notJoined(out: { error: string; team?: string }): Reply {
+    if (out.error === "one_team") return { status: 409, json: { error: out.error, message: oneTeam(out.team) } };
+    if (out.error === "team_full") return { status: 409, json: { error: out.error, message: `${out.team ?? "This team"} is full. Ask its owner for more seats.` } };
+    return { status: 400, json: { error: out.error } };
+  }
+
   /** Join with an invite code (or the code from an invite link). */
   async joinTeam(uid: string, rawCode: unknown): Promise<Reply> {
     const code = typeof rawCode === "string" ? rawCode.trim().toUpperCase() : "";
@@ -135,11 +157,7 @@ export class PeopleService {
       if (out.ok || out.error !== "invalid_code") break;
     }
     this.d.directory.invalidate(uid);
-    if (!out.ok && out.error === "one_team") return { status: 409, json: { error: out.error, message: oneTeam((out as { team?: string }).team) } };
-    if (!out.ok && out.error === "team_full") {
-      return { status: 409, json: { error: out.error, message: `${(out as { team?: string }).team ?? "This team"} is full. Ask its owner for more seats.` } };
-    }
-    if (!out.ok) return { status: 400, json: { error: out.error } };
+    if (!out.ok) return this.notJoined(out);
     return { status: 200, json: { team: { slug: out.team.slug, name: out.team.name, role: out.team.role, peopleSlug: out.team.peopleSlug } } };
   }
 

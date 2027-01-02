@@ -41,6 +41,8 @@ it("lets one more person in for free, then asks to book a call until the team ha
   expect(full.json.message).toContain(BOOKING_URL);
   expect(await join(cara, String(spare.json.code))).toMatchObject({ status: 409, json: { error: "team_full", message: "Rowing Club is full. Ask its owner for more seats." } });
 
+  expect(await appCall(s, cara.access_token, "POST", "/v1/app/teams/join/preview", { code: String(spare.json.code) })).toMatchObject({ status: 409, json: { error: "team_full" } });
+
   // An AI app gets the same refusal, with the link to pass on.
   const token = (await s.pats.create({ uid: lena.user.uid, scopes: ["personal:read", "team:read", "team:write"], resource: { kind: "personal" }, label: "Claude" })).token;
   const mcp = await mcpClient(`${s.origin}/mcp`, token);

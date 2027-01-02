@@ -212,6 +212,25 @@ export function registerAccountTools(server: McpServer, principal: Principal, d:
     },
   );
 
+  const inviteCode = (raw: string) => raw.replace(/^.*\/join\//, "").replace(/[?#].*$/, "");
+
+  server.registerTool(
+    "check_invite",
+    {
+      title: "Check an invite",
+      description: "What a team invite is for, before joining: the team, who made the invite, and the role. Joins nothing (that's join_team).",
+      inputSchema: { code: z.string().trim().min(4).max(300).describe("The code, or the invite link it came in.") },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async (args) => {
+      const out = await d.people.previewInvite(principal.uid, inviteCode((args as { code: string }).code));
+      if (out.status !== 200) return result(`The user can't join with it: ${why(out)}`, { error: out.json }, true);
+      const i = out.json as { team: { name: string }; invitedBy: string | null; role: string; joinedAt: number | null };
+      if (i.joinedAt) return result(`The user is in ${i.team.name} already, since ${new Date(i.joinedAt).toISOString().slice(0, 10)}.`, out.json as Record<string, unknown>);
+      return result(`An invite to ${i.team.name}${i.invitedBy ? ` from ${i.invitedBy}` : ""}, as ${i.role === "admin" ? "an admin" : `a ${i.role}`}. Nothing is joined yet.`, out.json as Record<string, unknown>);
+    },
+  );
+
   server.registerTool(
     "join_team",
     {
@@ -222,8 +241,7 @@ export function registerAccountTools(server: McpServer, principal: Principal, d:
     },
     async (args) => {
       if (!canChangeOwn) return readOnly();
-      const code = (args as { code: string }).code.replace(/^.*\/join\//, "").replace(/[?#].*$/, "");
-      const out = await d.people.joinTeam(principal.uid, code);
+      const out = await d.people.joinTeam(principal.uid, inviteCode((args as { code: string }).code));
       if (out.status !== 200) return result(`Not joined: ${why(out)}`, { error: out.json }, true);
       const t = (out.json as { team: { name: string; role: string } }).team;
       return result(`Joined ${t.name} as ${t.role === "admin" ? "an admin" : `a ${t.role}`}. Reconnect Ambient in this app to see the team's brain here.`, out.json as Record<string, unknown>);

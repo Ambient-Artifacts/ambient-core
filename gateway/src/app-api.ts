@@ -620,6 +620,11 @@ export function appApiRouter(d: AppApiDeps): Router {
 
   // ---- teams ----
 
+  // What an invite is for, before joining. The code is in the body, so it stays out of access logs.
+  r.post("/v1/app/teams/join/preview", auth, json, async (req, res) => {
+    send(res, await people.previewInvite(uidOf(res), req.body?.code));
+  });
+
   r.post("/v1/app/teams/join", auth, json, async (req, res) => {
     send(res, await people.joinTeam(uidOf(res), req.body?.code));
   });
