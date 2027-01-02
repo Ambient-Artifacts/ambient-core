@@ -9,6 +9,7 @@ import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { appJwt } from "../src/bots/github-app.ts";
 import { loadGitHubApp, loadGoogleServices } from "../src/config.ts";
+import { sha256Hex } from "../src/crypto.ts";
 import { appCall, mcpClient, signIn, startStack, text, type AppSession, type Stack } from "./helpers.ts";
 
 const daily = { every: "day", time: "09:00", timezone: "Europe/Vienna" };
@@ -58,6 +59,7 @@ const stateOf = (url: string) => new URL(url).searchParams.get("state")!;
 const installations = async () => (await call("GET", "/v1/app/github")).json.installations as { id: number; account: string; repos: string[] | "all" }[];
 
 beforeAll(async () => {
+  process.env.BOTS_TOGETHER = "on";
   gh = createServer((req, res) => {
     let raw = "";
     req.on("data", (d) => (raw += d));
@@ -186,6 +188,22 @@ describe("a bot's GitHub token", () => {
     const asked = seen.filter((x) => x.method === "POST" && x.path === "/app/installations/77/access_tokens").at(-1)!;
     expect(asked.body).toMatchObject({ repositories: ["web"], permissions: { contents: "write", pull_requests: "write", issues: "write", checks: "read", statuses: "read", metadata: "read" } });
     await hostCall(host, "POST", `/v1/host/runs/${start.run.id}`, { status: "succeeded", summary: "ok" });
+  });
+
+  it("only reads in a run that answers another bot", async () => {
+    const other = await call("POST", "/v1/app/routines", { name: "Curious", prompt: "Ask around.", schedule: { every: "needed", time: "09:00", timezone: "UTC" }, bot: {} });
+    await hostCall(host, "POST", "/v1/host/sync", { info });
+    const asking = (await hostCall(host, "POST", `/v1/host/routines/${(other.json.routine as { id: string }).id}/runs`)).json as { runToken: string; run: { id: string } };
+    Object.assign((s.folders.asks as unknown as { d: { waitMs: number } }).d, { waitMs: 10 });
+    await s.folders.asks!.ask(sha256Hex(asking.runToken), builder, "What's open?");
+    const start = (await hostCall(host, "POST", `/v1/host/routines/${builder}/runs`)).json as { run: { id: string }; env: Record<string, string>; resume: { message: string } };
+    expect(start.resume.message).toContain("What's open?");
+    expect(start.env.GH_TOKEN).toBeTruthy();
+    const asked = seen.filter((x) => x.method === "POST" && x.path === "/app/installations/77/access_tokens").at(-1)!;
+    expect(new Set(Object.values((asked.body as { permissions: Record<string, string> }).permissions))).toEqual(new Set(["read"]));
+    await hostCall(host, "POST", `/v1/host/runs/${start.run.id}`, { status: "succeeded", summary: "Two pull requests." });
+    await hostCall(host, "POST", `/v1/host/runs/${asking.run.id}`, { status: "succeeded", summary: "ok" });
+    await call("DELETE", `/v1/app/routines/${(other.json.routine as { id: string }).id}`);
   });
 
   it("isn't made when the bot has a GH_TOKEN of its own", async () => {

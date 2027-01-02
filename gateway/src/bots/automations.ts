@@ -678,6 +678,9 @@ export const ProposedSettings = z
         report: z.enum(["news", "every_run"]).optional(),
         delegate: z.enum(["never", "brain", "most"]).optional(),
         browser: z.boolean().optional(),
+        colleagues: z.boolean().nullable().optional(),
+        handovers: z.enum(["ask", "auto"]).optional(),
+        people: z.enum(["ask", "auto", "off"]).optional(),
         model: z.unknown().optional(),
         runtime: z.string().max(40).optional(),
       })

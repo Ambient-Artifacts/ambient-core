@@ -4,6 +4,9 @@
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server.js";
+import { mayAsk } from "./asks.js";
+import { decide, handoverOf } from "./handovers.js";
+import { answerPersonAsk, decidePersonAsk, mayAskPeople, personAskOf } from "./personAsks.js";
 import { assertAccount } from "./lib/account.js";
 import { assertService, secretArg } from "./lib/service.js";
 import { askedInApp, routineFor, teamComputer } from "./routines.js";
@@ -26,6 +29,7 @@ function messageShape(m: Doc<"botMessages">) {
     authorName: m.authorName ?? null,
     answeredAt: m.answeredAt ?? null,
     replyTo: m.replyTo ?? null,
+    aside: m.aside ?? false,
     createdAt: m.createdAt,
   };
 }
@@ -108,7 +112,7 @@ export const latest = query({
         .query("botMessages")
         .withIndex("by_routine", (q) => q.eq("routineId", r._id))
         .order("desc")
-        .filter((q) => q.eq(q.field("role"), "bot"))
+        .filter((q) => q.and(q.eq(q.field("role"), "bot"), q.neq(q.field("aside"), true)))
         .first();
       out.push({ id: r._id, question: question ? messageShape(question) : null, last: last ? messageShape(last) : null });
     }
@@ -135,8 +139,10 @@ export const post = mutation({
     /** The text as the thread keeps it when that question isn't the open one: it says which it answers. */
     olderIv: v.optional(v.string()),
     olderCt: v.optional(v.string()),
+    /** What it says to a bot that wants to hand work over, if that's the question (handovers.ts). */
+    handover: v.optional(v.union(v.literal("yes"), v.literal("no"), v.literal("other"))),
   },
-  handler: async (ctx, { secret, uid, teamIds, id, iv, ct, now, asAmbient, questionId, olderIv, olderCt }) => {
+  handler: async (ctx, { secret, uid, teamIds, id, iv, ct, now, asAmbient, questionId, olderIv, olderCt, handover }) => {
     assertService(secret);
     const r = await routineFor(ctx, uid, teamIds, id);
     if (!r?.bot) return { ok: false as const, error: "no_such_bot" };
@@ -168,7 +174,11 @@ export const post = mutation({
     // the bot reads, and the question stays open for its maker.
     const decider = String(decision?.userId ?? r.userId);
     if (asAmbient && String(uid) !== decider) return { ok: false as const, error: "not_yours" };
-    const kind = question && String(uid) === decider ? ("answer" as const) : ("message" as const);
+    // Handing work to another bot is the person's own yes or no: Ambient writing for them isn't one.
+    const proposed = question ? await handoverOf(ctx, question._id) : null;
+    // So is what their bot asks someone else in their name.
+    const toPerson = question && !proposed ? await personAskOf(ctx, question._id) : null;
+    const kind = question && String(uid) === decider && !((proposed || toPerson) && asAmbient) ? ("answer" as const) : ("message" as const);
     // An older question's answer says which question it answers; the decision keeps the answer itself.
     const kept = kind === "answer" && older && olderIv && olderCt ? { iv: olderIv, ct: olderCt } : { iv, ct };
     const messageId = await ctx.db.insert("botMessages", {
@@ -187,13 +197,15 @@ export const post = mutation({
     if (question && kind === "answer") await ctx.db.patch(question._id, { answeredAt: now, answerId: messageId });
     // Writing to it means its thread was read (by the writer, in a team's group chat).
     if (r.teamId) await markRead(ctx, r._id, uid, now);
+    const given = proposed && kind === "answer" ? await decide(ctx, proposed, handover ?? "other", now) : null;
+    // A plain yes or no is dealt with here: the bot needn't start to hear it.
+    if (toPerson && kind === "answer") await decidePersonAsk(ctx, toPerson, handover ?? "other", now);
+    const settled = Boolean(proposed || toPerson) && kind === "answer" && handover !== undefined && handover !== "other";
     await ctx.db.patch(r._id, {
       // The open question stays open when an older one was answered.
       ...(kind === "answer" && !older ? { openQuestionId: undefined } : {}),
       ...(r.teamId ? {} : { seenAt: now }),
-      pendingMessageId: messageId,
-      runRequestedAt: now,
-      runRequestedBy: user?.name,
+      ...(settled ? {} : { pendingMessageId: messageId, runRequestedAt: now, runRequestedBy: user?.name }),
       updatedAt: now,
     });
     // The decision this question was, answered here (in the thread, or by Ambient).
@@ -205,7 +217,7 @@ export const post = mutation({
     // A team's group chat: everyone else hears about it.
     const team = r.teamId ? await ctx.db.get(r.teamId) : null;
     const others = (await teamPeople(ctx, r.teamId)).filter((p) => p !== String(uid));
-    return { ok: true as const, message: messageShape(m), answered: kind === "answer" && question ? question._id : null, group: team ? { team: team.name, others, bot: { name: r.name, face: r.bot.face, color: r.bot.color ?? null, wear: r.bot.wear ?? null } } : null };
+    return { ok: true as const, settled, given, ask: Boolean(toPerson) && settled && handover === "yes", message: messageShape(m), answered: kind === "answer" && question ? question._id : null, group: team ? { team: team.name, others, bot: { name: r.name, face: r.bot.face, color: r.bot.color ?? null, wear: r.bot.wear ?? null } } : null };
   },
 });
 
@@ -258,6 +270,16 @@ export async function runByToken(ctx: { db: QueryCtx["db"] }, runTokenHash: stri
   return r?.bot ? { run, r } : null;
 }
 
+/**
+ * The same, for what a run does as its bot: ask its owner, write in its thread, book a wake-up,
+ * change its files. A run that answers another bot only answers (asks.ts); it does none of that.
+ */
+export async function ownRunByToken(ctx: { db: QueryCtx["db"] }, runTokenHash: string) {
+  const found = await runByToken(ctx, runTokenHash);
+  if (!found) return { error: "run_over" as const };
+  return found.run.askId ? { error: "answering" as const } : found;
+}
+
 /** Who a run's text is sealed for (the gateway asks before sealing a question). */
 export const runOwner = query({
   args: { ...secretArg, runTokenHash: v.string() },
@@ -265,7 +287,7 @@ export const runOwner = query({
     assertService(secret);
     const found = await runByToken(ctx, runTokenHash);
     return found
-      ? { routineId: found.r._id, name: found.r.name, face: found.r.bot?.face ?? "classic", color: found.r.bot?.color ?? null, wear: found.r.bot?.wear ?? null, createdBy: found.r.userId, teamId: found.r.teamId ?? null, delegate: found.r.bot?.delegate ?? "brain" }
+      ? { routineId: found.r._id, name: found.r.name, face: found.r.bot?.face ?? "classic", color: found.r.bot?.color ?? null, wear: found.r.bot?.wear ?? null, createdBy: found.r.userId, teamId: found.r.teamId ?? null, delegate: found.r.bot?.delegate ?? "brain", runId: found.run._id, chain: found.run.chain ?? String(found.run._id), answers: Boolean(found.run.askId), asks: await mayAsk(ctx, found.run, found.r), handed: Boolean(found.run.handoverId), people: await mayAskPeople(ctx, found.run, found.r) }
       : null;
   },
 });
@@ -279,8 +301,8 @@ export const setOwnPrompt = mutation({
   args: { ...secretArg, runTokenHash: v.string(), promptIv: v.string(), promptCt: v.string(), now: v.number() },
   handler: async (ctx, { secret, runTokenHash, promptIv, promptCt, now }) => {
     assertService(secret);
-    const found = await runByToken(ctx, runTokenHash);
-    if (!found) return { ok: false as const, error: "run_over" };
+    const found = await ownRunByToken(ctx, runTokenHash);
+    if ("error" in found) return { ok: false as const, error: found.error };
     const { r } = found;
     await ctx.db.patch(r._id, { promptIv, promptCt, updatedAt: now, source: "bot" });
     return { ok: true as const, routineId: r._id, teamId: r.teamId ?? null, createdBy: r.userId, beforeIv: r.promptIv, beforeCt: r.promptCt };
@@ -292,8 +314,8 @@ export const ask = mutation({
   args: { ...secretArg, runTokenHash: v.string(), iv: v.string(), ct: v.string(), now: v.number() },
   handler: async (ctx, { secret, runTokenHash, iv, ct, now }) => {
     assertService(secret);
-    const found = await runByToken(ctx, runTokenHash);
-    if (!found) return { ok: false as const, error: "run_over" };
+    const found = await ownRunByToken(ctx, runTokenHash);
+    if ("error" in found) return { ok: false as const, error: found.error };
     const { run, r } = found;
     const questionId = await ctx.db.insert("botMessages", { routineId: r._id, teamId: r.teamId, role: "bot", kind: "question", iv, ct, runId: run._id, createdAt: now });
     await ctx.db.patch(r._id, { openQuestionId: questionId });
@@ -339,6 +361,8 @@ export const claimInbox = mutation({
     if (!found) return { ok: false as const, error: "run_over" };
     const { run, r } = found;
     const since = after ?? run.startedAt;
+    // Answering another bot, it isn't the bot's own run: what its owner writes starts the next one.
+    if (run.askId) return { ok: true as const, owner: { teamId: r.teamId ?? null, createdBy: r.userId }, cursor: since, messages: [] };
     const rows = await ctx.db
       .query("botMessages")
       .withIndex("by_routine", (q) => q.eq("routineId", r._id).gt("createdAt", since))
@@ -349,7 +373,7 @@ export const claimInbox = mutation({
       .withIndex("by_routine", (q) => q.eq("routineId", r._id).gte("createdAt", run.startedAt))
       .take(200);
     const ownAnswers = new Set(asked.filter((m) => m.kind === "question" && m.runId === run._id && m.answerId).map((m) => String(m.answerId)));
-    const out = rows.filter((m) => m.role !== "bot" && !ownAnswers.has(String(m._id)));
+    const out = rows.filter((m) => m.role !== "bot" && !m.aside && !ownAnswers.has(String(m._id)));
     if (out.length && (r.pendingMessageId === undefined || out.some((m) => m._id === r.pendingMessageId))) {
       await ctx.db.patch(r._id, { pendingMessageId: undefined, runRequestedAt: undefined, runRequestedBy: undefined });
     }
@@ -367,8 +391,8 @@ export const runReply = mutation({
   args: { ...secretArg, runTokenHash: v.string(), iv: v.string(), ct: v.string(), now: v.number() },
   handler: async (ctx, { secret, runTokenHash, iv, ct, now }) => {
     assertService(secret);
-    const found = await runByToken(ctx, runTokenHash);
-    if (!found) return { ok: false as const, error: "run_over" };
+    const found = await ownRunByToken(ctx, runTokenHash);
+    if ("error" in found) return { ok: false as const, error: found.error };
     const id = await ctx.db.insert("botMessages", { routineId: found.r._id, teamId: found.r.teamId, role: "bot", kind: "result", iv, ct, runId: found.run._id, createdAt: now });
     // `own`: a person's own bot says it of its own accord (nobody in the app asked): for where it writes first.
     return { ok: true as const, id, runId: found.run._id, own: !found.r.teamId && !(await askedInApp(ctx, found.run)) };
@@ -523,6 +547,7 @@ function decisionShape(d: Doc<"decisions">) {
     id: d._id,
     routineId: d.routineId ?? null,
     questionId: d.questionId ?? null,
+    personAskId: d.personAskId ?? null,
     iv: d.iv,
     ct: d.ct,
     status: d.status,
@@ -574,14 +599,15 @@ export const decision = query({
 
 /** An answer that didn't go through a bot's thread (Ambient's own question, or a record). */
 export const resolveDecision = mutation({
-  args: { ...secretArg, uid: v.id("users"), id: v.string(), answerIv: v.string(), answerCt: v.string(), by: v.string(), via: v.string(), now: v.number() },
-  handler: async (ctx, { secret, uid, id, answerIv, answerCt, by, via, now }) => {
+  args: { ...secretArg, uid: v.id("users"), id: v.string(), answerIv: v.string(), answerCt: v.string(), by: v.string(), via: v.string(), forBot: v.optional(v.object({ iv: v.string(), ct: v.string(), dismissed: v.boolean() })), now: v.number() },
+  handler: async (ctx, { secret, uid, id, answerIv, answerCt, by, via, forBot, now }) => {
     assertService(secret);
     const did = ctx.db.normalizeId("decisions", id);
     const d = did ? await ctx.db.get(did) : null;
     if (!d || d.userId !== uid) return { ok: false as const, error: "no_such_decision" };
     if (d.status !== "open") return { ok: false as const, error: "already_answered" };
     await ctx.db.patch(d._id, { status: "answered", answerIv, answerCt, answeredBy: by, via, answeredAt: now });
+    if (d.personAskId && forBot) await answerPersonAsk(ctx, d.personAskId, forBot, now);
     return { ok: true as const, decision: decisionShape((await ctx.db.get(d._id))!) };
   },
 });

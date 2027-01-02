@@ -9,15 +9,21 @@
  */
 
 import type * as admin from "../admin.js";
+import type * as asks from "../asks.js";
 import type * as attachments from "../attachments.js";
 import type * as auth from "../auth.js";
 import type * as bots from "../bots.js";
+import type * as handovers from "../handovers.js";
 import type * as crons from "../crons.js";
+import type * as helpEvents from "../helpEvents.js";
 import type * as leftovers from "../leftovers.js";
 import type * as lib_account from "../lib/account.js";
+import type * as lib_helpEvents from "../lib/helpEvents.js";
 import type * as lib_service from "../lib/service.js";
+import type * as lib_together from "../lib/together.js";
 import type * as oauth from "../oauth.js";
 import type * as githubApps from "../githubApps.js";
+import type * as personAsks from "../personAsks.js";
 import type * as personal from "../personal.js";
 import type * as push from "../push.js";
 import type * as records from "../records.js";
@@ -42,15 +48,21 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   admin: typeof admin;
+  asks: typeof asks;
   attachments: typeof attachments;
   auth: typeof auth;
   bots: typeof bots;
+  handovers: typeof handovers;
   crons: typeof crons;
+  helpEvents: typeof helpEvents;
   leftovers: typeof leftovers;
   "lib/account": typeof lib_account;
+  "lib/helpEvents": typeof lib_helpEvents;
   "lib/service": typeof lib_service;
+  "lib/together": typeof lib_together;
   oauth: typeof oauth;
   githubApps: typeof githubApps;
+  personAsks: typeof personAsks;
   personal: typeof personal;
   push: typeof push;
   records: typeof records;

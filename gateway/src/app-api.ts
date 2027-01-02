@@ -285,7 +285,7 @@ export function appApiRouter(d: AppApiDeps): Router {
       // Where each team's brain runs: Ambient's server ("hosted"), the team's computer, or nowhere yet.
       teams: teams.map((t) => ({ slug: t.slug, name: t.name, status: t.status, role: t.role, peopleSlug: t.peopleSlug, server: serverKind(t.serverUrl), personalOnTeamComputer: t.personalOnTeamComputer ?? false })),
       // Claude upkeep is opt-in: the app asks once (consolidateAsked) and it's off until then.
-      prefs: { consolidate: record?.consolidate ?? false, consolidateAsked: record?.consolidateAsked ?? false, digest: record?.digest ?? true, pcc: record?.pcc ?? true },
+      prefs: { consolidate: record?.consolidate ?? false, consolidateAsked: record?.consolidateAsked ?? false, digest: record?.digest ?? true, pcc: record?.pcc ?? true, diagnostics: record?.diagnostics ?? null },
       // What's left to set up (the app's reminder dot).
       setup: { aiAppConnected: aiApp.connected },
     });
@@ -340,11 +340,12 @@ export function appApiRouter(d: AppApiDeps): Router {
     const consolidate = typeof req.body?.consolidate === "boolean" ? (req.body.consolidate as boolean) : undefined;
     const digest = typeof req.body?.digest === "boolean" ? (req.body.digest as boolean) : undefined;
     const pcc = typeof req.body?.pcc === "boolean" ? (req.body.pcc as boolean) : undefined;
-    if (consolidate === undefined && digest === undefined && pcc === undefined) {
+    const diagnostics = typeof req.body?.diagnostics === "boolean" ? (req.body.diagnostics as boolean) : undefined;
+    if (consolidate === undefined && digest === undefined && pcc === undefined && diagnostics === undefined) {
       res.status(400).json({ error: "bad_request" });
       return;
     }
-    res.json({ prefs: await settings.prefs(uidOf(res), { consolidate, digest, pcc }) });
+    res.json({ prefs: await settings.prefs(uidOf(res), { consolidate, digest, pcc, diagnostics }) });
   });
 
   // ---- before a meeting, and what's waiting on you (briefs.ts) ----

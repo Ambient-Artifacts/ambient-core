@@ -14,6 +14,8 @@ import { api, type Control } from "../control.ts";
 import type { Owner, RoutineKeys } from "../routines/keys.ts";
 import { EARLIER } from "../channels/earlier.ts";
 import { githubInstructions, type WatchMode } from "./github.ts";
+import { answerSystem, colleagueLines } from "./asks.ts";
+import { peopleLines } from "./person-asks.ts";
 
 export type AuthorKind = "user" | "bot" | "amb";
 export interface Author {
@@ -438,6 +440,10 @@ export class BotFolder {
     wakes?: { timezone: string; now: string; wakes: { id: string; when: string; note: string }[] } | null;
     /** It has a schedule (false: "When it needs to"). */
     scheduled?: boolean;
+    /** Its owner's other bots, which it can ask (docs/bots.md, "Bots ask each other"). */
+    bots?: { name: string; job: string }[];
+    /** The people in its owner's team it can ask, by name (docs/bots.md, "Bots ask people"). */
+    people?: string[];
     /** It has a Slack app of its own: its handle, and where its news goes (docs/bots.md, "Slack"). */
     slack?: { handle: string; workspace: string | null; news: string | null } | null;
     /** It has a Teams app of its own: its name, and where its news goes (docs/bots.md, "Microsoft Teams"). */
@@ -497,7 +503,31 @@ export class BotFolder {
     // A continued session hears the time and its wake-ups too, when it books them (it has some,
     // or no schedule): it books against them. Others keep a plain message.
     if (resume && o.wakes && (o.wakes.wakes.length > 0 || o.scheduled === false)) resume = { ...resume, message: `${resume.message}\n\n${wakesLines(o.wakes)}` };
-    return { prompt, resume, workspace: { system: botSystem(o.name, o.computer, o.trigger, o.contained, owns, o.github ?? null, soul, o.scheduled ?? true), skills, memory } };
+    return { prompt, resume, workspace: { system: botSystem(o.name, o.computer, o.trigger, o.contained, owns, o.github ?? null, soul, o.scheduled ?? true, o.bots ?? [], o.people ?? []), skills, memory } };
+  }
+
+  /**
+   * What a run starts with that answers another bot's question (docs/bots.md, "Bots ask each
+   * other"): what the bot knows (its job, memory and last handoffs) and instructions to only
+   * answer. Nothing it writes comes back: there's no afterRun.
+   */
+  async wakeToAnswer(o: { owner: Owner; routineId: string; name: string; agents: string; computer: string; contained: boolean; from: string; place: string | null }): Promise<{ prompt: string; workspace: { system: string; skills: { path: string; content: string }[]; memory: string } }> {
+    const [memory, soul, handoffs, skills] = await Promise.all([
+      this.memory(o.owner, o.routineId),
+      this.soul(o.owner, o.routineId),
+      this.handoffs(o.owner, o.routineId, 3),
+      o.contained ? this.skills(o.owner, o.routineId) : Promise.resolve([]),
+    ]);
+    const prompt = [
+      "What you know, to answer from. Your job (AGENTS.md), which you're not doing in this run:",
+      o.agents.trim(),
+      "---",
+      `Your memory (memory.md):\n${memory.trim() || "(empty so far)"}`,
+      handoffs.length ? `Your last runs, newest first (your handoffs):\n${handoffs.map((h) => `### ${when(h.createdAt)} · ${h.status}\n${h.text || "(nothing written)"}`).join("\n\n")}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    return { prompt, workspace: { system: answerSystem({ name: o.name, computer: o.computer, from: o.from, soul, place: o.place }), skills, memory } };
   }
 
   // ---- Amb's folder (one per person): SOUL.md, AGENTS.md, memory.md, skills/ ----
@@ -660,13 +690,15 @@ function threadLines(thread: { at: number; who: string; text: string }[]): strin
 }
 
 /** A bot's instructions for a run (the runner appends them to Claude Code's system prompt). */
-export function botSystem(name: string, computer: string, trigger: string, contained: boolean, owns = false, github: { prefix: string; repos: string[]; on?: WatchMode[] } | null = null, soul = "", scheduled = true): string {
+export function botSystem(name: string, computer: string, trigger: string, contained: boolean, owns = false, github: { prefix: string; repos: string[]; on?: WatchMode[] } | null = null, soul = "", scheduled = true, bots: { name: string; job: string }[] = [], people: string[] = []): string {
   const how = trigger === "manual" ? 'started with "Run now", a message in the Ambient app, an event or one of your wake-ups' : "started by its schedule";
   return [
     `You're "${name}", one of your owner's bots in Ambient, running on ${computer}${contained ? " in your own container" : ""}, ${how}.`,
     // In the system text, which stays the same from run to run (the prompt cache keeps it).
     ...(soul.trim() ? [`How you talk and behave (SOUL.md): ${soul.trim()}`] : []),
     "Nobody is watching this run. When you need a decision only your owner can make (which of two real options, a missing detail, a go-ahead for something that can't be undone), ask with the ask_owner tool: one short question, with choices when there are a few clear options. Don't ask about what you can sensibly decide yourself.",
+    ...(bots.length ? [colleagueLines(bots)] : []),
+    ...(people.length ? [peopleLines(people, bots.length > 0)] : []),
     "If ask_owner comes back without an answer, finish the run: say in a sentence or two where you are and what you're waiting for. You'll be started again with the answer, in this same conversation.",
     "When a run starts with a message from your owner (they wrote to you in your thread), it's a conversation: answer what they asked, or do what it asks, and put your answer in your last message. A question gets an answer, quickly: don't start bigger work they didn't ask for (rewriting, new pull requests); if you think it's needed, say so in a sentence and offer it. Don't answer through ask_owner; use it only when you need their decision before you can go on.",
     ...(owns ? ["You own an outcome (GOAL.md, in your first message), not a task list: you decide each run's work by what moves its metric, and you can split big work across subagents."] : []),

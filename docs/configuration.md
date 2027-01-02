@@ -84,6 +84,9 @@ The gateway (`gateway/src/server.ts`) and its jobs (`gateway/src/worker/cli.ts`)
 | Variable | |
 |---|---|
 | `BRAIN_SERVICE_SECRET` | The same value as the gateway's. Docker's `setup` service sets it on every start. |
+| `BOTS_TOGETHER` | Whether bots ask each other, hand work over and ask people in the team: `on`, `off` (default), or the ids of the bots it's on for, with commas. Counts at once, without a deploy (docs/bots.md, "The switch"). |
+| `POSTHOG_KEY` | A PostHog project token, to count what bots do with each other and with people: ids and numbers, no texts or names, and only about bots whose maker shares diagnostics in the app (docs/bots.md, "Watching it"). Not set: nothing is sent. |
+| `POSTHOG_HOST` | Where to, default `https://eu.i.posthog.com`. |
 
 ## Docker Compose
 

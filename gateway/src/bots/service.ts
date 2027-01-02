@@ -6,6 +6,7 @@
 //
 // Who may do what is the loops' rule: whoever sees a bot reads its thread, whoever may change it
 // writes to it (a team bot's thread: everyone in the team). Every routine is a bot, for everyone.
+import { saidTo } from "./handovers.ts";
 import type { LiveEvent, LiveText } from "./live.ts";
 import { botLook } from "@brain/spec";
 import { api } from "../control.ts";
@@ -70,6 +71,11 @@ function refused(code: string, message: string, status = 400) {
   return new RoutineError(code, message, status);
 }
 
+/** Why a run can't do what it asked for: it's over, or it's one that only answers another bot (bots/asks.ts). */
+function runRefusal(error: string, over = "This run is over."): RoutineError {
+  return error === "answering" ? refused(error, "You're answering another bot's question: you can't ask your owner or write in your thread in this run. Put what you know, and what's missing, in your last message.", 409) : refused("run_over", over, 409);
+}
+
 export class BotService {
   /** What happened in a bot's thread, for automations (docs/bots.md, "Automations"). */
   onEvent?: (e: AutomationEvent) => void;
@@ -84,6 +90,9 @@ export class BotService {
   onAnswered?: (owner: Owner, routineId: string, questionId: string, answer: string, by: string) => void;
   /** The run (its token's hash) took Slack messages mid-run: they're its to answer. */
   onTookSlack?: (owner: Owner, routineId: string, tokenHash: string) => Promise<void>;
+
+  /** A bot's owner said yes to a question for someone in the team (bots/person-asks.ts). */
+  onPersonYes?: () => void;
 
   constructor(
     private d: {
@@ -213,6 +222,8 @@ export class BotService {
       ...(opts.asAmbient ? { asAmbient: true } : {}),
       ...(opts.question ? { questionId: opts.question } : {}),
       ...(older ? { olderIv: older.iv, olderCt: older.ct } : {}),
+      // (Only matters when the question is a bot's to hand work over or ask someone; files with it are more than a yes.)
+      handover: files.length ? "other" : saidTo(body),
     });
     if (!out.ok) {
       const messages: Record<string, [string, number]> = {
@@ -233,7 +244,11 @@ export class BotService {
     const answered = (out as { answered?: string | null }).answered;
     if (answered) this.onAnswered?.(owner, id, String(answered), body || "(files)", (out.message as unknown as MessageRow).authorName ?? "you");
     const routine = await this.d.routines.get(actor, id);
-    if (routine.computer) this.d.startNow?.(routine.computer.id, id);
+    if (routine.computer && !out.settled) this.d.startNow?.(routine.computer.id, id);
+    // Its owner said yes to handing work over: the other bot starts with it.
+    if (out.given?.hostId) this.d.startNow?.(String(out.given.hostId), String(out.given.routineId));
+    // …or to asking someone in the team: it goes to them.
+    if (out.ask) this.onPersonYes?.();
     // Everyone else in the group chat hears it, as in any group chat.
     const group = (out as { group?: { team: string; others: string[]; bot: { name: string; face: string; color: string | null; wear: string[] | null } } | null }).group;
     if (group?.others.length) {
@@ -295,9 +310,9 @@ export class BotService {
    * The same, for a run already known by its token's hash (its MCP tools). `ownerOnly`: Ambient
    * doesn't answer it for the owner (a bot's offer to change its own files is theirs to accept).
    */
-  async askAs(runTokenHash: string, question: string, choices: string[] = [], details?: string, incoming: IncomingFile[] = [], opts: { ownerOnly?: boolean } = {}): Promise<{ id: string }> {
+  async askAs(runTokenHash: string, question: string, choices: string[] = [], details?: string, incoming: IncomingFile[] = [], opts: { ownerOnly?: boolean; /** The details stay in Ambient: not in the Slack or Teams thread the run works in. */ detailsInside?: boolean } = {}): Promise<{ id: string }> {
     const who = await this.d.routines.control.q(api.bots.runOwner, { runTokenHash });
-    if (!who) throw refused("run_over", "This run is over; it can't ask anything anymore.", 409);
+    if (!who || who.answers) throw runRefusal(who ? "answering" : "run_over", "This run is over; it can't ask anything anymore.");
     const owner = this.ownerOf({ teamId: who.teamId ? String(who.teamId) : null, createdBy: String(who.createdBy) });
     const text = question.trim().slice(0, QUESTION_MAX);
     const picks = choices.map((c) => c.trim().slice(0, 120)).filter(Boolean).slice(0, 6);
@@ -306,8 +321,8 @@ export class BotService {
     const files = incoming.length && this.d.attachments ? await this.d.attachments.save(owner, { routineId: String(who.routineId) }, incoming) : [];
     const sealed = await sealMessage(this.d.routines.keys, owner, { text, choices: picks, ...(work ? { details: work } : {}), files });
     const out = await this.d.routines.control.m(api.bots.ask, { runTokenHash, iv: sealed.iv, ct: sealed.ct, now: this.now() });
-    if (!out.ok) throw refused("run_over", "This run is over; it can't ask anything anymore.", 409);
-    this.onSaid?.(owner, String(out.routineId), [text, ...(picks.length ? [picks.map((p) => `• ${p}`).join("\n")] : []), "(Answer here or in Ambient.)"].join("\n\n"), runTokenHash, { id: String(out.questionId), text, choices: picks, ...(work ? { details: work } : {}) });
+    if (!out.ok) throw runRefusal(out.error, "This run is over; it can't ask anything anymore.");
+    this.onSaid?.(owner, String(out.routineId), [text, ...(picks.length ? [picks.map((p) => `• ${p}`).join("\n")] : []), "(Answer here or in Ambient.)"].join("\n\n"), runTokenHash, { id: String(out.questionId), text, choices: picks, ...(work && !opts.detailsInside ? { details: work } : {}) });
     this.onEvent?.({ kind: "bot_asked", uid: String(out.notify), routineId: String(out.routineId), bot: who.name, text, questionId: String(out.questionId) });
     // Ambient looks first (DecisionService): it answers for the owner, or brings it to them.
     if (this.d.onQuestion) {
@@ -391,12 +406,12 @@ export class BotService {
   async runReply(authorization: string | undefined, text: string, incoming: IncomingFile[] = []): Promise<void> {
     const runTokenHash = this.tokenHash(authorization);
     const who = await this.d.routines.control.q(api.bots.runOwner, { runTokenHash });
-    if (!who) throw refused("run_over", "This run is over.", 409);
+    if (!who || who.answers) throw runRefusal(who ? "answering" : "run_over");
     const owner = this.ownerOf({ teamId: who.teamId ? String(who.teamId) : null, createdBy: String(who.createdBy) });
     const files = incoming.length && this.d.attachments ? await this.d.attachments.save(owner, { routineId: String(who.routineId) }, incoming) : [];
     const sealed = await sealMessage(this.d.routines.keys, owner, { text: text.trim().slice(0, MESSAGE_MAX), files });
     const out = await this.d.routines.control.m(api.bots.runReply, { runTokenHash, iv: sealed.iv, ct: sealed.ct, now: this.now() });
-    if (!out.ok) throw refused("run_over", "This run is over.", 409);
+    if (!out.ok) throw runRefusal(out.error);
     // This turn's answer is in the thread: its live text goes (the run goes on with the next).
     this.d.live?.endTurn(String(who.routineId));
     // Its files go where its words go (Slack, Teams), with their bytes so nothing is fetched again.

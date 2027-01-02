@@ -34,6 +34,12 @@ export const botSettings = v.object({
   delegate: v.optional(v.union(v.literal("never"), v.literal("brain"), v.literal("most"))),
   /** A headless browser in its runs (in its own container); absent: none. */
   browser: v.optional(v.boolean()),
+  /** Whether it asks its owner's other bots and they ask it (docs/bots.md, "Bots ask each other"); absent: yes, but not by one that more people may ask. */
+  colleagues: v.optional(v.boolean()),
+  /** Work it hands to its owner's other bots (docs/bots.md, "Bots hand work over"): "ask" its owner each time, or "auto"; absent: ask. */
+  handovers: v.optional(v.union(v.literal("ask"), v.literal("auto"))),
+  /** Questions to people in the team (docs/bots.md, "Bots ask people"): "ask" its owner each time, "auto", or "off"; absent: ask. */
+  people: v.optional(v.union(v.literal("ask"), v.literal("auto"), v.literal("off"))),
 });
 /** A model choice: the model, its effort, and a model to fall back to (docs/bots.md). */
 export const modelChoice = v.object({ model: v.string(), effort: v.optional(v.string()), fallback: v.optional(v.string()) });
@@ -75,6 +81,11 @@ export default defineSchema({
      * the device: absent means on.
      */
     pcc: v.optional(v.boolean()),
+    /**
+     * "Share diagnostics" in the app, on unless turned off there: absent means their app hasn't said
+     * yet, and nothing about their bots is sent (lib/helpEvents.ts).
+     */
+    diagnostics: v.optional(v.boolean()),
     /** The user's local date (YYYY-MM-DD) the last morning push was considered, so it goes once a day. */
     digestSentOn: v.optional(v.string()),
     /** The user deleted their account: everything is refused while their data is removed. */
@@ -539,6 +550,10 @@ export default defineSchema({
     seenAt: v.optional(v.number()),
     /** Its next wake-up (botWakes), kept by the wake-up mutations; absent with none booked. */
     nextWakeAt: v.optional(v.number()),
+    /** Another bot's question waits for it (botAsks): its computer starts a run that answers it when nothing of its own is due. */
+    askRequestedAt: v.optional(v.number()),
+    /** Another bot's work waits for it, its owner said yes (botHandovers): its computer starts a run with it when nothing of its own is due. */
+    handedAt: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
@@ -574,6 +589,14 @@ export default defineSchema({
     messageId: v.optional(v.id("botMessages")),
     /** It stopped at the computer's Claude limit, until then (docs/bots.md, "When Claude's limit is reached"). */
     heldUntil: v.optional(v.number()),
+    /** It answers another bot's question, and does nothing else (docs/bots.md, "Bots ask each other"). */
+    askId: v.optional(v.id("botAsks")),
+    /** An answering run: the bot's lastRun from before it, put back when it ends (it isn't the bot's own work). */
+    lastRunBefore: v.optional(v.object({ status: runStatus, startedAt: v.number(), finishedAt: v.optional(v.number()), heldUntil: v.optional(v.number()) })),
+    /** A run that starts with another bot's answer goes on with the work that asked: that work's first run (asks.ts counts by it). */
+    chain: v.optional(v.string()),
+    /** It works on something another bot handed over (docs/bots.md, "Bots hand work over"). */
+    handoverId: v.optional(v.id("botHandovers")),
   })
     .index("by_routine", ["routineId", "startedAt"])
     .index("by_run_token", ["runTokenHash"])
@@ -600,6 +623,14 @@ export default defineSchema({
     answerId: v.optional(v.id("botMessages")),
     /** An answer to an older question than the open one: that question (shown as an inline reply). */
     replyTo: v.optional(v.id("botMessages")),
+    /** Part of an exchange between two bots: the question. */
+    askId: v.optional(v.id("botAsks")),
+    /** Work one bot hands to another: the task in the one's thread, how it went in the other's. */
+    handoverId: v.optional(v.id("botHandovers")),
+    /** What a person it asked said: that question. */
+    personAskId: v.optional(v.id("botPersonAsks")),
+    /** In the asked bot's thread: another bot's question and the answer to it, or the work it handed over. Shown there, but not the bot's own news and nothing its other runs act on. */
+    aside: v.optional(v.boolean()),
     createdAt: v.number(),
   }).index("by_routine", ["routineId", "createdAt"]),
 
@@ -665,6 +696,124 @@ export default defineSchema({
   })
     .index("by_routine", ["routineId", "status", "at"])
     .index("by_due", ["status", "at"]),
+
+  /**
+   * One bot's question to another bot of the same owner (docs/bots.md, "Bots ask each other").
+   * The question and the answer are messages in the asked bot's thread, sealed there.
+   */
+  botAsks: defineTable({
+    fromId: v.id("routines"),
+    toId: v.id("routines"),
+    /** The run that asked, and the one that answers. */
+    fromRunId: v.id("routineRuns"),
+    runId: v.optional(v.id("routineRuns")),
+    /** The work it was asked for: the first run of it (routineRuns.chain). */
+    chain: v.string(),
+    /** The question's hash: the same one asked again while it waits isn't a second one. */
+    hash: v.string(),
+    status: v.union(v.literal("queued"), v.literal("running"), v.literal("answered"), v.literal("failed"), v.literal("expired")),
+    questionId: v.optional(v.id("botMessages")),
+    answerId: v.optional(v.id("botMessages")),
+    /** The conversation it was asked in, sealed with the owner's data key: the answer goes back there. */
+    placeIv: v.optional(v.string()),
+    placeCt: v.optional(v.string()),
+    /** The run that waits for the answer itself, and until when. */
+    waitingRunId: v.optional(v.id("routineRuns")),
+    waitingUntil: v.optional(v.number()),
+    /** Over, and the bot that asked hasn't heard yet; absent before and after. */
+    undelivered: v.optional(v.literal(true)),
+    deliveredAt: v.optional(v.number()),
+    finishedAt: v.optional(v.number()),
+    /** What the bot that asked said about the answer (rate_answer), once. */
+    helped: v.optional(v.union(v.literal("yes"), v.literal("partly"), v.literal("no"))),
+    createdAt: v.number(),
+    expiresAt: v.number(),
+  })
+    .index("by_from", ["fromId", "createdAt"])
+    .index("by_to", ["toId", "status", "createdAt"])
+    .index("by_chain", ["chain"])
+    .index("by_status", ["status", "expiresAt"])
+    .index("by_undelivered", ["undelivered"]),
+
+  /**
+   * Work one bot proposes to hand to another of the same owner (docs/bots.md, "Bots hand work
+   * over"): given when the owner says yes to the question it's asked with, or at once when they
+   * set the bot to. The task as they
+   * read it, and how it went, are sealed with the owner's data key.
+   */
+  botHandovers: defineTable({
+    fromId: v.id("routines"),
+    toId: v.id("routines"),
+    /** The run that proposed it, and the newest one that works on it. */
+    fromRunId: v.id("routineRuns"),
+    runId: v.optional(v.id("routineRuns")),
+    chain: v.string(),
+    hash: v.string(),
+    /** Given without asking: the bot's owner set it to (botSettings.handovers). */
+    auto: v.optional(v.boolean()),
+    status: v.union(v.literal("proposed"), v.literal("declined"), v.literal("answered"), v.literal("given"), v.literal("running"), v.literal("done"), v.literal("failed"), v.literal("expired")),
+    /** The question to the owner, in the thread of the bot that proposes. */
+    questionId: v.optional(v.id("botMessages")),
+    /** The task in the other bot's thread, once given. */
+    messageId: v.optional(v.id("botMessages")),
+    iv: v.string(),
+    ct: v.string(),
+    resultIv: v.optional(v.string()),
+    resultCt: v.optional(v.string()),
+    /** The conversation it was proposed in: how it went goes back there. */
+    placeIv: v.optional(v.string()),
+    placeCt: v.optional(v.string()),
+    undelivered: v.optional(v.literal(true)),
+    deliveredAt: v.optional(v.number()),
+    finishedAt: v.optional(v.number()),
+    createdAt: v.number(),
+    expiresAt: v.number(),
+  })
+    .index("by_from", ["fromId", "createdAt"])
+    .index("by_to", ["toId", "status", "createdAt"])
+    .index("by_question", ["questionId"])
+    .index("by_status", ["status", "expiresAt"])
+    .index("by_undelivered", ["undelivered"]),
+
+  /**
+   * A bot's question to a person in its owner's team (docs/bots.md, "Bots ask people"). `proposed`
+   * until its owner says yes to it, `approved` until it's with the person as a decision of theirs.
+   * The question and the answer are sealed with the bot's owner's data key.
+   */
+  botPersonAsks: defineTable({
+    fromId: v.id("routines"),
+    toUid: v.id("users"),
+    fromRunId: v.id("routineRuns"),
+    chain: v.string(),
+    hash: v.string(),
+    /** Asked without its owner's yes: they set the bot to (botSettings.people). */
+    auto: v.optional(v.boolean()),
+    /** changed: its owner answered with something else than yes or no; dismissed: the person said "Not now". */
+    status: v.union(v.literal("proposed"), v.literal("declined"), v.literal("changed"), v.literal("approved"), v.literal("sent"), v.literal("answered"), v.literal("dismissed"), v.literal("expired"), v.literal("failed")),
+    /** The question to the owner, in the bot's thread. */
+    questionId: v.optional(v.id("botMessages")),
+    decisionId: v.optional(v.id("decisions")),
+    iv: v.string(),
+    ct: v.string(),
+    /** The conversation the bot was in (a Slack thread): the answer goes on there. */
+    placeIv: v.optional(v.string()),
+    placeCt: v.optional(v.string()),
+    answerIv: v.optional(v.string()),
+    answerCt: v.optional(v.string()),
+    undelivered: v.optional(v.boolean()),
+    createdAt: v.number(),
+    sentAt: v.optional(v.number()),
+    expiresAt: v.number(),
+    finishedAt: v.optional(v.number()),
+    deliveredAt: v.optional(v.number()),
+    /** What the bot that asked said about the answer (rate_answer), once. */
+    helped: v.optional(v.union(v.literal("yes"), v.literal("partly"), v.literal("no"))),
+  })
+    .index("by_from", ["fromId", "createdAt"])
+    .index("by_to", ["toUid", "sentAt"])
+    .index("by_question", ["questionId"])
+    .index("by_status", ["status", "expiresAt"])
+    .index("by_undelivered", ["undelivered"]),
 
   /**
    * A root command Ambient asked to run on a computer, waiting for the person who asked (or who
@@ -751,6 +900,8 @@ export default defineSchema({
     userId: v.id("users"),
     routineId: v.optional(v.id("routines")),
     questionId: v.optional(v.id("botMessages")),
+    /** A question from a teammate's or the team's bot (docs/bots.md, "Bots ask people"): the answer goes to that bot. */
+    personAskId: v.optional(v.id("botPersonAsks")),
     iv: v.string(),
     ct: v.string(),
     status: v.union(v.literal("open"), v.literal("answered"), v.literal("expired")),

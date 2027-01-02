@@ -125,6 +125,12 @@ export const BotSettings = z.object({
   delegate: z.enum(["never", "brain", "most"]).optional(),
   /** A headless browser in its runs (docs/bots.md, "A browser"); only stored when on. */
   browser: z.boolean().optional(),
+  /** It asks its owner's other bots and they ask it (docs/bots.md, "Bots ask each other"); absent: yes, but not by one that more people may ask. */
+  colleagues: z.boolean().optional(),
+  /** Work it hands to its owner's other bots (docs/bots.md, "Bots hand work over"): "ask" its owner each time, or "auto"; absent: ask. */
+  handovers: z.enum(["ask", "auto"]).optional(),
+  /** Questions to people in the team (docs/bots.md, "Bots ask people"): "ask" its owner each time, "auto", or "off"; absent: ask. */
+  people: z.enum(["ask", "auto", "off"]).optional(),
 });
 export type BotSettings = z.infer<typeof BotSettings>;
 
@@ -144,6 +150,12 @@ export const BotInput = z.object({
   delegate: z.enum(["never", "brain", "most"]).optional(),
   /** A headless browser in its runs: only in its own container. Absent on a new bot: on there. */
   browser: z.boolean().optional(),
+  /** Whether it asks its owner's other bots and they ask it; null: the default again. */
+  colleagues: z.boolean().nullable().optional(),
+  /** "ask" or "auto": whether its owner says yes to each piece of work it hands to another bot. */
+  handovers: z.enum(["ask", "auto"]).optional(),
+  /** "ask", "auto" or "off": whether it asks people in the team, and its owner says yes to each question. */
+  people: z.enum(["ask", "auto", "off"]).optional(),
 });
 export type BotInput = z.infer<typeof BotInput>;
 
@@ -158,6 +170,7 @@ export function botSettings(input: BotInput, current?: BotSettings): BotSettings
   const kept = base.model && modelRuntime(base.model.model) === runtime ? base.model : undefined;
   const model = input.model === null ? undefined : input.model ? storedModel(input.model) : kept;
   const color = input.color ?? base.color;
+  const colleagues = input.colleagues === null ? undefined : (input.colleagues ?? base.colleagues);
   const wear = input.wear ? [...new Set(input.wear)] : base.wear;
   return {
     face: input.face ?? base.face,
@@ -171,6 +184,10 @@ export function botSettings(input: BotInput, current?: BotSettings): BotSettings
     ...((input.delegate ?? base.delegate) ? { delegate: input.delegate ?? base.delegate } : {}),
     // A new bot in its own container has a browser unless it's turned off (docs/bots.md, "A browser").
     ...((input.browser ?? (current ? base.browser : (input.isolation ?? base.isolation) === "container")) ? { browser: true } : {}),
+    ...(colleagues !== undefined ? { colleagues } : {}),
+    // (Only stored when on: asking is what a bot does anyway.)
+    ...((input.handovers ?? base.handovers) === "auto" ? { handovers: "auto" as const } : {}),
+    ...((input.people ?? base.people ?? "ask") !== "ask" ? { people: input.people ?? base.people } : {}),
   };
 }
 

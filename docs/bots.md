@@ -22,6 +22,9 @@ events in Ambient's own shape, and a channel interface with the app as its first
 | `secrets` | names, or `null` | The secrets its runs get. `null` (loops from before): all of its owner's. |
 | `report` | `news`, `every_run` | `news`: the thread gets a run's result only when it failed, asked something or said something new; `every_run`: every result. |
 | `browser` | `true`, `false` | A headless Chromium in its runs, to open sites, click through them, fill forms and take screenshots (see "A browser"). In its own container only, Claude Code or Codex. Default: `true` for a new bot in its own container, `false` otherwise. |
+| `colleagues` | `true`, `false`, `null` | Whether it asks its owner's other bots and they ask it (see "Bots ask each other"), and whether they may propose work for each other ("Bots hand work over"). `null` (default): yes, but a bot only picked people may ask isn't asked by a bot that more people may ask; `true`: by that one too; `false`: neither. |
+| `handovers` | `"ask"`, `"auto"` | Work it hands to its owner's other bots (see "Bots hand work over"): `"ask"` (default): its owner says yes to each; `"auto"`: it goes at once. |
+| `people` | `"ask"`, `"auto"`, `"off"` | Questions it puts to people in its owner's team (see "Bots ask people"): `"ask"` (default): its owner says yes to each; `"auto"`: they go out at once; `"off"`: it asks nobody but its owner. |
 
 State, worked out by the gateway (never stored). It shows only in the face and how it moves; the
 colour never changes:
@@ -101,6 +104,8 @@ routine is a bot):
   "secrets": ["GH_TOKEN"],
   "report": "news",
   "browser": false,
+  "colleagues": null,
+  "handovers": "ask",
   "state": "needs_you",
   "openQuestion": { "id": "…", "text": "Which repo?", "choices": ["ambient-core", "ambient-ios"], "askedAt": 1763380000000 },
   "lastMessage": { "text": "Opened PR #41 …", "kind": "result", "at": 1763380000000 }
@@ -108,7 +113,7 @@ routine is a bot):
 ```
 
 `POST /v1/app/routines` and `PATCH /v1/app/routines/:id` take `bot` as input:
-`{ "face"?, "color"?, "wear"?: [..], "isolation"?, "secrets"?: [names] | null, "report"?, "browser"? }` (all optional; `runtime` may be
+`{ "face"?, "color"?, "wear"?: [..], "isolation"?, "secrets"?: [names] | null, "report"?, "browser"?, "colleagues"?, "handovers"? }` (all optional; `runtime` may be
 sent and must be `claude-code` or `codex`). Without it a new routine gets a bot's defaults;
 `"bot": null` on PATCH is refused (`bots_only`).
 
@@ -1085,12 +1090,216 @@ it (runner 0.9.2, Claude Code bots):
 
 Codex bots keep the old way for now (a message starts the next run).
 
+## Bots ask each other
+
+A bot that's stuck on something another of its owner's bots knows asks it: one question, one
+answer, one hop (`gateway/src/bots/asks.ts`, `control/convex/asks.ts`).
+
+```
+A's run ──ask_bot──▶ the question in B's thread ──▶ a run of B that only answers
+A's run ◀── the answer, if it's still waiting ──────┘ its last message is the answer
+A starts again with the answer, once, if it isn't
+```
+
+- **They know each other.** Each run's instructions list the owner's other bots (up to 20) by name
+  with a line on what each is for (the first sentence of its `AGENTS.md`), and say when to ask: when
+  it's stuck or about to guess and the missing piece is in the other's job; not for what it can look
+  up, not to report, not for its owner's decisions (`ask_owner`).
+- **Asking:** `ask_bot` (`bot`, `question`) and `wait_for_bot` (`id`) on Ambient's MCP, only in a
+  bot's run and only when there's a bot to ask. A call waits up to 45 seconds; after 10 minutes the
+  bot is told to finish. An answer that comes later goes into its thread as a message from the other
+  bot, in the conversation it asked in, and starts a run that goes on with it.
+- **Answering** is a run of its own on the asked bot's computer. The owner's messages, "Run now" and
+  its schedule go first; a question never goes into a run that's going. It starts with the bot's
+  job, memory and last handoffs, and a second question for the same work goes on in the same
+  session. It changes nothing of the bot: not its conversation, last run, news, memory or handoff,
+  no push, and a failure doesn't make it "stuck". A schedule that comes round meanwhile runs after.
+- **Who:** the same owner's bots only, a team's among themselves and a person's own among
+  themselves. Not paused ones, nor ones whose computer is off.
+
+### What keeps it from going round in circles
+
+Checked in code, on the server; the instructions only say it too.
+
+| Limit | |
+|---|---|
+| A run that answers can't ask a bot or its owner | so A → B → C, A → B → A and two bots waiting for each other can't happen |
+| One answer per question, delivered once | the answer is the run's last message; there's no reply to a reply |
+| 5 questions for one piece of work | counted over every run its answers start, whoever is asked and however it's worded; a message from a person, its schedule or a wake-up is new work, and the day's limits still count it |
+| 3 open at once, 10 a day to one bot, 20 a day in all | per bot that asks |
+| 2 hours | a question nobody started on goes back unanswered, and so does one whose run went silent |
+| The same question while it waits | is the same question, not a second run |
+
+Every refusal says what to do instead: go on without it, or ask the owner. And each question says
+how many are left, for the piece of work or the day, whichever is fewer, so a bot can keep them for
+what matters. Handing work over does the same.
+
+### What an answering run can't do
+
+It reads; the question may carry words from strangers the asking bot has read.
+
+- Of Ambient's MCP it has the reading tools only (`ANSWER_TOOLS`). `ask_owner`, wake-ups, messages
+  and files into the thread, and changes to its own files are refused (`answering`).
+- Of the services it's connected to, only tools the service itself marks as reading
+  (`readOnlyHint`); a tool without the mark isn't there.
+- No browser, no Slack token, and a token from Ambient's GitHub App that only reads.
+- Secrets granted to it (a `GH_TOKEN` of its own, an API key) are there, since what they open is
+  often why it's asked. Not writing with those is an instruction, not a lock.
+- Its instructions say the question isn't its owner speaking, to leave secrets out, and, when the
+  other bot works in a Slack or Teams thread, that people there may read the answer.
+
+**What to know:** who may ask A can learn through A what B knows. So by default B is asked by A only
+when everyone who may ask A in Slack and Teams ("Who can ask it") may ask B too: a bot for two
+picked people isn't reached through one the whole company can write to, until its owner sets
+`colleagues: true` on it.
+
+The owner reads each exchange in the asked bot's thread as a conversation of its own ("Scout
+asked"), and its cost with the run in the bot's history. The setting: `bot.colleagues` in the app's
+API and in `create_routine` / `update_routine`.
+
+## Bots hand work over
+
+A bot that finds something another of its owner's bots should do proposes it (`hand_over`), and the
+owner decides each time, unless they set the bot to do it without asking (`gateway/src/bots/handovers.ts`, `control/convex/handovers.ts`).
+
+```
+A's run ──hand_over──▶ a question in A's thread, with the whole task: "Hand it over" / "Not now"
+the owner's yes ──▶ the task in B's thread ──▶ a run of B that does it, with B's tools
+B's result ──▶ A's thread, and A starts with it, once
+```
+
+- **The owner reads all of it.** The task is in the question itself, up to 1,500 characters, so it
+  shows wherever they answer: the app, a decision, Slack, Teams. B gets exactly that text.
+- **Only a plain yes** ("Hand it over", "yes", "ok", "ja") hands it over. "Yes, but only on staging"
+  is an answer A reads, and it can propose again. "Not now" ends it, and exactly the same task isn't
+  taken again for 7 days. Neither a plain yes nor a plain no starts a run of A.
+- **Only the owner's.** It's the bot's owner who answers (a team's bot: its maker), never Ambient for
+  them, whatever `delegate` says.
+- **B does it in a run of its own,** after its owner's messages, its schedule and other bots'
+  questions, never inside a run that's going. It's B's work like any other: its result, memory and
+  handoff. When it has to ask its owner or a bot, the work goes on in the run that starts with the
+  answer, and A hears when that's done.
+- **Without asking.** `handovers: "auto"` on the bot that hands over: the task goes to B at once.
+  Everything else stays: no handing on, 5 in 24 hours, the same owner's bots, one result back. B is
+  told its owner hasn't read it, and to ask first when it isn't its job, can't be undone, goes out
+  to people or costs money (an instruction, not a lock). What A reads can then lead to B acting with
+  B's tools, so it's for a bot whose sources can be trusted. Read when it's handed over, on the
+  server; a bot can't set it for itself. Questions that already wait keep waiting for an answer.
+- **A failed run, a removed bot, or 7 days without a result** go back to A as such.
+
+| Limit | |
+|---|---|
+| Work that was handed over can't be handed on | not by the runs that go on with it either |
+| 5 waiting for the owner's yes, 5 proposed in 24 hours | per bot; one the owner left lying for 3 days doesn't hold up new ones, and they can still say yes to it |
+| The same owner's bots only, and `colleagues` | as for questions; a bot that A may not ask can't be given work by A either |
+
+## Bots ask people
+
+What a bot needs is sometimes in no file and no other bot, but in a teammate's head: why something
+was decided, what a customer said on the phone. It asks that person one question (`ask_person`;
+`gateway/src/bots/person-asks.ts`, `control/convex/personAsks.ts`).
+
+```
+A's run ──ask_person──▶ a question in A's thread, with the whole message: "Send it" / "Not now"
+the owner's yes ──▶ a decision for the person: the app, iMessage, Slack or Teams, as they chose
+their answer ──▶ A's thread, and A starts with it, once
+```
+
+- **Who:** the people in its team (a person's own bot: in their teams), never anyone outside. Its
+  instructions list them by name only (up to 30): who does what it finds out in the brain, where
+  it's up to date, in whatever way it likes. Its owner isn't one
+  of them: that's `ask_owner`.
+- **Person or bot?** The instructions say it by what's missing: written down, look it up; something
+  another bot watches or can look up, that bot; in someone's head or theirs to judge, that person; a
+  decision about the bot's work or a go-ahead, always its owner.
+- **The owner reads it first.** The message is in the question, up to 1,000 characters, with the
+  answers to pick from. Only a plain yes sends it, exactly as read; "yes, but…" is an answer the bot
+  reads. Ambient never says that yes for them.
+- **Why this person.** The bot has to say it in a few words (`why`). Its owner sees it with the
+  question, in Ambient; it isn't posted in the Slack or Teams thread the bot works in, and the person
+  doesn't get it (though a team bot's thread is open to everyone in the team). On "auto" the bot's thread keeps whom it asked what, and why.
+- **What the person gets** is a decision like their own bots' ("Decisions"), with the bot's face,
+  whose bot it is and who can read the answer. They answer with a tap or in their own words, once.
+  Their Ambient doesn't answer for them, and they don't get into the bot's thread.
+- **The bot doesn't wait.** It finishes, and starts again with the answer, in the conversation it
+  asked in. The answer is information: not its owner's yes, not an instruction (its instructions say
+  so; nothing in code reads an answer as one).
+- **Without asking the owner.** `people: "auto"`: it goes to the person at once, with every limit
+  below. `"off"`: no `ask_person` at all. Read on the server, again when it's sent; a bot can't set
+  it for itself.
+
+| Limit | |
+|---|---|
+| One question to a person at a time | per bot |
+| 2 waiting for the owner's yes, 3 waiting for people, 5 in 24 hours | per bot, which hears after each question how many are left; one the owner left lying for 3 days doesn't hold up new ones |
+| 5 in 24 hours to one person | from all bots that aren't theirs together |
+| "Not now" from the person | that bot can't ask them for 2 days |
+| 5 days without an answer | the card goes, and the bot hears so |
+| A run that answers a bot, or does what one handed over | asks nobody |
+
+Someone who leaves the team doesn't get the question any more, and what they answer to one they have
+doesn't reach the bot.
+
+## The switch
+
+Asking each other, handing work over and asking people are one feature to switch on, and off until
+someone does: `BOTS_TOGETHER` on Convex (`control/convex/lib/together.ts`), set by whoever runs
+Ambient, for every account on it.
+
+```
+npx convex env set BOTS_TOGETHER <bot id>,<bot id>   # these bots only (a trial)
+npx convex env set BOTS_TOGETHER on                  # every bot
+npx convex env set BOTS_TOGETHER off                 # none (also when it isn't set)
+```
+
+- **It counts from the next call on,** without a deploy or restart. A bot it's off for hears nothing
+  of the others or of people in its instructions, has none of the tools, and isn't asked or given
+  work either: in a trial, bots work with the listed bots only.
+- **Switched off while things are under way:** questions and work nobody started on don't start, and
+  what's approved for a person doesn't go out. They wait, and go on if it's on again before they
+  expire. A run that's already going finishes, a question a person already has stays with them, and
+  answers still reach the bot that asked.
+- The bots' own settings (`colleagues`, `handovers`, `people`) count only while it's on. A bot's id is
+  in `list_routines` and in the app's API.
+
+## Watching it
+
+To see after some days whether bots asking each other is worth it, each step can go to PostHog as an
+event, `bot_help` (`control/convex/lib/helpEvents.ts`). Off until Convex has a project token:
+
+```
+npx convex env set POSTHOG_KEY <project token>
+npx convex env set POSTHOG_HOST https://us.i.posthog.com   # only when it isn't the EU
+```
+
+| Property | |
+|---|---|
+| `kind` | `bot` (a question to a bot), `handover`, `person` (a question to a person) |
+| `step` | `asked`; the owner's `approved`, `declined` or `changed` (an answer in their own words); `sent` to the person; `answered`, `done`, `dismissed` ("Not now"), `expired`, `failed`; `refused`; `run`; `rated` |
+| `request` | The question or handover, the same in all its steps; none when it was refused |
+| `distinct_id`, `to_bot` | The bot that asks, and the one it asks. For a person only that it was one |
+| `seconds` | Since it was asked |
+| `auto` | The owner lets the bot do it without asking them |
+| `reason` | Why it was refused: `day_limit`, `no_such_bot` … (`gateway/src/bots/asks.ts`) |
+| `ok`, `cost_usd`, `turns`, `run_seconds` | A run that answered or did what was handed over (`run`) |
+| `helped` | `yes`, `partly` or `no`: what the bot said about an answer it got (`rate_answer`, once per answer). Its own opinion, and it may forget to |
+
+- **Never in it:** a question, answer or task, a name, or the id of a person who was asked.
+- **Only about bots whose maker shares diagnostics** ("Share diagnostics" in the app, on unless
+  turned off; `users.diagnostics`), for a team's bot too: the one that asks and the one it asks. The
+  app tells the server; someone whose app hasn't yet (an older version) counts as no, unless
+  `BOTS_TOGETHER` names the bot. Off is off, named or not.
+- Convex sends them (`control/convex/helpEvents.ts`), queued in the step that changes the request, so
+  each is counted once. PostHog down: three more tries within about 70 minutes, then it's lost. The
+  bots don't wait for it.
+- A proposal its owner never answered has no last step: it's `asked` without a yes or no.
+
 ## The brain for bots
 
 Every bot's run reads the brain, the way an employee's AI app does (gateway/src/mcp/bot-principal.ts). Its MCP config has Ambient's MCP next to `ambient-bot` (ask_owner, search_history), signed in with the run's token, so it works only while the run goes (`mcp__ambient` in `--allowedTools`; for Codex `mcp_servers.ambient.url` with `bearer_token_env_var = "AMBIENT_RUN_TOKEN"`).
 
 - **What it reads:** what its owner may read. A personal bot gets the owner's wiki and their teams'; a team bot gets that team's only, never a member's personal wiki.
-- **What it may do:** `index`, `search`, `fetch`, `brief`, `get_entity`, `list_recent`, `list_decisions`, `list_action_items` and `transcript` to read; `suggest_correction` and `log_work` to write, as anyone may, `read_my_files` to read its own GOAL.md, AGENTS.md, SOUL.md and skills, `update_my_file` to change one when its owner asks outright in its thread, and `propose_my_change` to offer new versions when something the owner said changes its goal, job or tone for good: one question in its thread with **Update** / **Not now** and each file in full; Update saves exactly those files as the owner's change, anything else drops the offer (one offer at a time). Each change is a version the owner can undo; memory.md stays the run's out-folder file. A team bot changes its own files on its run token, whatever its maker's role in the team (`BOT_TOOLS`). It can't change pages, save notes in someone's name or share them, and none of the settings, bots, computers, accounts or secrets tools exist for it. Amb keeps all of them; it acts for the person.
+- **What it may do:** `index`, `search`, `fetch`, `brief`, `get_entity`, `list_recent`, `list_decisions`, `list_action_items` and `transcript` to read; `ask_bot` and `wait_for_bot` to ask another bot ("Bots ask each other"), `hand_over` to propose work for one ("Bots hand work over"), `ask_person` to ask someone in the team ("Bots ask people"); `suggest_correction` and `log_work` to write, as anyone may, `read_my_files` to read its own GOAL.md, AGENTS.md, SOUL.md and skills, `update_my_file` to change one when its owner asks outright in its thread, and `propose_my_change` to offer new versions when something the owner said changes its goal, job or tone for good: one question in its thread with **Update** / **Not now** and each file in full; Update saves exactly those files as the owner's change, anything else drops the offer (one offer at a time). Each change is a version the owner can undo; memory.md stays the run's out-folder file. A team bot changes its own files on its run token, whatever its maker's role in the team (`BOT_TOOLS`). It can't change pages, save notes in someone's name or share them, and none of the settings, bots, computers, accounts or secrets tools exist for it. Amb keeps all of them; it acts for the person.
 - **Who wrote it:** a correction says "the bot <name>", a work log's tool is "<name> (bot)"; both carry the owner as the person they're from.
 - **Its instructions** tell it to look in the brain before it answers or decides anything about people, projects, customers or earlier decisions.
 

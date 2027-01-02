@@ -188,6 +188,7 @@ export const get = query({
       consolidateAsked: u.consolidate !== undefined,
       digest: u.digest !== false,
       pcc: u.pcc !== false,
+      diagnostics: u.diagnostics ?? null,
       personalBrain: u.personalBrain ?? null,
     };
   },
@@ -244,13 +245,14 @@ export const touchPersonal = mutation({
 
 /** The user's switches. `consolidate`: let Claude keep the personal wiki current (opt-in); `digest`: the morning push of open action items (on unless turned off). */
 export const setPrefs = mutation({
-  args: { ...secretArg, uid: v.id("users"), consolidate: v.optional(v.boolean()), digest: v.optional(v.boolean()), pcc: v.optional(v.boolean()) },
-  handler: async (ctx, { secret, uid, consolidate, digest, pcc }) => {
+  args: { ...secretArg, uid: v.id("users"), consolidate: v.optional(v.boolean()), digest: v.optional(v.boolean()), pcc: v.optional(v.boolean()), diagnostics: v.optional(v.boolean()) },
+  handler: async (ctx, { secret, uid, consolidate, digest, pcc, diagnostics }) => {
     assertService(secret);
     await ctx.db.patch(uid, {
       ...(consolidate !== undefined ? { consolidate } : {}),
       ...(digest !== undefined ? { digest } : {}),
       ...(pcc !== undefined ? { pcc } : {}),
+      ...(diagnostics !== undefined ? { diagnostics } : {}),
     });
   },
 });
@@ -478,6 +480,8 @@ export const purgeBatch = mutation({
       await drop((await byUser(table)).slice(0, left).map((r) => r._id));
     }
     if (left > 0) await drop((await ctx.db.query("approvals").withIndex("by_user", (q) => q.eq("uid", uid)).take(left)).map((r) => r._id));
+    // What bots asked them, with their answers.
+    if (left > 0) await drop((await ctx.db.query("botPersonAsks").withIndex("by_to", (q) => q.eq("toUid", uid)).take(left)).map((r) => r._id));
     if (left > 0) await purgeRoutines(ctx, uid, (n) => (left -= n), () => left);
     if (left <= 0) return { done: false };
 
@@ -562,6 +566,9 @@ async function purgeRoutine(ctx: MutationCtx, r: Doc<"routines">, spent: (n: num
     () => ctx.db.query("routineRuns").withIndex("by_routine", (q) => q.eq("routineId", r._id)).take(left()),
     () => ctx.db.query("botMessages").withIndex("by_routine", (q) => q.eq("routineId", r._id)).take(left()),
     () => ctx.db.query("botWakes").withIndex("by_routine", (q) => q.eq("routineId", r._id)).take(left()),
+    () => ctx.db.query("botAsks").withIndex("by_from", (q) => q.eq("fromId", r._id)).take(left()),
+    () => ctx.db.query("botHandovers").withIndex("by_from", (q) => q.eq("fromId", r._id)).take(left()),
+    () => ctx.db.query("botPersonAsks").withIndex("by_from", (q) => q.eq("fromId", r._id)).take(left()),
     () => ctx.db.query("botReads").withIndex("by_routine_user", (q) => q.eq("routineId", r._id)).take(left()),
     () => ctx.db.query("githubApps").withIndex("by_routine", (q) => q.eq("routineId", r._id)).take(left()),
   ]) {
