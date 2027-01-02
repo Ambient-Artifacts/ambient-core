@@ -28,6 +28,7 @@ import type { AmbDoorDeps, TeamTurnPayload } from "./amb-doors.ts";
 import { leftLine, snippet, takeFiles, threadForLane, type EarlierRead, type OfferedFile, type ThreadMessage } from "./channel-files.ts";
 import { channelSoFar, unread } from "./channel-read.ts";
 import type { EarlierMessages } from "./earlier.ts";
+import { FOLLOW_UP, isSilent } from "./follow-ups.ts";
 
 /**
  * What was said before a message: its thread, or, written at the top of a channel, the channel's
@@ -42,7 +43,7 @@ async function readEarlier(port: { kind: string; readThread(): Promise<EarlierRe
   const what = thread ? "thread" : "channel";
   if (read.failed) console.warn(`[${port.kind}] couldn't read the ${what} a message is in: ${read.failed}`);
   const context = `${thread ? "" : channelSoFar(read.messages)}${read.failed ? unread(what, read.failed) : ""}`;
-  return { thread: thread ? read.messages : [], context, unread: Boolean(read.failed) };
+  return { thread: thread ? read.messages.map(({ who, text, at }) => ({ who, text, at })) : [], context, unread: Boolean(read.failed) };
 }
 
 /** What a platform gives the router for one message in a channel. */
@@ -73,6 +74,8 @@ export interface TeamChannelMessage {
   to: TeamTurnPayload["to"];
   /** "channel" or "groupChat", for logs. */
   where: string;
+  /** Written in a thread it's in, without mentioning it: it may say nothing (follow-ups.ts). */
+  followUp?: boolean;
 }
 
 /**
@@ -84,7 +87,8 @@ export async function answerInTeamChannel(amb: AmbDoorDeps, owner: Owner, port: 
     await port.reply(port.words.channelNeedsTeam);
     return;
   }
-  const { thread, context, unread: missed } = await readEarlier(port);
+  const { thread, context: before, unread: missed } = await readEarlier(port);
+  const context = `${before}${m.followUp ? `\n\n${FOLLOW_UP}` : ""}`;
   const payload: TeamTurnPayload = { teamId: owner.teamId, asker: m.asker, conversation: m.conversation, text: m.text, thread, ...(context ? { context } : {}), ...(missed ? { unread: true } : {}), to: m.to };
   const turn = (await amb.turns?.enqueue(owner, "team-amb", payload as unknown as Record<string, unknown>)) ?? null;
   const started = now();
@@ -92,8 +96,9 @@ export async function answerInTeamChannel(amb: AmbDoorDeps, owner: Owner, port: 
     console.warn(`[${port.kind}] ${port.label}: the team's answer failed: ${err.message}`);
     return { text: port.words.failed(err.message) };
   });
-  console.log(`[${port.kind}] ${port.label}: answered in the ${m.where} after ${Math.round((now() - started) / 1000)} s`);
-  if (answer?.text) await port.reply(answer.text);
+  const silent = Boolean(answer && isSilent(answer.text));
+  console.log(`[${port.kind}] ${port.label}: ${silent ? "had nothing to say" : "answered"} in the ${m.where}${m.followUp ? " (a follow-up)" : ""} after ${Math.round((now() - started) / 1000)} s`);
+  if (answer?.text && !silent) await port.reply(answer.text);
   await amb.turns?.done(turn);
 }
 
@@ -109,7 +114,7 @@ export async function resumeTeamTurn(teamTurn: (teamId: string, asker: { uid: st
   const answer = await teamTurn(p.teamId, p.asker, p.conversation, p.text, [], p.thread, ...(p.context ? [p.context] : []), ...(p.context && p.unread ? [true] : []));
   const [kind, to] = Object.entries(p.to)[0] ?? [];
   const post = kind ? posters[kind] : undefined;
-  if (post) await post(owner, to, answer.text);
+  if (post && !isSilent(answer.text)) await post(owner, to, answer.text);
 }
 
 
@@ -158,6 +163,8 @@ export interface BotChannelMessage {
   offered: OfferedFile[];
   /** The thread's lane ("slack:<channel>:<thread>"); none for a direct message (the main lane). */
   lane?: string;
+  /** Written in a thread it's in, without mentioning it: it may say nothing (follow-ups.ts). */
+  followUp?: boolean;
 }
 
 /** The paused bot's words, wherever it's written to. */
@@ -181,16 +188,17 @@ export async function messageBot(d: BotWakeDeps, owner: Owner, routineId: string
   const { thread: earlier, context, unread: missed } = await readEarlier(port);
   const before = threadForLane(earlier, known);
   const body = `${m.who} wrote to you on ${port.words.platform} (${m.where}): ${said}${leftLine(left)}`;
-  const note = `(Your answer goes back to that ${port.words.thread} on its own. ${CHAT_STYLE})`;
+  const note = `(Your answer goes back to that ${port.words.thread} on its own. ${CHAT_STYLE})${m.followUp ? `\n${FOLLOW_UP}` : ""}`;
   await port.rememberReply();
-  port.seen();
+  // A follow-up may need no answer: no sign that one is coming.
+  if (!m.followUp) port.seen();
   // Its place, for the thread's card in the app.
   const place = m.lane ? await port.place(snippet(earlier[0]?.text ?? said)) : undefined;
   const key = before || context ? await d.earlier.save(owner, routineId, `${before}${context}`) : undefined;
   const sealed = await sealMessage(d.keys, owner, { text: body, note, ...(key ? { earlier: key } : {}), ...(files.length ? { files } : {}), ...(m.lane ? { lane: m.lane, ...(missed ? {} : { readAt }) } : {}), ...(place ? { place } : {}) });
   const out = (await d.control.m(api.bots.wake, { id: routineId, iv: sealed.iv, ct: sealed.ct, authorName: port.words.author, run: true, now: now() })) as { ok: boolean; hostId?: string | null; enabled?: boolean };
   if (out.ok && out.enabled && out.hostId) d.startNow?.(String(out.hostId), routineId);
-  if (out.ok && !out.enabled) await port.reply(PAUSED);
+  if (out.ok && !out.enabled && !m.followUp) await port.reply(PAUSED);
 }
 
 // ---- a bot's question, answered ----

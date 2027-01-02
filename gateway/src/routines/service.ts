@@ -20,6 +20,7 @@ import { sha256Hex } from "../crypto.ts";
 import type { Team } from "../directory.ts";
 import type { Notifier, PushMessage } from "../push.ts";
 import { botThreadPush } from "../channels/channel.ts";
+import { isSilent } from "../channels/follow-ups.ts";
 import type { Owner, RoutineKeys } from "./keys.ts";
 import type { CodeHasher } from "../auth/codes.ts";
 import type { Author, BotFolder } from "../bots/folder.ts";
@@ -1429,7 +1430,9 @@ export class RoutineService {
     const who = await this.d.control.q(api.routines.runOwner, { hostId: host.id as never, runId });
     if (!who) throw refused("no_such_run");
     const owner: Owner = who.teamId ? { kind: "team", teamId: String(who.teamId) } : { kind: "user", uid: String(who.uid) };
-    const text = result.summary?.trim();
+    // It chose to say nothing (channels/follow-ups.ts): nothing in its thread, nothing posted.
+    const silent = who.bot && result.status === "succeeded" && isSilent(result.summary ?? "");
+    const text = silent ? "Nothing to say." : result.summary?.trim();
     const clipped = text && text.length > SUMMARY_MAX ? `${text.slice(0, SUMMARY_MAX)}…` : text;
     const sealed = clipped ? await this.d.keys.seal(owner, "routine:run", clipped) : undefined;
     // The conversation it was to continue isn't on this computer (the bot moved, or Claude Code's
@@ -1444,7 +1447,7 @@ export class RoutineService {
     // Stopped at the computer's Claude limit (not Codex's): held, not failed, and it carries on by
     // itself once the limit resets (docs/bots.md, "When Claude's limit is reached").
     const limit = result.status === "failed" && !this.codexRuns.has(runId) && !openaiProblem(text ?? "") ? claudeLimit(text ?? "", this.now()) : null;
-    const said = limit ? limitNote(limit, host.name, (who as { timezone?: string }).timezone ?? "UTC") : result.quiet ? undefined : clipped;
+    const said = limit ? limitNote(limit, host.name, (who as { timezone?: string }).timezone ?? "UTC") : result.quiet || silent ? undefined : clipped;
     const message = who.bot && said ? { ...(await sealMessage(this.d.keys, owner, { text: said, ...(lane ? { lane: lane.lane, ...(lane.place ? { place: lane.place } : {}) } : {}) })), hash: resultHash(said), keep: said.length > KEEP_RESULT_CHARS } : undefined;
     const out = await this.d.control.m(api.routines.finishRun, {
       hostId: host.id as never,
@@ -1504,7 +1507,7 @@ export class RoutineService {
     }
     // A team bot's answer in its group chat: whoever wrote to it since it last spoke hears it.
     const replied = (out as { replied?: { to: string[]; routineId: string; name: string; team: string | null } | null }).replied;
-    if (replied && clipped) {
+    if (replied && clipped && !silent) {
       for (const uid of replied.to) void this.d.notifier?.notify(uid, botThreadPush({ botId: String(replied.routineId), name: replied.name, team: replied.team, text: clipped }));
     }
   }

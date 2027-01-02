@@ -29,6 +29,8 @@ let granted = "app_mentions:read,chat:write";
 let postError = "";
 let posted = 0;
 let slackBase = "";
+/** Threads a test sets, by channel: given oldest first, 200 a page, as Slack does. */
+const threads: Record<string, Record<string, unknown>[]> = {};
 /** What the bot uploaded into Slack (files.getUploadURLExternal's URL). */
 const uploads: { bytes: number; type: string }[] = [];
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63f8ffff3f0005fe02fea7d6a4b30000000049454e44ae426082", "hex");
@@ -115,6 +117,12 @@ beforeAll(async () => {
         case "files.completeUploadExternal":
           return json({ ok: true, files: [{ id: "F1" }] });
         case "conversations.replies":
+          if (threads[args.channel!]) {
+            const at = Number(args.cursor ?? 0);
+            const size = Math.min(Number(args.limit), 200);
+            const all = threads[args.channel!]!;
+            return json({ ok: true, messages: all.slice(at, at + size), ...(all.length > at + size ? { has_more: true, response_metadata: { next_cursor: String(at + size) } } : {}) });
+          }
           if (args.channel === "C403") return json({ ok: false, error: "missing_scope" });
           if (args.channel === "C8") return json({ ok: true, messages: [ALERTS[0], { user: "U_MAX", text: "that's the old token", ts: "1700100000.5", thread_ts: ALERTS[0]!.ts }] });
           return json({
@@ -1200,6 +1208,98 @@ describe("a bot's own Slack app", () => {
     expect(posts().slice(-2).map((p) => p.args.text)).toEqual(["Checking.", "Export fixed."]);
   });
 
+  describe("as a colleague in a thread", () => {
+    const T = "1700300000.0001";
+    const slackTexts = async () => ((await call("GET", `/v1/app/routines/${bot}/thread`)).json.messages as { author: string | null; text: string }[]).filter((m) => m.author === "Slack").map((m) => m.text);
+    const run = async () => (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string }; runToken: string; resume: { message: string } };
+    const end = async (id: string, summary: string) => {
+      await hostCall(host, "POST", `/v1/host/runs/${id}`, { status: "succeeded", summary, sessionId: "co-1" });
+      await s.folders.slack!.idle();
+    };
+    const say = async (id: string, text: string, ts: string, over: Record<string, unknown> = {}) => {
+      await sendEvent({ type: "event_callback", event_id: id, event: { type: "message", channel_type: "channel", user: "U_LENA", text, channel: "C20", ts, thread_ts: T, ...over } });
+      await s.folders.slack!.idle();
+    };
+
+    it("people others mention reach it by name, and a message passed on comes with its text", async () => {
+      await sendEvent({ type: "event_callback", event_id: "EvCo1", event: { type: "app_mention", user: "U_LENA", text: "<@U_BOT> can you ask <@U_MAX> and <!subteam^S1|@sales>?", channel: "C9", ts: "1700300100.0001", attachments: [{ is_share: true, is_msg_unfurl: true, author_name: "Klaus", text: "the invoice is wrong, <@U_MAX>", fallback: "x" }] } });
+      await s.folders.slack!.idle();
+      expect((await slackTexts()).at(-1)).toContain("can you ask @Max and @sales?\n[A message they passed on, by Klaus: the invoice is wrong, @Max]");
+      await end((await run()).run.id, "");
+    });
+
+    it("a thread longer than a page: its first message and its newest, not its oldest", async () => {
+      threads.C21 = Array.from({ length: 450 }, (_, i) => ({ user: "U_MAX", text: `line ${i + 1}`, ts: `${1700200000 + i}.000100` }));
+      await sendEvent({ type: "event_callback", event_id: "EvCo2", event: { type: "app_mention", user: "U_LENA", text: "<@U_BOT> sum it up", channel: "C21", ts: "1700290000.0001", thread_ts: "1700200000.000100" } });
+      await s.folders.slack!.idle();
+      const start = await run();
+      expect(start.resume.message).toContain("- Max: line 1\n(420 messages in between left out");
+      expect(start.resume.message).toContain("- Max: line 450");
+      expect(start.resume.message).not.toContain("- Max: line 90\n");
+      await end(start.run.id, "");
+    });
+
+    it("hears whoever asked it go on without a mention, and answers", async () => {
+      threads.C20 = [{ user: "U_LENA", text: "<@U_BOT> what broke?", ts: T }];
+      await sendEvent({ type: "event_callback", event_id: "EvCo3", event: { type: "app_mention", user: "U_LENA", text: "<@U_BOT> what broke?", channel: "C20", ts: T } });
+      await s.folders.slack!.idle();
+      await end((await run()).run.id, "The export.");
+      threads.C20.push({ user: "U_BOT", text: "The export.", ts: "1700300000.0002" });
+      const from = calls.length;
+      await say("EvCo4", "and since when?", "1700300000.0003");
+      expect((await slackTexts()).at(-1)).toMatch(/\(in a thread you're in, in #general\): and since when\?$/);
+      // Slack sends a mention as a message too: taken once, as the mention.
+      const count = (await slackTexts()).length;
+      await say("EvCo5", "<@U_BOT> hello?", "1700300000.0004");
+      expect(await slackTexts()).toHaveLength(count);
+      const start = await run();
+      expect(start.resume.message).toContain("They didn't mention you");
+      await end(start.run.id, "Since 03:10.");
+      expect(effects(from).map((x) => [x.method, x.args.text])).toEqual([["chat.postMessage", "Since 03:10."]]);
+    });
+
+    it("says nothing, there and in its own thread, when nothing needs saying", async () => {
+      const from = calls.length;
+      await say("EvCo6", "thanks!", "1700300000.0005");
+      const start = await run();
+      // Mid-run too.
+      expect((await hostCall(start.runToken, "POST", "/v1/bot/reply", { text: "NO_ANSWER_NEEDED" })).status).toBe(204);
+      await end(start.run.id, "NO_ANSWER_NEEDED");
+      expect(effects(from)).toEqual([]);
+      const thread = (await call("GET", `/v1/app/routines/${bot}/thread`)).json.messages as { author: string | null; text: string }[];
+      expect(thread.at(-1)).toMatchObject({ author: "Slack", text: expect.stringContaining("thanks!") });
+      expect(JSON.stringify(thread)).not.toContain("NO_ANSWER_NEEDED");
+    });
+
+    it("its question in a thread: a reply by its owner answers it, without a mention", async () => {
+      await sendEvent({ type: "event_callback", event_id: "EvCoQ1", event: { type: "app_mention", user: "U_LENA", text: "<@U_BOT> ship it?", channel: "C23", ts: "1700600000.0001" } });
+      await s.folders.slack!.idle();
+      const start = await run();
+      const q = String((await hostCall(start.runToken, "POST", "/v1/bot/ask", { question: "Ship 2.3 today?", choices: ["Yes", "Not yet"] })).json.id);
+      await s.folders.slack!.idle();
+      threads.C23 = [{ user: "U_LENA", text: "<@U_BOT> ship it?", ts: "1700600000.0001" }, { user: "U_BOT", text: "Ship 2.3 today?", ts: "1700600000.0002" }];
+      const over = { channel: "C23", thread_ts: "1700600000.0001" };
+      await say("EvCoQ2", "let me look", "1700600000.0003", { ...over, user: "U_MAX" });
+      expect((await hostCall(start.runToken, "GET", `/v1/bot/questions/${q}`)).json).toMatchObject({ answer: null });
+      await say("EvCoQ3", "Yes", "1700600000.0004", over);
+      expect((await hostCall(start.runToken, "GET", `/v1/bot/questions/${q}`)).json).toEqual({ answer: "Yes", author: "Lena Vogel" });
+      await end(start.run.id, "Shipped.");
+    });
+
+    it("leaves people alone who talk to each other: someone else, someone mentioned, a thread it isn't in", async () => {
+      const count = (await slackTexts()).length;
+      const from = calls.length;
+      await say("EvCo7", "I'll fix it", "1700300000.0006", { user: "U_MAX" });
+      await say("EvCo8", "<@U_MAX> can you?", "1700300000.0007");
+      await say("EvCo9", "a bot's post", "1700300000.0008", { bot_id: "B_X" });
+      threads.C20!.push({ user: "U_MAX", text: "I'll fix it", ts: "1700300000.0006" });
+      await say("EvCo10", "great", "1700300000.0009");
+      await say("EvCo11", "anyone?", "1700400000.0009", { thread_ts: "1700400000.0001" });
+      expect(await slackTexts()).toHaveLength(count);
+      expect(effects(from)).toEqual([]);
+    });
+  });
+
   it("puts Ambient itself in the workspace: a direct message is the writer's own Amb chat, answered there", async () => {
     const add = await call("POST", "/v1/app/slack/ambient", { name: "Acme Brain" });
     expect(add.status, JSON.stringify(add.json)).toBe(200);
@@ -1434,6 +1534,37 @@ describe("pinned: a team's Ambient in a Slack channel", () => {
         ]
       `);
     } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("a reply that mentions nobody: answered when it goes on with it, silent when it has nothing to say", async () => {
+    let answer = "Since 03:10.";
+    const spy = answerWith(async () => ({ text: answer }));
+    const known = vi.spyOn(TeamAmb.prototype, "inThread").mockImplementation(async (_t, c) => c === "slack:C22:1700500000.0001");
+    try {
+      threads.C22 = [{ user: "U_LENA", text: "<@U_BOT> what broke?", ts: "1700500000.0001" }, { user: "U_BOT", text: "The export.", ts: "1700500000.0002" }];
+      const reply = async (id: string, text: string, over: Record<string, unknown> = {}) => {
+        await sendEvent({ type: "event_callback", event_id: id, event: { type: "message", channel_type: "channel", user: "U_LENA", text, channel: "C22", ts: "1700500000.0003", thread_ts: "1700500000.0001", ...over } }, { path: ambHook });
+        await s.folders.slack!.idle();
+      };
+      const from = calls.length;
+      await reply("EvAmbF1", "since when?");
+      expect(asked).toHaveLength(1);
+      expect(String(asked[0]![6])).toContain("They didn't mention you");
+      expect(effects(from).map((x) => [x.method, x.args.text])).toEqual([["chat.postMessage", "Since 03:10."]]);
+      answer = "NO_ANSWER_NEEDED";
+      await reply("EvAmbF2", "thanks");
+      expect(asked).toHaveLength(2);
+      expect(effects(from)).toHaveLength(1);
+      // Someone who never asked it, someone mentioned, a thread it isn't in.
+      await reply("EvAmbF3", "ok", { user: "U_MAX" });
+      await reply("EvAmbF4", "<@U_MAX> can you?");
+      await reply("EvAmbF5", "hm", { thread_ts: "1700500000.9" });
+      expect(asked).toHaveLength(2);
+      expect(effects(from)).toHaveLength(1);
+    } finally {
+      known.mockRestore();
       spy.mockRestore();
     }
   });

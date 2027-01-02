@@ -6,6 +6,7 @@
 //
 // Who may do what is the loops' rule: whoever sees a bot reads its thread, whoever may change it
 // writes to it (a team bot's thread: everyone in the team). Every routine is a bot, for everyone.
+import { isSilent } from "../channels/follow-ups.ts";
 import type { LiveEvent, LiveText } from "./live.ts";
 import { botLook } from "@brain/spec";
 import { api } from "../control.ts";
@@ -393,6 +394,11 @@ export class BotService {
     const who = await this.d.routines.control.q(api.bots.runOwner, { runTokenHash });
     if (!who) throw refused("run_over", "This run is over.", 409);
     const owner = this.ownerOf({ teamId: who.teamId ? String(who.teamId) : null, createdBy: String(who.createdBy) });
+    // It chose to say nothing to a follow-up (channels/follow-ups.ts): nothing in its thread, nothing posted.
+    if (isSilent(text)) {
+      if (!incoming.length) return void this.d.live?.endTurn(String(who.routineId));
+      text = "";
+    }
     const files = incoming.length && this.d.attachments ? await this.d.attachments.save(owner, { routineId: String(who.routineId) }, incoming) : [];
     const sealed = await sealMessage(this.d.routines.keys, owner, { text: text.trim().slice(0, MESSAGE_MAX), files });
     const out = await this.d.routines.control.m(api.bots.runReply, { runTokenHash, iv: sealed.iv, ct: sealed.ct, now: this.now() });

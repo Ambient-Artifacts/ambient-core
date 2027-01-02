@@ -84,6 +84,11 @@ export class TeamAmb {
     return v ?? { turns: [], at: 0 };
   }
 
+  /** Whether it has answered in this thread before. */
+  async inThread(teamId: string, conversation: string): Promise<boolean> {
+    return (await this.load(teamId, conversation)).turns.length > 0;
+  }
+
   private async save(teamId: string, conversation: string, value: LaneRecord): Promise<void> {
     // Kept whole, like a chat; a very long thread keeps its last 500 turns.
     const kept = { ...value, turns: value.turns.slice(-500), at: this.now() };

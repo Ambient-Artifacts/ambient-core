@@ -33,6 +33,7 @@ import { AMB, forAmb, type AmbDoorDeps } from "../channels/amb-doors.ts";
 import { type BotChannelPort, answerBotQuestion, answerInTeamChannel, ASK_FOR_MS, messageBot, sayRunWords, TARGETS_MAX } from "../channels/router.ts";
 import { CORRECTION_TEXT, correctionCard, correctionChoice, type CorrectionChoice, type Decided, type Lang } from "../channels/teams-corrections.ts";
 import type { AmbChannel, OutFile, Question } from "../channels/reach.ts";
+import { goesOnWith } from "../channels/follow-ups.ts";
 import { onlyLine, type BotAskers } from "./askers.ts";
 import type { Answering, BotDoor } from "./bot-reach.ts";
 
@@ -878,11 +879,13 @@ export class TeamsApps implements ChannelReader {
     // A reply where its question waits (the chat, or the card's thread) answers it.
     const waiting = a.from.aadObjectId === app.installer ? await this.waitingAsk(owner, routineId, a.conversation.id) : null;
     if (waiting) {
-      const typed = teamsToPlain(a.text ?? "");
+      const typed = saidTo(a, false);
       // Answered (or refused, with the reason said): done. Gone: it was a new message after all.
       if (typed && (await this.answerAsk(owner, routineId, app, waiting, typed, a.from.name ?? "you", a.serviceUrl)) !== "gone") return;
     }
-    if (kind !== "personal" && !mentioned && !underOwnPost) return;
+    // A reply in a thread it's in, without mentioning it (channels/follow-ups.ts).
+    const followUp = !underOwnPost && inThreadReply(a, kind) && (await this.inThread(owner, routineId, a.conversation.id));
+    if (kind !== "personal" && !mentioned && !underOwnPost && !followUp) return;
     if (kind === "channel" && mentioned) app = await this.remember(owner, routineId, app, conv, a).catch(() => app);
     const target = kind === "channel" ? `${conv};messageid=${root ?? a.id}` : a.conversation.id;
     // Who can ask it: whoever added it, and everyone in the company or only the people its owner
@@ -893,6 +896,7 @@ export class TeamsApps implements ChannelReader {
     if (aad && this.d.askers) void this.d.askers.saw(owner, routineId, { via: "teams", id: aad, name: a.from.name ?? "Someone" }).catch(() => undefined);
     const company = !!aad && !isOwner && askers?.mode === "everyone" ? await this.isCompany(client, a, app.tenantId) : false;
     if (!app.installer || !aad || !(askers ? this.d.askers!.allows(askers, "teams", aad, { installer: isOwner, company }) : isOwner)) {
+      if (followUp) return;
       const warnKey = `${routineId}:${target}`;
       if (!this.warned.has(warnKey)) {
         this.warned.add(warnKey);
@@ -902,19 +906,25 @@ export class TeamsApps implements ChannelReader {
       return;
     }
     if (kind === "personal" && !app.installedAt) await this.put(owner, APP, routineId, (app = { ...app, installedAt: this.now() }));
-    const text = teamsToPlain(a.text ?? "");
+    let earlier = this.earlier(app, a, kind, root);
+    if (followUp) {
+      const read = await goesOn(earlier, a);
+      if (!read) return;
+      earlier = { readThread: async () => read };
+    }
+    const text = saidTo(a);
     const offered = this.offered(client, a, kind);
     if (!text && !offered.length) return;
     const who = `${a.from.name ?? "Someone"}${isOwner ? " (your owner)" : ""}`;
     const placeName = a.channelData?.channel?.name ?? app.channels?.find((c) => c.id === (a.channelData?.channel?.id ?? conv))?.name;
     const placeLabel = placeName ? `${a.channelData?.team?.name ? `${a.channelData.team.name} › ` : ""}${placeName}` : "";
-    const where = kind === "personal" ? "in a direct message" : underOwnPost ? `in the thread under your post${placeLabel ? ` in ${placeLabel}` : ""}` : kind === "groupChat" ? "in a group chat" : placeLabel ? `in ${placeLabel}` : "in a channel";
+    const where = kind === "personal" ? "in a direct message" : underOwnPost ? `in the thread under your post${placeLabel ? ` in ${placeLabel}` : ""}` : followUp ? `in a thread you're in${placeLabel ? `, in ${placeLabel}` : ""}` : kind === "groupChat" ? "in a group chat" : placeLabel ? `in ${placeLabel}` : "in a channel";
     const known = app;
     // The rest is every platform's (channels/router.ts).
     await messageBot(this.d, owner, routineId, {
       kind: "teams",
       words: { platform: "Microsoft Teams", author: "Teams", thread: "Teams thread" },
-      ...this.earlier(known, a, kind, root),
+      ...earlier,
       reply: async (said) => void (await client.send(a.serviceUrl, target, { text: said, textFormat: "markdown" })),
       rememberReply: async () => {
         await this.replies(owner, routineId, (r) => {
@@ -938,7 +948,15 @@ export class TeamsApps implements ChannelReader {
       offered,
       // A channel thread or group chat is a lane of its own (a direct chat is the main lane).
       ...(kind === "personal" ? {} : { lane: `teams:${target}` }),
+      ...(followUp ? { followUp } : {}),
     }, () => this.now());
+  }
+
+  /** Whether a bot is in a channel's thread: it answered there, is asked something there, or waits for an answer there. */
+  private async inThread(owner: Owner, routineId: string, conv: string): Promise<boolean> {
+    const r = await this.get<Replies>(owner, REPLY, routineId);
+    if (r?.targets?.some((t) => t.conv === conv) || r?.asks?.some((x) => x.conv === conv)) return true;
+    return !!(await this.d.lanes?.get(owner, routineId, `teams:${conv}`).catch(() => null));
   }
 
   /**
@@ -1029,13 +1047,22 @@ export class TeamsApps implements ChannelReader {
     const mentioned = mentionsIt(a);
     const submit = decisionSubmit(a.value);
     const correction = correctionChoice(a.value);
-    if (kind !== "personal" && !mentioned && !submit && !correction) return;
+    // A reply in a thread it answered in, without mentioning it (channels/follow-ups.ts).
+    const followUp = !submit && !correction && owner.kind === "team" && inThreadReply(a, kind) && !!(await amb.inThread?.(owner.teamId, `teams:${a.conversation.id}`).catch(() => false));
+    if (kind !== "personal" && !mentioned && !submit && !correction && !followUp) return;
+    let earlier = this.earlier(app, a, kind, a.conversation.id.split(";messageid=")[1]);
+    if (followUp) {
+      const read = await goesOn(earlier, a);
+      if (!read) return;
+      earlier = { readThread: async () => read };
+    }
     const member = await client.member(a.serviceUrl, a.conversation.id, a.from.id).catch(() => null);
     const email = (member?.email ?? member?.userPrincipalName ?? "").toLowerCase();
     const account = email ? await amb.accountByEmail(owner, email).catch(() => null) : null;
     const [conv, root] = a.conversation.id.split(";messageid=") as [string, string | undefined];
     const target = kind === "channel" ? `${conv};messageid=${root ?? a.id}` : a.conversation.id;
     if (!account) {
+      if (followUp) return;
       console.log(`[teams] ${app.name}: no Ambient account for this person (${email ? "Teams gave an email" : "Teams gave no email"})`);
       const warnKey = `amb:${a.from.aadObjectId ?? a.from.id}`;
       if (!this.warned.has(warnKey)) {
@@ -1062,12 +1089,13 @@ export class TeamsApps implements ChannelReader {
       }
       return;
     }
-    const text = teamsToPlain(a.text ?? "");
+    const text = saidTo(a);
     const taken = await takeFiles(this.offered(client, a, kind));
     const { files, left } = forAmb(taken.files);
     const all = [...taken.left, ...left];
     if (!text && !files.length && !all.length) return;
-    void client.typing(a.serviceUrl, target).catch(() => undefined);
+    // A follow-up may need no answer: no sign that one is coming.
+    if (!followUp) void client.typing(a.serviceUrl, target).catch(() => undefined);
     if (kind !== "personal") {
       // A channel or group chat: the team's Amb, with the team's brain only (channels/router.ts).
       // Kept with its team's id: the team's loops can post there, and write to the people in it.
@@ -1077,11 +1105,11 @@ export class TeamsApps implements ChannelReader {
         kind: "teams",
         label: known.name,
         words: { channelNeedsTeam: t.channelNeedsTeam, failed: t.failed },
-        ...this.earlier(known, a, kind, root),
+        ...earlier,
         reply: async (said) => {
           for (const part of splitText(said)) await client.send(a.serviceUrl, target, { text: part, textFormat: "markdown" });
         },
-      }, { asker: account, text: `${text}${leftLine(all)}`, files, conversation: `teams:${target}`, to: { teams: { serviceUrl: a.serviceUrl, conv: target } }, where: kind }, () => this.now());
+      }, { asker: account, text: `${text}${leftLine(all)}`, files, conversation: `teams:${target}`, to: { teams: { serviceUrl: a.serviceUrl, conv: target } }, where: kind, ...(followUp ? { followUp } : {}) }, () => this.now());
       return;
     }
     // A direct chat: their own Amb, and this chat is their Teams door to it.
@@ -1351,12 +1379,13 @@ export class TeamsApps implements ChannelReader {
         const by = m.from?.application;
         const names = (m.attachments ?? []).filter((x) => x.name).map((x) => x.name);
         // An app's post is often only a card: what it says is in the card.
-        const said = [teamsToPlain(m.body?.content ?? ""), ...(m.attachments ?? []).map(cardText)].filter(Boolean).join("\n");
+        const said = [teamsToPlain(withMentions(m, app)), ...(m.attachments ?? []).map((x) => cardText(x) || passedOn(x))].filter(Boolean).join("\n");
         return {
           id: m.id!,
           who: by?.id === app.appId && by ? "you" : (m.from?.user?.displayName ?? (by ? `${by.displayName ?? "An app"} (app)` : "someone")),
           text: `${said}${names.length ? ` [${names.join(", ")}]` : ""}`,
           at: sentAt(m),
+          ...(m.from?.user?.id ? { by: m.from.user.id } : {}),
           ...(m.replies?.length ? { replies: m.replies.length, lastReply: Math.max(...m.replies.map(sentAt)) } : {}),
         };
       });
@@ -1365,11 +1394,28 @@ export class TeamsApps implements ChannelReader {
   /** A channel thread's messages before this one (its root and replies). One of the two refused: what came, and what didn't. */
   private async threadMessages(app: AppRecord, channel: TeamsChannel, root: string, but: string | undefined): Promise<EarlierRead> {
     const base = `${await this.channelPath(app, channel)}/messages/${encodeURIComponent(root)}`;
-    const [first, replies] = await Promise.allSettled([this.graphRead<GraphMessage>(app, base), this.graphRead<{ value?: GraphMessage[] }>(app, `${base}/replies?$top=${THREAD_MAX}`)]);
+    const [first, replies] = await Promise.allSettled([this.graphRead<GraphMessage>(app, base), this.newestReplies(app, base)]);
     if (first.status === "rejected" && replies.status === "rejected") throw first.reason;
     const refused = first.status === "rejected" ? `only its first message is missing (${(first.reason as Error).message})` : replies.status === "rejected" ? `only its first message came (${(replies.reason as Error).message})` : null;
-    const all = [...(first.status === "fulfilled" ? [first.value] : []), ...(replies.status === "fulfilled" ? (replies.value.value ?? []) : [])];
-    return { messages: this.asMessages(app, all.filter((m) => m.id !== but)).map(({ who, text, at }) => ({ who, text, at })), ...(refused ? { failed: refused } : {}) };
+    const all = [...(first.status === "fulfilled" ? [first.value] : []), ...(replies.status === "fulfilled" ? replies.value : [])];
+    return { messages: this.asMessages(app, all.filter((m) => m.id !== but)).map(({ who, text, at, by }) => ({ who, text, at, ...(by ? { by } : {}) })), ...(refused ? { failed: refused } : {}) };
+  }
+
+  /**
+   * A thread's replies, enough of the newest to pass on. Graph gives them newest first, though its
+   * documentation doesn't promise it: in any other order they're read to the end.
+   */
+  private async newestReplies(app: AppRecord, base: string): Promise<GraphMessage[]> {
+    const found: GraphMessage[] = [];
+    let next: string | undefined = `${base}/replies?$top=50`;
+    for (let i = 0; next && i < CHANNEL_PAGES; i++) {
+      const page: GraphPage = await this.graphRead<GraphPage>(app, next);
+      const value = page.value ?? [];
+      found.push(...value);
+      next = page["@odata.nextLink"];
+      if (found.length > THREAD_MAX && sentAt(value[0] ?? {}) > sentAt(value.at(-1) ?? {})) break;
+    }
+    return found;
   }
 
   /** The channels a run is answering in: where its token's run was asked, not chats. */
@@ -1591,15 +1637,80 @@ function decodeIdToken(jwt: string): { tid?: string; oid?: string; name?: string
   }
 }
 
-/** What Teams sends as a message's text (HTML, <at> mentions), as plain text for the bot. */
 /** Whether an activity @mentions the app it came to. */
 function mentionsIt(a: Activity): boolean {
   return (a.entities ?? []).some((e) => e.type === "mention" && e.mentioned?.id === a.recipient.id);
 }
 
+/** A person's reply in a channel's thread that mentions nobody: maybe one that goes on with the bot. */
+function inThreadReply(a: Activity, kind: string): boolean {
+  return kind === "channel" && a.conversation.id.includes(";messageid=") && !!a.from.aadObjectId && !a.from.id.startsWith("28:") && !(a.entities ?? []).some((e) => e.type === "mention");
+}
+
+/** The thread before a reply that mentions nobody, when the reply goes on with the bot (channels/follow-ups.ts); null: leave it. */
+async function goesOn(earlier: { readThread: BotChannelPort["readThread"] }, a: Activity): Promise<EarlierRead | null> {
+  const read = await earlier.readThread();
+  const at = Date.parse(a.timestamp ?? "") || Number(a.id) || Infinity;
+  return read && !read.failed && goesOnWith(read.messages.filter((m) => m.at <= at), a.from.aadObjectId!) ? read : null;
+}
+
+/** What someone wrote to the bot: without its own @mention, the others by name; and (`quotes`) what they quoted or passed on. */
+export function saidTo(a: Activity, quotes = true): string {
+  let html = a.text ?? "";
+  const mentions = (a.entities ?? []).filter((e) => e.type === "mention");
+  const own = mentions.filter((e) => e.mentioned?.id === a.recipient.id);
+  for (const e of own) if (e.text) html = html.replaceAll(e.text, "");
+  // Teams didn't say how its own mention is written: when it's the only one, that's the one.
+  if (own.length === mentions.length && own.some((e) => !e.text)) html = html.replace(/<at>[^<]*<\/at>/gi, "");
+  const text = teamsToPlain(html);
+  if (!quotes) return text;
+  const quoted = [
+    ...(a.entities ?? []).filter((e) => e.type === "quotedReply" && e.quotedReply?.preview).map((e) => quote("They quote", e.quotedReply!.senderName, e.quotedReply!.preview!)),
+    ...(a.attachments ?? []).map((x) => passedOn({ contentType: x.contentType, content: typeof x.content === "string" ? x.content : JSON.stringify(x.content ?? null) })),
+  ].filter(Boolean);
+  return [text, ...new Set(quoted)].filter(Boolean).join("\n");
+}
+
+const quote = (how: string, by: string | null | undefined, text: string) => `[${how} a message${by ? ` by ${by}` : ""}: ${teamsToPlain(text)}]`;
+
+/** A message quoted in this one or passed on with it (Graph's messageReference and forwardedMessageReference); "" for anything else. */
+function passedOn(a: { contentType?: string; content?: string | null }): string {
+  if (!a.content || !/^(messageReference|forwardedMessageReference)$/.test(a.contentType ?? "")) return "";
+  try {
+    const c = JSON.parse(a.content) as { messagePreview?: string; messageSender?: Sender; originalMessageContent?: string; originalMessageSender?: Sender } | null;
+    const by = c?.originalMessageSender ?? c?.messageSender;
+    const name = by?.user?.displayName ?? by?.application?.displayName;
+    if (c?.originalMessageContent) return quote("They passed on", name, c.originalMessageContent);
+    return c?.messagePreview ? quote("They quote", name, c.messagePreview) : "";
+  } catch {
+    return "";
+  }
+}
+
+interface Sender {
+  user?: { displayName?: string } | null;
+  application?: { displayName?: string } | null;
+}
+
+/** A Graph message's HTML with the bot's own mention as "@you", and a name Teams split (one <at> per word) as one. */
+function withMentions(m: GraphMessage, app: AppRecord): string {
+  const html = m.body?.content ?? "";
+  const whoOf = new Map((m.mentions ?? []).map((x) => [String(x.id), x.mentioned?.application?.id ?? x.mentioned?.user?.id]));
+  let before: { who: string; end: number } | null = null;
+  return html.replace(/<at id="(\d+)">([^<]*)<\/at>/gi, (all: string, id: string, word: string, at: number) => {
+    const who = whoOf.get(id);
+    if (!who) return all;
+    const goesOn = before?.who === who && /^(?:&nbsp;|\s)*$/.test(html.slice(before.end, at));
+    before = { who, end: at + all.length };
+    if (who === app.appId) return goesOn ? "" : "@you";
+    return goesOn ? word : all;
+  });
+}
+
+/** What Teams sends as a message's text (HTML, <at> mentions), as plain text for the bot. */
 export function teamsToPlain(text: string): string {
   return text
-    .replace(/<at>[^<]*<\/at>/gi, "")
+    .replace(/<at(?:\s[^>]*)?>([^<]*)<\/at>/gi, "@$1")
     .replace(/<br\s*\/?>/gi, "\n")
     .replace(/<\/(p|div|li)>/gi, "\n")
     .replace(/<a [^>]*href="([^"]+)"[^>]*>([^<]*)<\/a>/gi, (_m, href: string, label: string) => (label && label !== href ? `${label} (${href})` : href))
@@ -1621,7 +1732,8 @@ interface GraphMessage {
   messageType?: string;
   createdDateTime?: string;
   deletedDateTime?: string | null;
-  from?: { user?: { displayName?: string } | null; application?: { id?: string; displayName?: string } | null } | null;
+  mentions?: { id?: number; mentioned?: { application?: { id?: string } | null; user?: { id?: string } | null } | null }[];
+  from?: { user?: { id?: string; displayName?: string } | null; application?: { id?: string; displayName?: string } | null } | null;
   body?: { content?: string };
   attachments?: { name?: string | null; contentType?: string; content?: string | null }[];
   replies?: GraphMessage[];

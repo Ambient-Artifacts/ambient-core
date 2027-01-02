@@ -28,6 +28,8 @@ export interface AmbDoorDeps {
   answer?(uid: string, decisionId: string, answer: string, via: string): Promise<void>;
   /** A team's Amb in a channel (null: not available there yet; the reason is said). */
   teamTurn?(teamId: string, asker: { uid: string; name: string }, conversation: string, text: string, files: IncomingFile[], thread?: ThreadMessage[], context?: string, unread?: boolean): Promise<{ text: string } | null>;
+  /** Whether the team's Amb has answered in this thread (a reply there can go on without an @mention). */
+  inThread?(teamId: string, conversation: string): Promise<boolean>;
   /** A page owner's answer to a correction card, and the open question a card asks about (channels/teams-corrections.ts). */
   corrections?: import("./teams-corrections.ts").TeamCorrections;
   /** A member of the team by the name the wiki uses, with their sign-in email (whom a correction card goes to). */

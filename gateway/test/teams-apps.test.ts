@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { TeamAmb } from "../src/bots/team-amb.ts";
 import { InboundError, type Activity } from "../src/msteams/botframework.ts";
 import { pngSize, teamsManifest, unzip, zip } from "../src/bots/teams-package.ts";
-import { teamsToPlain } from "../src/bots/teams-apps.ts";
+import { saidTo, teamsToPlain } from "../src/bots/teams-apps.ts";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -96,11 +96,20 @@ const microsoft: typeof fetch = async (input, init) => {
   }
   if (url.hostname === "graph.microsoft.com" && auth === "Bearer bot-token" && /\/messages\/root-[89]/.test(url.pathname)) {
     // The bot's own app reads its channel's thread (resource-specific consent).
+    const set = threads[url.pathname.split("/messages/")[1]!.split("/")[0]!];
+    if (set) {
+      if (!url.pathname.endsWith("/replies")) return json(200, set[0]);
+      // Newest first, 50 a page at most.
+      const all = set.slice(1).reverse();
+      const from = Number(url.searchParams.get("$skiptoken") ?? 0);
+      const to = from + Number(url.searchParams.get("$top"));
+      return json(200, { value: all.slice(from, to), ...(all.length > to ? { "@odata.nextLink": `${url.origin}${url.pathname}?$top=50&$skiptoken=${to}` } : {}) });
+    }
     if (url.pathname.endsWith("/replies")) {
       return json(200, { value: [
         { id: "r2", createdDateTime: "2026-11-23T08:02:00Z", from: { user: { displayName: "Sonja Example" } }, body: { content: "<p>the total is 35, the list has 60</p>" } },
         { id: "r1", createdDateTime: "2026-11-23T08:01:00Z", from: { application: { id: BOT_APP, displayName: "Chatty" } }, body: { content: "I counted 96 rows." } },
-        { id: "now", createdDateTime: "2026-11-23T08:03:00Z", from: { user: { displayName: "Lena Vogel" } }, body: { content: "<at>Chatty</at> which is right?" } },
+        { id: "now", createdDateTime: "2026-11-23T08:03:00Z", from: { user: { id: LENA, displayName: "Lena Vogel" } }, body: { content: '<at id="0">Chatty</at> which is right?' }, mentions: [{ id: 0, mentionText: "Chatty", mentioned: { application: { id: BOT_APP } } }] },
       ] });
     }
     return json(200, { id: "root-9", createdDateTime: "2026-11-23T08:00:00Z", from: { user: { displayName: "Klaus Example" } }, body: { content: "<p>Weihnachtsgeschenke: please check the list</p>" } });
@@ -183,6 +192,10 @@ const hostCall = async (token: string, method: string, path: string, body?: unkn
   const t = await res.text();
   return { status: res.status, json: t ? (JSON.parse(t) as Record<string, unknown>) : {} };
 };
+/** Threads a test sets, by their first message's id: oldest first. */
+const threads: Record<string, Record<string, unknown>[]> = {};
+const inThread = (id: string, at: string, who: string, content: string, more: Record<string, unknown> = {}) => ({ id, createdDateTime: at, messageType: "message", from: who === "bot" ? { application: { id: BOT_APP, displayName: "Chatty" } } : { user: { id: who, displayName: who === LENA ? "Lena Vogel" : "Klaus Example" } }, body: { content }, ...more });
+const askedIt = { mentions: [{ id: 0, mentionText: "Chatty", mentioned: { application: { id: BOT_APP } } }] };
 const activity = (a: Partial<Activity> & { text?: string }): Activity => ({
   type: "message",
   id: `act-${Math.random().toString(36).slice(2)}`,
@@ -219,7 +232,20 @@ describe("the package", () => {
   });
 
   it("reads Teams' HTML as plain text", () => {
-    expect(teamsToPlain("<p><at>Chatty</at>&nbsp;what broke? see <a href=\"https://x.dev\">the log</a></p><p>thanks &amp; bye</p>")).toBe("what broke? see the log (https://x.dev)\nthanks & bye");
+    expect(teamsToPlain("<p><at>Chatty</at>&nbsp;what broke? see <a href=\"https://x.dev\">the log</a></p><p>thanks &amp; bye</p>")).toBe("@Chatty what broke? see the log (https://x.dev)\nthanks & bye");
+  });
+
+  it("what's written to a bot: its own mention goes, everyone else's stays, and what they quote or pass on comes along", () => {
+    const own = { type: "mention", mentioned: { id: `28:${BOT_APP}` }, text: "<at>Chatty</at>" };
+    const klaus = { type: "mention", mentioned: { id: "29:klaus" }, text: "<at>Klaus Example</at>" };
+    expect(saidTo(activity({ text: "<at>Chatty</at> can you ask <at>Klaus Example</at> to send it?", entities: [own, klaus] }))).toBe("can you ask @Klaus Example to send it?");
+    const quoted = activity({ text: '<quoted messageId="1"/> is this right?', entities: [{ type: "quotedReply", quotedReply: { senderName: "Klaus Example", preview: "the total is 35" } }] });
+    expect(saidTo(quoted)).toBe("is this right?\n[They quote a message by Klaus Example: the total is 35]");
+    // An answer to its question is only what they wrote.
+    expect(saidTo(quoted, false)).toBe("is this right?");
+    const content = { originalMessageContent: "<p>the list has <b>60</b></p>", originalMessageSender: { user: { displayName: "Sonja Example" } } };
+    for (const c of [content, JSON.stringify(content)]) expect(saidTo(activity({ text: "see below", attachments: [{ contentType: "forwardedMessageReference", content: c }] }))).toBe("see below\n[They passed on a message by Sonja Example: the list has 60]");
+    expect(saidTo(activity({ text: "hi", attachments: [{ contentType: "messageReference", content: "not json" }, { contentType: "text/html", content: "<p>hi</p>" }] }))).toBe("hi");
   });
 });
 
@@ -843,7 +869,7 @@ describe("a bot's own Teams app", () => {
       - Klaus Example: Weihnachtsgeschenke: please check the list
       - you: I counted 96 rows.
       - Sonja Example: the total is 35, the list has 60
-      - Lena Vogel: which is right?
+      - Lena Vogel: @you which is right?
 
       (Your answer goes back to that Teams thread on its own. Write like a colleague in chat: short, a few lines at most, one message. No headings, no apologies or explanations of your setup unless asked; ask one question if you need something.)
 
@@ -1019,6 +1045,64 @@ describe("a bot's own Teams app", () => {
     const start = await startRun();
     expect(start.resume.message).toContain("in the channel couldn't be read: Teams hasn't allowed you to read this team's messages: an owner of the team removes your app");
     await endRun(start.run.id);
+  });
+
+  describe("as a colleague in a thread", () => {
+    const channelData = { tenant: { id: TENANT }, team: { id: "19:team@thread.tacv2", name: "Engineering", aadGroupId: "group-1" }, channel: { id: "19:chan@thread.tacv2", name: "anomalies" } };
+    const conversation = (root: string) => ({ id: `19:chan@thread.tacv2;messageid=${root}`, conversationType: "channel", tenantId: TENANT });
+    const mention = { type: "mention", mentioned: { id: `28:${BOT_APP}` }, text: "<at>Chatty</at>" };
+    const said = async () => ((await call("GET", `/v1/app/routines/${bot}/thread`)).json.messages as { author: string | null; text: string }[]).filter((m) => m.author === "Teams").map((m) => m.text);
+    const run = async () => (await hostCall(host, "POST", `/v1/host/routines/${bot}/runs`)).json as { run: { id: string }; resume: { message: string } };
+    const end = async (id: string, summary: string) => {
+      await hostCall(host, "POST", `/v1/host/runs/${id}`, { status: "succeeded", summary, sessionId: "co-t" });
+      await s.folders.teams!.idle();
+    };
+
+    it("a long thread: its first message and its newest; a name Teams split is one name", async () => {
+      threads["root-81"] = [
+        inThread("root-81", "2026-11-25T07:00:00Z", "k", "the topic"),
+        ...Array.from({ length: 80 }, (_, i) => inThread(`x${i + 1}`, new Date(Date.parse("2026-11-25T08:00:00Z") + i * 60_000).toISOString(), "k", `line ${i + 1}`)),
+        inThread("x81", "2026-11-25T10:00:00Z", "k", '<at id="0">Lena</at>&nbsp;<at id="1">Vogel</at> look', { mentions: [0, 1].map((id) => ({ id, mentioned: { user: { id: LENA } } })) }),
+      ];
+      await send(activity({ id: "co-1", text: "<at>Chatty</at> sum it up", conversation: conversation("root-81"), entities: [mention], channelData }));
+      const start = await run();
+      expect(start.resume.message).toContain("- Klaus Example: the topic\n(");
+      expect(start.resume.message).toContain("in between left out");
+      expect(start.resume.message).toContain("- Klaus Example: line 80\n- Klaus Example: @Lena Vogel look");
+      expect(start.resume.message).not.toContain("line 30\n");
+      await end(start.run.id, "Summed up.");
+    });
+
+    it("hears whoever asked it go on without a mention; leaves people alone who talk to each other", async () => {
+      threads["root-82"] = [inThread("root-82", "2026-11-25T08:00:00Z", LENA, '<at id="0">Chatty</at> what broke?', askedIt)];
+      await send(activity({ id: "root-82", text: "<at>Chatty</at> what broke?", conversation: { ...conversation("x"), id: "19:chan@thread.tacv2" }, entities: [mention], channelData }));
+      await end((await run()).run.id, "The export.");
+      threads["root-82"].push(inThread("a1", "2026-11-25T08:01:00Z", "bot", "The export."));
+      const count = (await said()).length;
+      sent = [];
+      const reply = (id: string, text: string, over: Partial<Activity> = {}) => send(activity({ id, text, timestamp: "2026-11-25T08:05:00Z", conversation: conversation("root-82"), channelData, ...over }));
+      // Someone who never asked it; someone mentioned; another bot; a thread it isn't in.
+      await reply("co-2", "I'll fix it", { from: { id: "29:klaus", name: "Klaus Example", aadObjectId: "k" } });
+      await reply("co-3", "<at>Klaus</at> can you?", { entities: [{ type: "mention", mentioned: { id: "29:klaus" }, text: "<at>Klaus</at>" }] });
+      await reply("co-4", "beep", { from: { id: "28:other", name: "Other", aadObjectId: LENA } });
+      await reply("co-5", "hm", { conversation: conversation("root-83") });
+      expect(await said()).toHaveLength(count);
+      expect(sent).toEqual([]);
+      await reply("co-6", "and since when?");
+      expect((await said()).at(-1)).toMatch(/\(in a thread you're in, in Engineering › anomalies\): and since when\?$/);
+      const start = await run();
+      expect(start.resume.message).toContain("They didn't mention you");
+      await end(start.run.id, "Since 03:10.");
+      expect(sent.map((x) => x.body.text)).toEqual(["Since 03:10."]);
+      await reply("co-7", "thanks!");
+      await end((await run()).run.id, "NO_ANSWER_NEEDED");
+      expect(sent).toHaveLength(1);
+      // Someone else spoke since: theirs to go on with, not the bot's.
+      threads["root-82"].push(inThread("a2", "2026-11-25T08:04:00Z", "k", "I'll fix it"));
+      const now = (await said()).length;
+      await reply("co-8", "great");
+      expect(await said()).toHaveLength(now);
+    });
   });
 
   it("gets its face as a new version of its app, and only at Teams' size", async () => {
@@ -1468,7 +1552,7 @@ describe("pinned: a team's Ambient in a Teams channel", () => {
               },
               {
                 "at": 1795420980000,
-                "text": "which is right?",
+                "text": "@you which is right?",
                 "who": "Lena Vogel",
               },
             ],
@@ -1561,6 +1645,31 @@ describe("pinned: a team's Ambient in a Teams channel", () => {
         }
       `);
     } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("a reply that mentions nobody: answered when it goes on with it, silent when it has nothing to say", async () => {
+    let answer = "Seit 03:10.";
+    const spy = answerWith(async () => ({ text: answer }));
+    const known = vi.spyOn(TeamAmb.prototype, "inThread").mockImplementation(async (_t, c) => c.endsWith("messageid=root-84"));
+    try {
+      threads["root-84"] = [inThread("root-84", "2026-11-25T08:00:00Z", LENA, '<at id="0">Ambient</at> was ist kaputt?', askedIt), inThread("a1", "2026-11-25T08:01:00Z", "bot", "Der Export.")];
+      const reply = (id: string, text: string, over: Partial<Activity> = {}) => send(activity({ id, text, timestamp: "2026-11-25T08:05:00Z", conversation: { id: "19:brain@thread.tacv2;messageid=root-84", conversationType: "channel", tenantId: TENANT }, channelData, ...over }), undefined, ambHook);
+      await reply("amb-f1", "seit wann?");
+      expect(asked).toHaveLength(1);
+      expect(asked[0]![3]).toBe("seit wann?");
+      expect(String(asked[0]![6])).toContain("They didn't mention you");
+      expect(sent.map((x) => x.body.text)).toEqual(["Seit 03:10."]);
+      answer = "NO_ANSWER_NEEDED";
+      await reply("amb-f2", "danke");
+      expect(asked).toHaveLength(2);
+      expect(sent).toHaveLength(1);
+      await reply("amb-f3", "ok", { from: { id: "29:klaus", name: "Klaus Example", aadObjectId: "k" } });
+      expect(asked).toHaveLength(2);
+      expect(sent).toHaveLength(1);
+    } finally {
+      known.mockRestore();
       spy.mockRestore();
     }
   });

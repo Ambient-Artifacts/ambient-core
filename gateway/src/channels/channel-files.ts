@@ -156,17 +156,22 @@ export function threadForLane(thread: ThreadMessage[], lane: { session?: string;
  * said what, also what people said to each other before tagging it. Empty: nothing before. Each
  * message is whole up to MESSAGE_MAX, so a long post the thread is about (a report someone answers
  * under) is read to its end; only a very long thread has the messages between its first and its
- * newest cut short (2026-12-10: answers to a morning report's last lines were read without them).
+ * newest cut short, and one of more than THREAD_MAX messages those left out, said so (2026-12-10: answers to a morning report's last lines were read without them).
  */
 export function threadSoFar(lines: { who: string; text: string }[], heading = "The thread so far (oldest first):"): string {
-  const kept = lines.filter((l) => l.text.trim()).slice(-THREAD_MAX);
-  if (!kept.length) return "";
+  const all = lines.filter((l) => l.text.trim());
+  if (!all.length) return "";
+  // Too many: its first (what the thread is about) and its newest, and it's told what's missing.
+  const left = Math.max(0, all.length - THREAD_MAX);
+  const kept = left ? [all[0]!, ...all.slice(-(THREAD_MAX - 1))] : all;
   const total = kept.reduce((n, l) => n + Math.min(l.text.length, MESSAGE_MAX), 0);
   const line = (l: { who: string; text: string }, i: number) => {
     const max = total > THREAD_CHARS_MAX && i > 0 && i < kept.length - 1 ? SHORT_MAX : MESSAGE_MAX;
     return `- ${l.who}: ${tidy(l.text, max).replace(/\n/g, "\n  ")}`;
   };
-  return `\n\n${heading}\n${kept.map(line).join("\n")}`;
+  const shown = kept.map(line);
+  if (left) shown.splice(1, 0, `(${left} ${left === 1 ? "message" : "messages"} in between left out: read_channel with \`thread\` reads them, if you have it. Without them, say that you haven't seen them when it matters.)`);
+  return `\n\n${heading}\n${shown.join("\n")}`;
 }
 
 /** A thread's message as the channels read it: who, what, and when (ms), so a lane takes only what's new. */
@@ -174,6 +179,8 @@ export interface ThreadMessage {
   who: string;
   text: string;
   at: number;
+  /** Who, by the platform's id (a person's). */
+  by?: string;
 }
 
 /** What was said before a message, as a platform read it: the messages, or why they couldn't be read (a sentence). */

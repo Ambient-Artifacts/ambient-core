@@ -560,6 +560,7 @@ export function createApp(deps: AppDeps) {
     },
     turns: turnQueue,
     teamTurn: (...turn) => teamAmb.turn(...turn),
+    inThread: (teamId, conversation) => teamAmb.inThread(teamId, conversation),
   };
   // A click on a question's button or card (or a reply to it in its thread) answers it as its
   // owner would in the bot's thread, while that question is still the open one.
