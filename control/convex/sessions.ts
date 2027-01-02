@@ -1,6 +1,6 @@
 // Work sessions with AI agents: the inbox the gateway fills, the session notes the worker
 // writes, and the hold before a note goes to a team. Content is sealed by the gateway with
-// the user's data key; Convex only sees ciphertext, titles and timestamps.
+// the user's data key; Convex only sees ciphertext, ids and timestamps.
 import { v } from "convex/values";
 import type { Doc } from "./_generated/dataModel.js";
 import { mutation, query } from "./_generated/server.js";
@@ -102,8 +102,10 @@ function noteShape(n: Doc<"sessionNotes">) {
     uid: n.userId,
     sessionId: n.sessionId,
     noteId: n.noteId,
-    path: n.path,
-    title: n.title,
+    path: n.path ?? "",
+    title: n.title ?? "",
+    /** Title and path, sealed; null on a row from before (then `path` and `title` have them). */
+    meta: n.metaIv && n.metaCiphertext ? { iv: n.metaIv, ciphertext: n.metaCiphertext } : null,
     tool: n.tool,
     contentHash: n.contentHash ?? null,
     teamId: n.teamId ?? null,
@@ -135,19 +137,26 @@ export const saveNote = mutation({
     uid: v.id("users"),
     sessionId: v.string(),
     noteId: v.string(),
-    path: v.string(),
-    title: v.string(),
+    /** Title and path, sealed by the gateway. */
+    meta: v.optional(v.object({ iv: v.string(), ciphertext: v.string() })),
+    /** In the clear: from a gateway from before `meta`, and empty for a block without a note. */
+    path: v.optional(v.string()),
+    title: v.optional(v.string()),
     tool: v.string(),
     contentHash: v.optional(v.string()),
     share: v.optional(v.object({ teamId: v.id("teams"), iv: v.string(), ciphertext: v.string(), dueAt: v.number() })),
     now: v.number(),
   },
-  handler: async (ctx, { secret, uid, sessionId, noteId, path, title, tool, contentHash, share, now }) => {
+  handler: async (ctx, { secret, uid, sessionId, noteId, meta, path, title, tool, contentHash, share, now }) => {
     assertService(secret);
     const existing = await ctx.db
       .query("sessionNotes")
       .withIndex("by_user_session", (q) => q.eq("userId", uid).eq("sessionId", sessionId))
       .unique();
+    // One or the other, never both: a sealed row keeps nothing in the clear.
+    const named = meta
+      ? { metaIv: meta.iv, metaCiphertext: meta.ciphertext, path: undefined, title: undefined }
+      : { metaIv: undefined, metaCiphertext: undefined, path: path ?? "", title: title ?? "" };
     const settled = existing?.share === "delivered" || existing?.share === "kept";
     const shareFields =
       share && !settled
@@ -162,10 +171,10 @@ export const saveNote = mutation({
           }
         : {};
     if (existing) {
-      await ctx.db.patch(existing._id, { path, title, tool, contentHash, updatedAt: now, ...shareFields });
+      await ctx.db.patch(existing._id, { ...named, tool, contentHash, updatedAt: now, ...shareFields });
       return { id: existing._id, share: shareFields.share ?? existing.share ?? null };
     }
-    const id = await ctx.db.insert("sessionNotes", { userId: uid, sessionId, noteId, path, title, tool, contentHash, createdAt: now, updatedAt: now, ...shareFields });
+    const id = await ctx.db.insert("sessionNotes", { userId: uid, sessionId, noteId, ...named, tool, contentHash, createdAt: now, updatedAt: now, ...shareFields });
     return { id, share: shareFields.share ?? null };
   },
 });
@@ -241,8 +250,9 @@ export const legacyNotes = query({
   handler: async (ctx, { secret, limit }) => {
     assertService(secret);
     const out = [];
-    for await (const n of ctx.db.query("sessionNotes")) {
-      if (n.path.startsWith("wiki/notes/")) out.push({ id: n._id, uid: n.userId, path: n.path });
+    // Only rows with a title in the clear: a sealed one was filed under sessions/ before it was sealed.
+    for await (const n of ctx.db.query("sessionNotes").withIndex("by_title", (q) => q.gt("title", ""))) {
+      if (n.path?.startsWith("wiki/notes/")) out.push({ id: n._id, uid: n.userId, path: n.path });
       if (out.length >= limit) break;
     }
     return out;
@@ -254,6 +264,31 @@ export const setPath = mutation({
   handler: async (ctx, { secret, id, path, now }) => {
     assertService(secret);
     await ctx.db.patch(id, { path, updatedAt: now });
+  },
+});
+
+/** Notes whose title and path are still in the clear (from before they were sealed), for the sessions job to seal. */
+export const unsealed = query({
+  args: { ...secretArg, limit: v.number() },
+  handler: async (ctx, { secret, limit }) => {
+    assertService(secret);
+    const rows = await ctx.db
+      .query("sessionNotes")
+      .withIndex("by_title", (q) => q.gt("title", ""))
+      .take(limit);
+    return rows.map((n) => ({ id: n._id, uid: n.userId, sessionId: n.sessionId, title: n.title ?? "", path: n.path ?? "" }));
+  },
+});
+
+/** Replace a note's title and path by the sealed ones. Skipped when they changed since they were read. */
+export const sealNote = mutation({
+  args: { ...secretArg, id: v.id("sessionNotes"), title: v.string(), path: v.string(), meta: v.object({ iv: v.string(), ciphertext: v.string() }) },
+  handler: async (ctx, { secret, id, title, path, meta }) => {
+    assertService(secret);
+    const n = await ctx.db.get(id);
+    if (!n || n.metaIv || n.title !== title || (n.path ?? "") !== path) return false;
+    await ctx.db.patch(id, { metaIv: meta.iv, metaCiphertext: meta.ciphertext, title: undefined, path: undefined });
+    return true;
   },
 });
 

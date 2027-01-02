@@ -121,6 +121,7 @@ if (cmd === "personal") {
   const model = process.env.BRAIN_SESSION_MODEL ?? DEFAULT_MODEL;
   const viaKey = upkeepMode() === "key";
   const moved = await sessions.moveLegacyNotes();
+  const sealed = await sessions.sealOldNotes();
   const computers = viaKey ? null : gatewayUpkeep();
   const written = viaKey
     ? key
@@ -130,8 +131,8 @@ if (cmd === "personal") {
   const delivered = await sessions.deliverDue();
   const skipped = viaKey && !key;
   // Sessions waiting for a computer aren't news every minute.
-  if (written.some((w) => w.status !== "waiting") || delivered.length || moved || skipped) {
-    console.log(JSON.stringify({ at: new Date().toISOString(), ...(skipped ? { sessions: "skipped: BRAIN_USE_SERVER_KEY=true but ANTHROPIC_API_KEY is not set" } : {}), moved, written: written.filter((w) => w.status !== "waiting"), waiting: written.filter((w) => w.status === "waiting").length, delivered }));
+  if (written.some((w) => w.status !== "waiting") || delivered.length || moved || sealed || skipped) {
+    console.log(JSON.stringify({ at: new Date().toISOString(), ...(skipped ? { sessions: "skipped: BRAIN_USE_SERVER_KEY=true but ANTHROPIC_API_KEY is not set" } : {}), moved, ...(sealed ? { sealed } : {}), written: written.filter((w) => w.status !== "waiting"), waiting: written.filter((w) => w.status === "waiting").length, delivered }));
   }
   process.exit(0);
 } else if (cmd === "digest") {

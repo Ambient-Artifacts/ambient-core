@@ -73,8 +73,10 @@ Scopes are `personal:read`, `personal:write`, `team:read`, `team:write` and `ses
 ## Encryption
 
 - Each user has a **data key**. Personal pages, transcripts, voice fingerprints, repo tokens, routine prompts, results and secrets are sealed with it (AES-256-GCM, bound to the user and the path) before they're stored in Convex.
+- A work session's **title and its note's path** are sealed the same way (`sessionNotes.metaCiphertext`, bound to the session): both say what someone worked on. Rows from before are sealed by the sessions job, 100 per run.
+- **In the clear:** the paths of personal pages (`personalPages.path`, `personalTombstones.path`), which are what sync looks pages up by. A file name can have a title or a person's name in it.
 - Data keys are wrapped by the **master key** (`BRAIN_MASTER_KEY`), which only the gateway and its jobs hold. A team's routine key is wrapped the same way.
-- So Convex, its backups and anyone with only database access see ciphertext. The gateway decrypts in memory to serve MCP and sync.
+- So Convex, its backups and anyone with only database access see ciphertext, those paths, ids and timestamps. The gateway decrypts in memory to serve MCP and sync.
 - Team wikis are plain git on the team's own server, readable by the team's tools by design. A team's computer runs its server on 127.0.0.1 only and the gateway reaches it through the runner's connection; a hosted team server is a separate VM that only the gateway can reach.
 
 ## One team per person

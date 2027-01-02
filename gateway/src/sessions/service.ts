@@ -88,6 +88,30 @@ export interface SessionDeps {
   holdMs?: number;
 }
 
+/** What a session's note is called and where it is in the personal wiki (empty: not in it). */
+export interface NoteMeta {
+  title: string;
+  path: string;
+}
+
+/**
+ * A note row's title and path are sealed with the person's key and bound to the session: the file
+ * name has the title's words in it, and both say what someone worked on.
+ */
+const metaLabel = (sessionId: string) => `session-note:${sessionId}`;
+
+function sealMeta(personal: PersonalStore, uid: string, sessionId: string, meta: NoteMeta) {
+  return personal.seal(uid, metaLabel(sessionId), JSON.stringify({ title: meta.title, path: meta.path }));
+}
+
+export async function openMeta(personal: PersonalStore, uid: string, row: NoteMeta & { sessionId: string; meta: { iv: string; ciphertext: string } | null }): Promise<NoteMeta> {
+  if (!row.meta) return { title: row.title, path: row.path };
+  return JSON.parse(await personal.open(uid, metaLabel(row.sessionId), row.meta.iv, row.meta.ciphertext)) as NoteMeta;
+}
+
+/** Notes sealed per run of the sessions job, until the ones from before are done. */
+const SEAL_BATCH = 100;
+
 const TOOL_NAMES: Record<string, string> = { "claude-code": "Claude Code" };
 
 export class SessionService {
@@ -140,7 +164,7 @@ export class SessionService {
       if (known?.contentHash === hash) {
         // Unchanged. Only a note that never went anywhere but now matches a team's rule
         // (a rule added since) is written again, for the team.
-        if (known.share || !known.path) continue;
+        if (known.share || !(await openMeta(this.d.personal, uid, known)).path) continue;
         route ??= await this.routing(uid);
         if (!pickTeam(route.rules, place, route.teams, budget)) continue;
       }
@@ -196,7 +220,7 @@ export class SessionService {
         if (!summary) throw new Error("the summary didn't have the expected shape");
         const tokens = out.usage.input_tokens + out.usage.output_tokens;
         const existing = await this.d.control.q(api.sessions.noteFor, { uid: uid as never, sessionId: item.sessionId });
-        if (!summary.substantial && !existing?.path) {
+        if (!summary.substantial && !(existing && (await openMeta(this.d.personal, uid, existing)).path)) {
           // Nothing worth a note. Remember the text's hash so an unchanged block isn't summarized again.
           await this.d.control.m(api.sessions.saveNote, {
             uid: uid as never,
@@ -271,7 +295,7 @@ export class SessionService {
       ...(endedAt ? { ended_at: endedAt } : {}),
     };
     const body = renderBody(s, spec, recordedAt, endedAt);
-    let path = existing?.path ?? "";
+    let path = existing ? (await openMeta(this.d.personal, uid, existing)).path : "";
     const user = await this.d.directory.user(uid);
     // Full names of others only: never the person working, never a description in a name's place.
     const fullNames = noteNames(s.people, user?.name ?? null);
@@ -358,8 +382,7 @@ export class SessionService {
       uid: uid as never,
       sessionId: spec.sessionId,
       noteId,
-      path,
-      title: s.title,
+      meta: await sealMeta(this.d.personal, uid, spec.sessionId, { title: s.title, path }),
       tool: spec.tool,
       contentHash: spec.contentHash,
       share,
@@ -385,6 +408,25 @@ export class SessionService {
       await this.d.control.m(api.sessions.setPath, { id: row.id, path: to, now });
     }
     return rows.length;
+  }
+
+  /**
+   * Seals the title and path of notes from before they were sealed, a batch per run. After
+   * moveLegacyNotes, which finds the old ones by their path. One that can't be sealed stays as it
+   * is and doesn't stop the others, or the job.
+   */
+  async sealOldNotes(): Promise<number> {
+    let sealed = 0;
+    for (const row of await this.d.control.q(api.sessions.unsealed, { limit: SEAL_BATCH })) {
+      if (row.path.startsWith("wiki/notes/")) continue;
+      try {
+        const meta = await sealMeta(this.d.personal, String(row.uid), row.sessionId, row);
+        if (await this.d.control.m(api.sessions.sealNote, { id: row.id, title: row.title, path: row.path, meta })) sealed++;
+      } catch (err) {
+        console.error(`[sessions] a note's title couldn't be sealed: ${(err as Error).message}`);
+      }
+    }
+    return sealed;
   }
 
   /** Team copies whose hold is over go to the team server; a refused one is retried. */
