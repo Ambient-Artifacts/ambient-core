@@ -45,6 +45,14 @@ interface RemoteConfig {
   lastPushAt: string | null;
   lastPullAt: string | null;
   lastError: string | null;
+  /**
+   * Why the last push and the last pull failed; null or absent once one went through. Apart, so a
+   * pull that works doesn't hide a push that's refused (a token that may only read: Ambient's
+   * commits then pile up here while the app says "Connected"). `status` and `lastError` follow
+   * from them.
+   */
+  pushError?: string | null;
+  pullError?: string | null;
   /** Absent: two-way (connected before there was a choice). */
   mode?: RepoMode;
   /** Mode "folder": where Ambient writes. */
@@ -65,7 +73,7 @@ interface RemoteConfig {
   fromRepo?: string[];
 }
 
-export type RemoteStatus = Omit<RemoteConfig, "token" | "fromRepo">;
+export type RemoteStatus = Omit<RemoteConfig, "token" | "fromRepo" | "pushError" | "pullError">;
 
 /** The repo the wiki was connected to before it was disconnected, kept for the next connect. */
 interface PreviousRepo {
@@ -167,7 +175,7 @@ export class TeamRemote {
 
   status(): RemoteStatus | null {
     if (!this.config) return null;
-    const { token: _token, fromRepo: _fromRepo, ...rest } = this.config;
+    const { token: _token, fromRepo: _fromRepo, pushError: _pushError, pullError: _pullError, ...rest } = this.config;
     return rest;
   }
 
@@ -194,13 +202,31 @@ export class TeamRemote {
     await writeFile(this.file, JSON.stringify(stored, null, 2), { mode: 0o600 });
   }
 
-  private async record(ok: boolean, what: "push" | "pull" | "connect", error?: string): Promise<void> {
-    if (!this.config) return;
+  /** Commits here didn't get to the repo, though it can be read: worth another push. */
+  get pushFailing(): boolean {
+    return !this.readOnly && !!this.config?.pushError && !this.config.pullError;
+  }
+
+  private async record(what: "push" | "pull", error?: string): Promise<void> {
+    const c = this.config;
+    if (!c) return;
     const now = new Date().toISOString();
-    this.config.status = ok ? "ok" : "error";
-    this.config.lastError = ok ? null : (error ?? "failed").slice(0, 300);
-    if (ok && what === "push") this.config.lastPushAt = now;
-    if (ok && what === "pull") this.config.lastPullAt = now;
+    const failed = error === undefined ? null : (error || "failed").slice(0, 300);
+    if (what === "push") {
+      c.pushError = failed;
+      if (!failed) {
+        c.lastPushAt = now;
+        // It went through: whatever stopped the last pull is over.
+        c.pullError = null;
+      }
+    } else {
+      c.pullError = failed;
+      if (!failed) c.lastPullAt = now;
+    }
+    // Nothing is pushed to a repo that's only followed.
+    if (this.readOnly) c.pushError = null;
+    c.lastError = c.pushError ?? c.pullError ?? null;
+    c.status = c.lastError ? "error" : "ok";
     await this.save();
   }
 
@@ -362,10 +388,10 @@ export class TeamRemote {
           if (added.length) this.config.fromRepo = [...new Set([...this.config.fromRepo, ...added])];
         }
       }
-      await this.record(true, "pull");
+      await this.record("pull");
     } catch (err) {
       await git(["rebase", "--abort"], { cwd: this.wikiDir, ...this.opts }).catch(() => undefined);
-      await this.record(false, "pull", (err as Error).message);
+      await this.record("pull", (err as Error).message);
       return false;
     }
     return (await git(["rev-parse", "HEAD"], { cwd: this.wikiDir, ...this.opts })).trim() !== before;
@@ -378,12 +404,12 @@ export class TeamRemote {
     try {
       await push().catch(async (err) => {
         if (!(err instanceof GitError) || err.code !== "conflict") throw err;
-        if (!(await this.pull()) && this.config?.status === "error") throw err;
+        if (!(await this.pull()) && this.config?.pullError) throw err;
         await push();
       });
-      await this.record(true, "push");
+      await this.record("push");
     } catch (err) {
-      await this.record(false, "push", (err as Error).message);
+      await this.record("push", (err as Error).message);
     }
   }
 }

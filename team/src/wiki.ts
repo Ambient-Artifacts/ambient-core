@@ -117,7 +117,11 @@ export class TeamWiki {
       this.pulling = true;
       void this.exclusive(async () => {
         try {
-          if (await this.remote!.pull()) await this.catchUp();
+          await this.remote!.pull();
+          // A push that failed is tried again here, not only at the next write: that can be days
+          // away, and a git host's hiccup would be reported as broken until then.
+          if (this.remote!.pushFailing) await this.remote!.push();
+          await this.catchUp();
         } finally {
           this.pulling = false;
         }
