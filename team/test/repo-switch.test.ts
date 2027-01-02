@@ -128,6 +128,25 @@ describe("connecting a different repo", () => {
     expect(existsSync(join(first.dir, "topics/onboarding.md"))).toBe(true);
   });
 
+  it("reconnecting after sync was off: both sides' changes stay, the wiki's win the same lines", async () => {
+    const { wiki, remote, dir, a } = await onRepoA();
+    await remote.disconnect();
+    // While the token was refused: Ambient edited a page of the repo's, and so did someone in the repo.
+    await wiki.write(async (put) => {
+      await put("topics/pricing.md", page("Pricing", "topic", "Prices, from the wiki."));
+      return { message: "upkeep", result: {} };
+    });
+    a.push({ "topics/pricing.md": page("Pricing", "topic", "Prices, from the repo."), "clients/beta.md": page("Beta", "client", "Another client.") });
+    await remote.connect(a.url, "t", { mode: "two-way", existing: true });
+    expect(readFileSync(join(dir, "topics/pricing.md"), "utf8")).toContain("from the wiki");
+    expect(existsSync(join(dir, "clients/beta.md"))).toBe(true);
+    expect(existsSync(join(dir, NOTE))).toBe(true);
+    const check = clone(a.url);
+    expect(readFileSync(join(check, "topics/pricing.md"), "utf8")).toContain("from the wiki");
+    expect(existsSync(join(check, NOTE))).toBe(true);
+    expect(remote.status()).toMatchObject({ status: "ok" });
+  });
+
   it("connected before the repo's pages were known: everything but Ambient's own leaves", async () => {
     const { wiki, remote, dir, file } = await onRepoA();
     const stored = JSON.parse(readFileSync(file, "utf8"));
