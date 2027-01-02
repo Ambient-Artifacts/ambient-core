@@ -4,8 +4,9 @@
 //   key, which never leaves the core servers.
 // - Pages are AES-256-GCM encrypted with the DEK; the AAD binds a ciphertext
 //   to its user and path, so rows can't be swapped between users or files.
+// - A page's path is kept sealed too, and looked up by a keyed hash of it.
 // Deleting the wrapped DEK makes all of a user's stored pages unreadable.
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, randomBytes } from "node:crypto";
 
 export interface MasterKey {
   id: string;
@@ -55,6 +56,27 @@ export function encryptPage(dek: Buffer, uid: string, path: string, content: str
 
 export function decryptPage(dek: Buffer, uid: string, path: string, iv: string, ciphertext: string): string {
   return open(dek, iv, ciphertext, `page:${uid}:${path}`).toString("utf8");
+}
+
+/**
+ * What a page's row is looked up by instead of its path: the same for the same person and path,
+ * and nothing without the person's key. "~" sorts after every real path (wiki/…, raw/…), so a
+ * row whose path is sealed while someone reads the pages in order is read twice, never missed.
+ */
+export function pathKey(dek: Buffer, uid: string, path: string): string {
+  const key = Buffer.from(hkdfSync("sha256", dek, "", "ambient page path", 32));
+  return `~${createHmac("sha256", key).update(`${uid}:${path}`, "utf8").digest("base64url")}`;
+}
+
+/** A page's path, sealed, with the key its row is looked up by (bound in). */
+export function sealPath(dek: Buffer, uid: string, path: string): { key: string; iv: string; ciphertext: string } {
+  const key = pathKey(dek, uid, path);
+  return { key, ...seal(dek, Buffer.from(path, "utf8"), `path:${uid}:${key}`) };
+}
+
+/** The path of a stored row: sealed, or as it is on a row from before. */
+export function openPath(dek: Buffer, uid: string, row: { path: string; sealedPath: { iv: string; ciphertext: string } | null }): string {
+  return row.sealedPath ? open(dek, row.sealedPath.iv, row.sealedPath.ciphertext, `path:${uid}:${row.path}`).toString("utf8") : row.path;
 }
 
 /** A file's bytes sealed with a data key; `scope` and `label` are bound in (who it is, which file). */

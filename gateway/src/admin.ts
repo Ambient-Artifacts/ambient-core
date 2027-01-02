@@ -91,6 +91,12 @@ Work sessions
   sessions retry
       Work sessions that ran out of attempts (an outage, a key out of credit) are summarized
       again, each on its person's computer.
+
+Personal pages
+  pages seal <email or id> | --all
+      Encrypt the paths (file names) of a person's pages stored before paths were encrypted, or
+      everyone's. Accounts made since have none. Nothing changes in the apps. Can be stopped and
+      run again. A gateway from before this can't read a wiki once its paths are encrypted.
 `;
 
 export class AdminError extends Error {}
@@ -108,7 +114,7 @@ export interface AdminDeps {
 
 type Flags = Record<string, string | true>;
 /** Flags that stand alone; every other flag takes a value. */
-const SWITCHES = ["upkeep", "claude-code", "help", "existing", "read-only", "clear", "dry-run", "back", "status"];
+const SWITCHES = ["upkeep", "claude-code", "help", "existing", "read-only", "clear", "dry-run", "back", "status", "all"];
 
 /** A face and colour for a loop that becomes a bot, picked from its id: the same every run. */
 export function adoptedLook(id: string): { face: (typeof BOT_SHAPES)[number]; color: (typeof BOT_COLORS)[number] } {
@@ -230,6 +236,23 @@ export async function runAdmin(args: string[], d: AdminDeps): Promise<string> {
   if (cmd === "sessions" && sub === "retry") {
     const n = await d.control.m(api.sessions.unstick, { now: Date.now() });
     return n ? `${n} work session(s) will be summarized again, each on its person's computer.` : "No work session had run out of attempts.";
+  }
+
+  if (cmd === "pages" && sub === "seal") {
+    const people = flags.all === true ? (await d.control.q(api.admin.overview, {})).users : [await findUser(words[2])];
+    const personal = new PersonalStore(d.control, d.config.masterKey);
+    const lines: string[] = [];
+    let failed = 0;
+    for (const u of people) {
+      try {
+        lines.push(`  ${u.uid}  ${await personal.sealPaths(String(u.uid))} path(s) encrypted`);
+      } catch (err) {
+        failed++;
+        lines.push(`  ${u.uid}  failed: ${(err as Error).message}`);
+      }
+    }
+    if (failed) throw new AdminError([`${failed} of ${people.length} account(s) failed; run it again.`, ...lines].join("\n"));
+    return [`${people.length} account(s) have no readable path left.`, ...lines].join("\n");
   }
 
   // Loops become bots (docs/bots.md, "Loops are bots"): each keeps how it runs today.

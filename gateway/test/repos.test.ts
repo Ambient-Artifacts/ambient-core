@@ -301,8 +301,9 @@ describe("personal repo", () => {
     sh(["commit", "-q", "-m", "huge"], dir);
     sh(["-c", "protocol.file.allow=always", "push", "-q", "origin", "HEAD:main"], dir);
     expect((await appCall(s, token, "POST", "/v1/app/repo/sync")).status).toBe(200);
-    const paths = await s.t.run(async (ctx) => (await ctx.db.query("personalPages").collect()).map((p) => p.path));
-    expect(paths).not.toContain("wiki/topics/huge.md");
+    const { paths } = (await appCall(s, token, "GET", "/v1/app/personal/paths")).json as { paths: { path: string }[] };
+    expect(paths.length).toBeGreaterThan(0);
+    expect(paths.map((p) => p.path)).not.toContain("wiki/topics/huge.md");
   });
 
   it("never follows a symlink committed to the repo out of the checkout", async () => {

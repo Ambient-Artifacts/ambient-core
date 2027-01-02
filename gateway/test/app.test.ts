@@ -23,6 +23,9 @@ describe("personal sync", () => {
     for (const r of rows) {
       expect(r.ciphertext).not.toMatch(/Anna|Preis|Onboarding/);
       expect(Buffer.from(r.ciphertext, "base64").toString("utf8")).not.toMatch(/Anna|Preis/);
+      // Nor the file's name or folder: looked up by a keyed hash, the path itself sealed.
+      expect(r.path).toMatch(/^~[\w-]{43}$/);
+      expect(r.pathCiphertext).toBeTruthy();
     }
     const keys = await s.t.run((ctx) => ctx.db.query("userKeys").collect());
     expect(keys).toHaveLength(1);

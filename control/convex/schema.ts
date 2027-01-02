@@ -83,6 +83,11 @@ export default defineSchema({
     aiAppConnectedAt: v.optional(v.number()),
     /** When accounts from before that field were checked once for older connections. */
     aiAppCheckedAt: v.optional(v.number()),
+    /**
+     * New rows of their personal wiki hold no readable path (personalPages.path). Set when an
+     * account's data key is made, and for accounts from before by `admin pages seal`.
+     */
+    sealPaths: v.optional(v.boolean()),
     /** Last write that came from the phone; the worker waits until syncing has settled. */
     personalWriteAt: v.optional(v.number()),
     /**
@@ -160,7 +165,14 @@ export default defineSchema({
   /** Encrypted personal wiki pages (AES-256-GCM, AAD = userId + path). */
   personalPages: defineTable({
     userId: v.id("users"),
+    /**
+     * What a page is looked up by: a keyed hash of its path, "~…" (gateway/src/crypto.ts, pathKey),
+     * with the path itself sealed in `pathIv` and `pathCiphertext`, as file names have titles and
+     * people's names in them. On a row from before they were sealed: the path in the clear.
+     */
     path: v.string(),
+    pathIv: v.optional(v.string()),
+    pathCiphertext: v.optional(v.string()),
     hash: v.string(),
     iv: v.string(),
     ciphertext: v.string(),
@@ -179,7 +191,10 @@ export default defineSchema({
   /** A deleted personal page, so the user's other devices delete it too. Removed if the path is written again. */
   personalTombstones: defineTable({
     userId: v.id("users"),
+    /** As on personalPages. */
     path: v.string(),
+    pathIv: v.optional(v.string()),
+    pathCiphertext: v.optional(v.string()),
     seq: v.number(),
     origin: v.string(),
     at: v.number(),
