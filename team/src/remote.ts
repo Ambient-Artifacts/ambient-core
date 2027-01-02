@@ -283,8 +283,16 @@ export class TeamRemote {
         // The repo is the wiki: what was here (the new team's empty skeleton) gives way.
         await g(["reset", "-q", "--hard", "FETCH_HEAD"]);
       } else if (shared) {
-        await g(["rebase", "-q", "FETCH_HEAD"]).catch(async (err) => {
+        // The wiki's commits go on top of the repo's. Both sides may have changed the same lines
+        // while sync was off (a refused token, a disconnect): the wiki's side wins those ("theirs"
+        // in a rebase is the commit replayed), the repo's other changes stay.
+        await g(["rebase", "-q", "-X", "theirs", "FETCH_HEAD"]).catch(async (err) => {
           await g(["rebase", "--abort"]).catch(() => undefined);
+          await forget();
+          // Not a race to retry (the default for a conflict): connecting again meets the same one.
+          if (err instanceof GitError && err.code === "conflict") {
+            throw new GitError("The wiki and the repo both changed the same files in ways that can't be joined (one side deleted what the other edited). Fix it in the repo, then connect again.", "conflict");
+          }
           throw err;
         });
       }
