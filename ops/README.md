@@ -147,7 +147,28 @@ In the Ambient app go to **Settings → Connect an AI app** and keep the 8-chara
 - **Logs:** `journalctl -u brain-gateway -f` on the core VM, `journalctl -u brain-team -u brain-consolidate` on a team VM.
 - **Nightly results:** one JSON per run in `/srv/brain/out/consolidate/` (status, pages updated, tokens, cost). Run it by hand with `systemctl start brain-consolidate`.
 - **Team wiki:** a git repo in `/srv/brain/wiki`; every change is one commit by "Brain Bot". The server's own copy of each transcript (for the MCP `transcript` tool) is in `/srv/brain/raw`, outside git; the team's copy is in `raw/` of the repo or its chosen folder.
-- **Updates:** `ops/deploy.sh <role> root@<ip>` again; it rsyncs the current checkout and restarts.
+- **Updates:** `ops/deploy.sh <role> root@<ip>` again; it rsyncs the current checkout and restarts. Ambient Cloud's own come from GitHub (below).
 - **Restore:** Hetzner's daily backups restore the whole VM. The gateway keeps no state of its own; everything is in Convex.
 - **Seats (what teams pay for):** set `BRAIN_FREE_SEATS=2` in `gateway.env` and restart `brain-gateway`: teams of up to two people are free, and adding a third shows Book a call in the app. After the call and the payment, give the team its seats with `admin team seats acme 10`, run like the other admin commands; it counts from the next invite on, nothing to restart. `admin team seats acme` shows seats and people, `admin team seats acme free` puts it back, and `admin list` shows every team's. Deploy Convex before the gateway.
 - **Remove someone from a team:** the owner or an admin does it in the app (Settings → Teams → the team). By hand: `npx convex run teams:removeMember '{"slug":"acme","uid":"<user id>"}'`. Their access ends within a minute.
+
+## Deploying from GitHub
+
+Ambient Cloud is deployed by `.github/workflows/deploy.yml`, so no computer people or agents work on has to hold production's keys. **Actions → Deploy → Run workflow** on main, pick what to deploy, and approve it. It deploys Convex before the gateway, refuses a commit whose tests didn't pass, and the run is the record of who deployed what.
+
+Set up once, in the repo's settings:
+
+1. **Environments → New environment → `production`.** Required reviewers: the people who may deploy. Deployment branches: `main` only. Turn off "Allow administrators to bypass".
+2. **Its environment secrets** (not repository secrets: any workflow in the repo can read those):
+
+   | Secret | Value |
+   |---|---|
+   | `CONVEX_DEPLOY_KEY` | A production deploy key, made for this |
+   | `DEPLOY_SSH_KEY` | A private SSH key made for this, its public half in `/root/.ssh/authorized_keys` on the core VM and the team servers |
+   | `DEPLOY_KNOWN_HOSTS` | The servers' host keys: `ssh-keyscan -t ed25519 <ip> ...`, compared with the ones you know |
+   | `DEPLOY_CORE_HOST` | `root@<ip>` |
+   | `DEPLOY_TEAM_HOSTS` | `root@<ip>`, one per line |
+
+3. **Whoever asks for a deploy can't be the one who approves it.** An agent signed in to GitHub as a reviewer can press the button itself, and a repo admin can change the rules above. So agents get a GitHub account of their own, without admin rights. With "Prevent self-review" on, an agent starts the run and a person approves it; leave it off if one person does both by hand.
+
+What's approved is the code on main: it runs on the servers as root, next to the master key. The approval is only as good as the look at the changes, which the run's summary links to.

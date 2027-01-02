@@ -1,0 +1,98 @@
+# Ambient Cloud's production deploy (ops/README.md, "Deploying from GitHub"): started by hand, from
+# main only, and it waits until a person approves the "production" environment, which alone holds the
+# keys. This repo's logs are public, so hosts are secrets too and nothing prints them.
+name: Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      what:
+        description: What to deploy
+        type: choice
+        required: true
+        default: core
+        options:
+          - core # Convex, then the gateway
+          - teams # the team servers
+          - everything # Convex, the gateway, then the team servers
+
+permissions: {}
+
+# Never two at once, and never one stopped halfway.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  # No keys here: says what would be deployed, and refuses a commit whose tests didn't pass.
+  plan:
+    if: github.ref == 'refs/heads/main' && github.repository == 'Ambient-Artifacts/ambient-core'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      deployments: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          WHAT: ${{ inputs.what }}
+          REPO: ${{ github.repository }}
+        run: |
+          # CI's own run on main: the same commit on another branch may have a cancelled one.
+          ci=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push" --jq '.workflow_runs[0].conclusion // "not finished"')
+          if [ "$ci" != success ]; then
+            echo "::error::CI on main for $GITHUB_SHA: $ci. Nothing was deployed."
+            exit 1
+          fi
+          last=""
+          for id in $(gh api "repos/$REPO/deployments?environment=production&per_page=20" --jq '.[].id'); do
+            state=$(gh api "repos/$REPO/deployments/$id/statuses" --jq '.[0].state // ""')
+            if [ "$state" = success ]; then last=$(gh api "repos/$REPO/deployments/$id" --jq .sha); break; fi
+          done
+          {
+            echo "### Deploy \`$WHAT\` at \`${GITHUB_SHA:0:7}\`"
+            if [ -n "$last" ]; then
+              echo "[Changes since the last deploy from here](https://github.com/$REPO/compare/$last...$GITHUB_SHA) (it may have been of another part)"
+            else
+              echo "The first deploy from here."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      # By commit, not by tag: a moved tag would run with production's keys.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      # Before any key is there, and without the packages' install scripts.
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Convex
+        if: inputs.what != 'teams'
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
+        run: ops/deploy-cloud.sh convex
+      - name: Gateway
+        if: inputs.what != 'teams'
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_CORE_HOST: ${{ secrets.DEPLOY_CORE_HOST }}
+        run: ops/deploy-cloud.sh core
+      - name: Team servers
+        if: inputs.what != 'core'
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_TEAM_HOSTS: ${{ secrets.DEPLOY_TEAM_HOSTS }}
+        run: ops/deploy-cloud.sh teams
