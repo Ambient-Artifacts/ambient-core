@@ -27,7 +27,7 @@ import type { AdminService } from "./bots/admin.ts";
 import type { DecisionService } from "./bots/decisions.ts";
 import type { Folders } from "./bots/files.ts";
 import type { RoutineService } from "./routines/service.ts";
-import type { SessionService } from "./sessions/service.ts";
+import { openMeta, type SessionService } from "./sessions/service.ts";
 import type { EventHub, Revisions } from "./revisions.ts";
 import type { LiveText } from "./bots/live.ts";
 import { TeamServerError, type TeamLink } from "./teams.ts";
@@ -583,10 +583,15 @@ export function appApiRouter(d: AppApiDeps): Router {
     ]);
     res.json({
       rules,
-      pending: pending.map((p) => {
+      pending: await Promise.all(pending.map(async (p) => {
         const team = teams.find((t) => t.id === p.teamId);
-        return { sessionId: p.sessionId, title: p.title, tool: p.tool, path: p.path || null, team: team ? { slug: team.slug, name: team.name } : null, dueAt: p.shareDueAt };
-      }),
+        // One title that can't be read must not take the list away: this is where a copy is held back.
+        const { title, path } = await openMeta(d.personal, uid, p).catch((err) => {
+          console.error(`[sessions] a note's title couldn't be read: ${(err as Error).message}`);
+          return { title: "Work session", path: "" };
+        });
+        return { sessionId: p.sessionId, title, tool: p.tool, path: path || null, team: team ? { slug: team.slug, name: team.name } : null, dueAt: p.shareDueAt };
+      })),
     });
   });
 

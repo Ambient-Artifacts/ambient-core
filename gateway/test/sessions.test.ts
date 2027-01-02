@@ -13,7 +13,7 @@ import type { SessionSummarizer, SessionSummaryInput } from "@brain/team";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parsePage } from "@brain/spec";
 import { appCall, INVITE, mcpClient, signIn, startStack, text, type Stack } from "./helpers.ts";
-import { MAX_BLOCKS } from "../src/sessions/service.ts";
+import { MAX_BLOCKS, openMeta } from "../src/sessions/service.ts";
 import { MAX_UPLOAD_BYTES } from "../src/sessions/route.ts";
 import { ComputerUnavailable } from "../src/bots/computer.ts";
 
@@ -421,5 +421,54 @@ describe("log_work for AI apps over MCP", () => {
       ["wiki/sessions/2026/10/2026-10-07-old-session-abcdef.md", false],
     ]);
     expect(await s.sessions.moveLegacyNotes()).toBe(0);
+  });
+
+  it("no note's title or path is in the clear in the database, and a changed session keeps its page", async () => {
+    const uid = ((await appCall(s, app, "GET", "/v1/app/me")).json.user as { uid: string }).uid;
+    const spec = {
+      sessionId: "sealed-session-0001",
+      tool: "Claude",
+      source: "ai:claude",
+      startedAt: null,
+      endedAt: null,
+      place: { cwd: null, repo: null, files: [] },
+      branch: null,
+      prs: [],
+      commits: [],
+      personal: true,
+      team: null,
+    };
+    const summary = { substantial: true, title: "Pricing for Brightfield", summary: "Worked on prices.", workedOn: [], decisions: [], nextSteps: [], openQuestions: [], people: [], projects: [], orgs: [], language: "en" };
+    const first = await s.sessions.writeNote(uid, { ...spec, summary });
+    expect(first.path).toMatch(/pricing-for-brightfield/);
+    const row = await s.control.q(s.api.sessions.noteFor, { uid: uid as never, sessionId: spec.sessionId });
+    expect(row).toMatchObject({ title: "", path: "", meta: { iv: expect.any(String), ciphertext: expect.any(String) } });
+    expect(JSON.stringify(row).toLowerCase()).not.toContain("brightfield");
+    const again = await s.sessions.writeNote(uid, { ...spec, summary: { ...summary, title: "Prices, second pass" } });
+    expect(again.path).toBe(first.path);
+  });
+
+  it("seals the titles of notes from before, except one that changed meanwhile or still has to move", async () => {
+    const uid = ((await appCall(s, app, "GET", "/v1/app/me")).json.user as { uid: string }).uid;
+    await s.sessions.sealOldNotes();
+    const save = (sessionId: string, title: string, path: string) =>
+      s.control.m(s.api.sessions.saveNote, { uid: uid as never, sessionId, noteId: sessionId, path, title, tool: "Claude Code", now: Date.now() });
+    const row = (sessionId: string) => s.control.q(s.api.sessions.noteFor, { uid: uid as never, sessionId });
+    await save("plain-1", "Old title", "wiki/sessions/2026/10/old-title.md");
+    await save("plain-2", "Not moved yet", "wiki/notes/2026/10/not-moved-yet.md");
+    await save("plain-3", "", "");
+    expect(await s.sessions.sealOldNotes()).toBe(1);
+    expect(await s.sessions.sealOldNotes()).toBe(0);
+    const sealed = (await row("plain-1"))!;
+    expect(sealed).toMatchObject({ title: "", path: "" });
+    expect(await openMeta(s.personal, uid, sealed)).toEqual({ title: "Old title", path: "wiki/sessions/2026/10/old-title.md" });
+    expect(await row("plain-2")).toMatchObject({ title: "Not moved yet", meta: null });
+    expect(await row("plain-3")).toMatchObject({ title: "", meta: null });
+
+    await save("plain-4", "First title", "wiki/sessions/2026/10/first.md");
+    const read = (await s.control.q(s.api.sessions.unsealed, { limit: 100 })).find((r) => r.sessionId === "plain-4")!;
+    await save("plain-4", "Second title", "wiki/sessions/2026/10/first.md");
+    expect(await s.control.m(s.api.sessions.sealNote, { id: read.id, title: read.title, path: read.path, meta: { iv: "x", ciphertext: "x" } })).toBe(false);
+    expect(await row("plain-4")).toMatchObject({ title: "Second title", meta: null });
   });
 });

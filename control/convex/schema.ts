@@ -254,9 +254,18 @@ export default defineSchema({
     userId: v.id("users"),
     sessionId: v.string(),
     noteId: v.string(),
-    /** Personal wiki path; empty for work logged on a team-only connection. */
-    path: v.string(),
-    title: v.string(),
+    /**
+     * The note's title and its path in the personal wiki (the file name has the title's words in
+     * it), sealed with the user's data key: both say what someone worked on.
+     */
+    metaIv: v.optional(v.string()),
+    metaCiphertext: v.optional(v.string()),
+    /**
+     * The same in the clear: rows from before they were sealed, until the sessions job has sealed
+     * them (sessions.unsealed), and empty for a block that wasn't worth a note.
+     */
+    path: v.optional(v.string()),
+    title: v.optional(v.string()),
     tool: v.string(),
     /** Hash of the cut-down text the note was written from: an unchanged block isn't summarized again. */
     contentHash: v.optional(v.string()),
@@ -271,6 +280,7 @@ export default defineSchema({
   })
     .index("by_user_session", ["userId", "sessionId"])
     .index("by_user", ["userId", "updatedAt"])
+    .index("by_title", ["title"])
     .index("by_share_due", ["share", "shareDueAt"]),
 
   teamServers: defineTable({
