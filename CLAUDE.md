@@ -8,7 +8,7 @@ The server side of Ambient ("Brain" is the codename, kept in package names, `BRA
 - The code runs both Ambient Cloud and self-hosted servers (`docker-compose.yml`, [docs/self-hosting.md](docs/self-hosting.md)). A change to configuration, the Convex schema or the jobs has to work in both: update `.env.example`, [docs/configuration.md](docs/configuration.md) and `ops/docker/` with it. The `Self-host` workflow runs the compose stack and the guide's commands.
 - Convex schema changes must be additive (optional fields, new indexes): self-hosted `setup` and the cloud deploy push them onto existing data.
 - No secrets, customer names or personal data in code, tests, fixtures or commit messages. Fixtures use made-up people and `example.com`.
-- Deploys of Ambient Cloud go through `ops/deploy.sh` and `npx convex deploy` ([ops/README.md](ops/README.md)). Production deploys and production data changes happen only when the founder asks for them by name.
+- Deploys of Ambient Cloud go through the Deploy workflow on GitHub once it's set up, until then `ops/deploy.sh` and `npx convex deploy` ([ops/README.md](ops/README.md)). Production deploys and production data changes happen only when the founder asks for them by name.
 
 ## Agents first
 
