@@ -26,7 +26,7 @@ AI apps ─▶        same                                            ──▶ 
 - **Sign in with Microsoft (optional):** an app registration in Ambient's Microsoft Entra tenant (portal.azure.com → App registrations → New registration): supported account types "Accounts in any organizational directory and personal Microsoft accounts"; then Authentication → Add a platform → iOS / macOS with the bundle id (`si.ambientartifacts.brain`), which gives the redirect URI `msauth.si.ambientartifacts.brain://auth`. No client secret: the apps are public clients with PKCE. API permissions: Microsoft Graph `openid`, `profile`, `email`, and delegated `offline_access` and `Calendars.Read` for the apps' "Connect Outlook" (the calendar is read on the device, never by the server; a company that lets only admins approve apps needs its admin to approve once). Add the registration's Application (client) ID to `gateway.env` as `BRAIN_MICROSOFT_CLIENT_IDS`; the apps show "Continue with Microsoft" once `/v1/app/config` serves it. A verified publisher (Partner Center) removes the "unverified" note on Microsoft's consent screen. A Microsoft sign-in is its own account, not joined to an Apple one with the same email.
 - **App versions (optional):** `BRAIN_MIN_APP_VERSION` (e.g. `0.2.0`) makes older apps ask for an update before they go on, pointing at `BRAIN_APP_UPDATE_URL` (the TestFlight or App Store link). Served at `GET /v1/app/config`.
 - **Anthropic:** for each beta team, one workspace in the Console with a monthly spend limit, and one API key from that workspace.
-- **Alerts (optional):** a Slack incoming webhook URL.
+- **Alerts (optional):** a Slack incoming webhook URL. Without it, `ops/deploy.sh` warns that nobody is told when something breaks.
 
 ## 1. Secrets
 ```sh

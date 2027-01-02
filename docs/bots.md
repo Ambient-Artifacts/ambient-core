@@ -1326,8 +1326,9 @@ the app; the person taps Allow once (`gateway/src/bots/slack-apps.ts`).
 - **Who it listens to.** Whoever installed it (the Slack user who tapped Allow), and for a team's bot by default
   everyone in the workspace; see "Who can ask it" below. An install where Slack doesn't say who
   allowed it is refused, and an app without a known installer takes instructions from no one.
-  Anyone it doesn't take is told once per thread who can ask it. Its own messages, other bots',
-  edits and joins are left out. The writer's line says "(your owner)" when it's the installer.
+  Anyone it doesn't take is told once per thread who can ask it. Its own messages, other bots'
+  (but the one app whose alerts its owner lets wake it, "Acting on alerts" below), edits and
+  joins are left out. The writer's line says "(your owner)" when it's the installer.
 - **A message.** An @mention or a DM goes into the bot's thread from "Slack" ("Lena wrote to you
   on Slack (in a channel): …", Slack's links as text), gets a 👀 on Slack, and starts a run
   like its owner's message. A paused bot says so in the Slack thread.
@@ -1344,6 +1345,7 @@ the app; the person taps Allow once (`gateway/src/bots/slack-apps.ts`).
 - **From the person's AI (MCP).** `connect_slack` (the refresh token, once; without it: whether it's
   connected and how to get one; `disconnect`) and `slack_for_bot` (the Allow link as a Markdown
   link; `remove`). The same as the app's buttons, so it works before the app has them.
+  `act_on_alerts` chooses the app whose alerts wake it ("Acting on alerts" below).
 - **Taking it out.** `DELETE /v1/app/routines/:id/slack` deletes the app in Slack
   (`apps.manifest.delete`) and forgets it here.
 - **Where it's kept.** The workspace's tokens, each app's client secret, signing secret and bot
